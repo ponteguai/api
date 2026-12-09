@@ -1,0 +1,257 @@
+import { Inject, Logger, Module, type BeforeApplicationShutdown, type OnApplicationBootstrap } from '@nestjs/common';
+import { randomBytes } from 'node:crypto';
+import { hostname } from 'node:os';
+import { STAFF_ALERTS, type StaffAlerts } from '../../shared/application/staff-alerts.port';
+import { TENANT_TRANSACTION_RUNNER, type TenantTransactionRunner } from '../../shared/application/tenant-transaction-runner.port';
+import { ENV, type Env } from '../../shared/infrastructure/config/env';
+import { MetricsService } from '../../shared/infrastructure/observability/metrics';
+import type { TenantDatabase } from '../../shared/infrastructure/persistence/tenant-database';
+import { CUSTOMER_REPOSITORY, type CustomerRepository } from '../customers/application/ports';
+import { CustomersModule } from '../customers/customers.module';
+import { IdentityModule } from '../identity/identity.module';
+import { AUDIT_LOGGER, type AuditLogger } from '../audit/application/audit';
+import { ORDER_REPOSITORY, type OrderRepository } from '../orders/application/ports';
+import { OrdersModule } from '../orders/orders.module';
+import { STORE_CATALOG_REPOSITORY, type StoreCatalogRepository } from '../storefront/application/ports';
+import { StorefrontCheckout } from '../storefront/application/use-cases';
+import { StorefrontModule } from '../storefront/storefront.module';
+import { STORE_REPOSITORY, type StoreRepository } from '../tenancy/application/ports';
+import { TenancyModule } from '../tenancy/tenancy.module';
+import { AgentToolbox, RunAgentTurn } from './application/agent-runtime';
+import { AiJobWorker } from './application/ai-job-worker';
+import { HandleEvolutionWebhook } from './application/inbound-use-cases';
+import {
+  ApproveOrderRequest,
+  ConnectChannel,
+  CreateAgent,
+  CreateChannel,
+  DeleteAgent,
+  DeleteChannel,
+  GetConversationMessages,
+  ListAgents,
+  ListChannels,
+  ListConversations,
+  ListOrderRequests,
+  GetOrderRequest,
+  RejectOrderRequest,
+  SendStaffMessage,
+  SetConversationStatus,
+  UpdateAgent,
+  UpdateChannel,
+} from './application/management-use-cases';
+import {
+  AGENT_REPOSITORY,
+  AI_JOB_QUEUE,
+  AI_JOB_REPOSITORY,
+  CHANNEL_REPOSITORY,
+  CONVERSATION_REPOSITORY,
+  LLM_PROVIDER,
+  MESSAGING_GATEWAY,
+  ORDER_REQUEST_REPOSITORY,
+  type AgentRepository,
+  type AiJobQueue,
+  type AiJobRepository,
+  type ChannelRepository,
+  type ConversationRepository,
+  type LlmProvider,
+  type MessagingGateway,
+  type OrderRequestRepository,
+} from './application/ports';
+import {
+  AgentsController,
+  ChannelsController,
+  ConversationsController,
+  EvolutionWebhookController,
+  OrderRequestsController,
+} from './infrastructure/assistant.controllers';
+import { DrizzleAiJobQueue, DrizzleAiJobRepository } from './infrastructure/drizzle-ai-job.repository';
+import {
+  DrizzleAgentRepository,
+  DrizzleChannelRepository,
+  DrizzleConversationRepository,
+  DrizzleOrderRequestRepository,
+} from './infrastructure/drizzle-assistant.repositories';
+import { EvolutionGateway, UnavailableMessagingGateway } from './infrastructure/evolution-gateway';
+import { OpenAiCompatibleProvider } from './infrastructure/openai-provider';
+
+type Runner = TenantTransactionRunner;
+const AI_JOB_WORKER = Symbol('AiJobWorker');
+const logger = new Logger('Assistant');
+// Never log message contents or phone numbers. Connection failures often have an empty message: keep the class and code.
+const describeError = (error: unknown): string => {
+  if (!(error instanceof Error)) return 'unexpected error';
+  const code = (error as { code?: unknown }).code;
+  return [error.name, typeof code === 'string' ? code : '', error.message].filter(Boolean).join(' ');
+};
+const log = (message: string, error?: unknown) => logger.error(error === undefined ? message : `${message}: ${describeError(error)}`);
+
+@Module({
+  imports: [IdentityModule, StorefrontModule, OrdersModule, CustomersModule, TenancyModule],
+  controllers: [AgentsController, ChannelsController, ConversationsController, OrderRequestsController, EvolutionWebhookController],
+  providers: [
+    { provide: AGENT_REPOSITORY, useClass: DrizzleAgentRepository },
+    { provide: CHANNEL_REPOSITORY, useClass: DrizzleChannelRepository },
+    { provide: CONVERSATION_REPOSITORY, useClass: DrizzleConversationRepository },
+    { provide: ORDER_REQUEST_REPOSITORY, useClass: DrizzleOrderRequestRepository },
+    {
+      provide: MESSAGING_GATEWAY,
+      inject: [ENV, MetricsService],
+      useFactory: (env: Env, metrics: MetricsService): MessagingGateway =>
+        env.EVOLUTION_API_URL && env.EVOLUTION_API_KEY
+          ? new EvolutionGateway({ baseUrl: env.EVOLUTION_API_URL, apiKey: env.EVOLUTION_API_KEY, fetch: metrics.instrumentFetch('evolution') })
+          : new UnavailableMessagingGateway(),
+    },
+    {
+      provide: LLM_PROVIDER,
+      inject: [ENV, MetricsService],
+      useFactory: (env: Env, metrics: MetricsService): LlmProvider | null =>
+        env.LLM_API_KEY
+          ? new OpenAiCompatibleProvider({ apiKey: env.LLM_API_KEY, baseUrl: env.LLM_API_URL, defaultModel: env.LLM_MODEL, fetch: metrics.instrumentFetch('llm') })
+          : null,
+    },
+    {
+      provide: AI_JOB_QUEUE,
+      inject: [TENANT_TRANSACTION_RUNNER, ENV],
+      useFactory: (db: TenantDatabase, env: Env): AiJobQueue => new DrizzleAiJobQueue(db, { debounceMs: env.AI_DEBOUNCE_MS, maxAttempts: env.AI_JOB_MAX_ATTEMPTS }),
+    },
+    { provide: AI_JOB_REPOSITORY, inject: [TENANT_TRANSACTION_RUNNER], useFactory: (db: TenantDatabase): AiJobRepository => new DrizzleAiJobRepository(db) },
+    {
+      provide: RunAgentTurn,
+      inject: [
+        TENANT_TRANSACTION_RUNNER, AGENT_REPOSITORY, CHANNEL_REPOSITORY, CONVERSATION_REPOSITORY, STORE_REPOSITORY,
+        LLM_PROVIDER, MESSAGING_GATEWAY, STORE_CATALOG_REPOSITORY, StorefrontCheckout, CUSTOMER_REPOSITORY, ORDER_REPOSITORY, ORDER_REQUEST_REPOSITORY, STAFF_ALERTS,
+      ],
+      useFactory: (
+        runner: Runner,
+        agents: AgentRepository,
+        channels: ChannelRepository,
+        conversations: ConversationRepository,
+        stores: StoreRepository,
+        llm: LlmProvider | null,
+        gateway: MessagingGateway,
+        catalog: StoreCatalogRepository,
+        checkout: StorefrontCheckout,
+        customers: CustomerRepository,
+        orders: OrderRepository,
+        orderRequests: OrderRequestRepository,
+        alerts: StaffAlerts,
+      ) =>
+        new RunAgentTurn({
+          runner, agents, channels, conversations, stores, llm, gateway, log, alerts,
+          toolbox: (ctx, enabled) =>
+            new AgentToolbox({ runner, catalog, checkout, customers, orders, orderRequests, conversations, alerts, log }, ctx, enabled),
+        }),
+    },
+    {
+      provide: AI_JOB_WORKER,
+      inject: [TENANT_TRANSACTION_RUNNER, AI_JOB_REPOSITORY, RunAgentTurn, STAFF_ALERTS, ENV, MetricsService],
+      useFactory: (runner: Runner, jobs: AiJobRepository, turn: RunAgentTurn, alerts: StaffAlerts, env: Env, metrics: MetricsService): AiJobWorker | null => {
+        // Queue depth and age by status, read at scrape time (cross-tenant counts need the system scope)
+        metrics.registerGauge('ponteguai_ai_jobs', 'AI jobs by status', ['status'], async (gauge) => {
+          for (const stat of await runner.runAsSystem(() => jobs.stats(new Date()))) gauge.set({ status: stat.status }, stat.count);
+        });
+        metrics.registerGauge('ponteguai_ai_jobs_oldest_age_seconds', 'Age of the oldest AI job by status (queued: waiting; running: running time)', ['status'], async (gauge) => {
+          for (const stat of await runner.runAsSystem(() => jobs.stats(new Date()))) if (stat.oldestAgeSeconds !== null) gauge.set({ status: stat.status }, stat.oldestAgeSeconds);
+        });
+        if (env.AI_WORKER_CONCURRENCY < 1) {
+          logger.log('AI_WORKER_CONCURRENCY=0: this process does not run AI turns (queued jobs wait for a worker elsewhere)');
+          return null;
+        }
+        return new AiJobWorker({
+          runner,
+          jobs,
+          runTurn: (tenantId, conversationId) => turn.execute(tenantId, conversationId),
+          alerts,
+          log,
+          workerId: `${hostname()}-${process.pid}-${randomBytes(3).toString('hex')}`,
+          concurrency: env.AI_WORKER_CONCURRENCY,
+          pollMs: env.AI_WORKER_POLL_MS,
+          lockTimeoutMs: env.AI_JOB_LOCK_TIMEOUT_MS,
+          backoffBaseMs: env.AI_JOB_BACKOFF_BASE_MS,
+          backoffMaxMs: env.AI_JOB_BACKOFF_MAX_MS,
+          onAttempt: ({ outcome, durationMs }) => metrics.observeAiJob(outcome, durationMs),
+        });
+      },
+    },
+    {
+      provide: HandleEvolutionWebhook,
+      inject: [TENANT_TRANSACTION_RUNNER, CHANNEL_REPOSITORY, AGENT_REPOSITORY, CONVERSATION_REPOSITORY, AI_JOB_QUEUE],
+      useFactory: (runner: Runner, channels: ChannelRepository, agents: AgentRepository, conversations: ConversationRepository, queue: AiJobQueue) =>
+        new HandleEvolutionWebhook(runner, channels, agents, conversations, queue),
+    },
+    { provide: CreateAgent, inject: [TENANT_TRANSACTION_RUNNER, AGENT_REPOSITORY, AUDIT_LOGGER], useFactory: (r: Runner, a: AgentRepository, audit: AuditLogger) => new CreateAgent(r, a, undefined, audit) },
+    { provide: UpdateAgent, inject: [TENANT_TRANSACTION_RUNNER, AGENT_REPOSITORY, AUDIT_LOGGER], useFactory: (r: Runner, a: AgentRepository, audit: AuditLogger) => new UpdateAgent(r, a, undefined, audit) },
+    { provide: ListAgents, inject: [TENANT_TRANSACTION_RUNNER, AGENT_REPOSITORY], useFactory: (r: Runner, a: AgentRepository) => new ListAgents(r, a) },
+    { provide: DeleteAgent, inject: [TENANT_TRANSACTION_RUNNER, AGENT_REPOSITORY, AUDIT_LOGGER], useFactory: (r: Runner, a: AgentRepository, audit: AuditLogger) => new DeleteAgent(r, a, audit) },
+    {
+      provide: CreateChannel,
+      inject: [TENANT_TRANSACTION_RUNNER, CHANNEL_REPOSITORY, MESSAGING_GATEWAY, ENV, AUDIT_LOGGER],
+      useFactory: (r: Runner, c: ChannelRepository, g: MessagingGateway, env: Env, audit: AuditLogger) => new CreateChannel(r, c, g, env.PUBLIC_API_URL ?? null, undefined, audit),
+    },
+    { provide: ListChannels, inject: [TENANT_TRANSACTION_RUNNER, CHANNEL_REPOSITORY], useFactory: (r: Runner, c: ChannelRepository) => new ListChannels(r, c) },
+    { provide: UpdateChannel, inject: [TENANT_TRANSACTION_RUNNER, CHANNEL_REPOSITORY, AUDIT_LOGGER], useFactory: (r: Runner, c: ChannelRepository, audit: AuditLogger) => new UpdateChannel(r, c, undefined, audit) },
+    {
+      provide: ConnectChannel,
+      inject: [TENANT_TRANSACTION_RUNNER, CHANNEL_REPOSITORY, MESSAGING_GATEWAY],
+      useFactory: (r: Runner, c: ChannelRepository, g: MessagingGateway) => new ConnectChannel(r, c, g),
+    },
+    {
+      provide: DeleteChannel,
+      inject: [TENANT_TRANSACTION_RUNNER, CHANNEL_REPOSITORY, MESSAGING_GATEWAY, AUDIT_LOGGER],
+      useFactory: (r: Runner, c: ChannelRepository, g: MessagingGateway, audit: AuditLogger) => new DeleteChannel(r, c, g, audit),
+    },
+    {
+      provide: ListConversations,
+      inject: [TENANT_TRANSACTION_RUNNER, CONVERSATION_REPOSITORY],
+      useFactory: (r: Runner, c: ConversationRepository) => new ListConversations(r, c),
+    },
+    {
+      provide: GetConversationMessages,
+      inject: [TENANT_TRANSACTION_RUNNER, CONVERSATION_REPOSITORY],
+      useFactory: (r: Runner, c: ConversationRepository) => new GetConversationMessages(r, c),
+    },
+    {
+      provide: SendStaffMessage,
+      inject: [TENANT_TRANSACTION_RUNNER, CONVERSATION_REPOSITORY, CHANNEL_REPOSITORY, MESSAGING_GATEWAY, AUDIT_LOGGER],
+      useFactory: (r: Runner, c: ConversationRepository, ch: ChannelRepository, g: MessagingGateway, audit: AuditLogger) => new SendStaffMessage(r, c, ch, g, undefined, audit),
+    },
+    {
+      provide: SetConversationStatus,
+      inject: [TENANT_TRANSACTION_RUNNER, CONVERSATION_REPOSITORY, AI_JOB_QUEUE, AUDIT_LOGGER],
+      useFactory: (r: Runner, c: ConversationRepository, queue: AiJobQueue, audit: AuditLogger) => new SetConversationStatus(r, c, queue, audit),
+    },
+    {
+      provide: ListOrderRequests,
+      inject: [TENANT_TRANSACTION_RUNNER, ORDER_REQUEST_REPOSITORY],
+      useFactory: (r: Runner, o: OrderRequestRepository) => new ListOrderRequests(r, o),
+    },
+    {
+      provide: ApproveOrderRequest,
+      inject: [TENANT_TRANSACTION_RUNNER, ORDER_REQUEST_REPOSITORY, CUSTOMER_REPOSITORY, ORDER_REPOSITORY, AUDIT_LOGGER],
+      useFactory: (r: Runner, o: OrderRequestRepository, c: CustomerRepository, orders: OrderRepository, audit: AuditLogger) => new ApproveOrderRequest(r, o, c, orders, undefined, audit),
+    },
+    {
+      provide: GetOrderRequest,
+      inject: [TENANT_TRANSACTION_RUNNER, ORDER_REQUEST_REPOSITORY],
+      useFactory: (r: Runner, o: OrderRequestRepository) => new GetOrderRequest(r, o),
+    },
+    {
+      provide: RejectOrderRequest,
+      inject: [TENANT_TRANSACTION_RUNNER, ORDER_REQUEST_REPOSITORY, AUDIT_LOGGER],
+      useFactory: (r: Runner, o: OrderRequestRepository, audit: AuditLogger) => new RejectOrderRequest(r, o, undefined, audit),
+    },
+  ],
+  exports: [ListOrderRequests, GetOrderRequest, ApproveOrderRequest, RejectOrderRequest],
+})
+export class AssistantModule implements OnApplicationBootstrap, BeforeApplicationShutdown {
+  constructor(@Inject(AI_JOB_WORKER) private readonly worker: AiJobWorker | null) {}
+
+  onApplicationBootstrap(): void {
+    this.worker?.start();
+  }
+
+  // Stop claiming and let the turns in flight finish. Runs before the database pool is closed (onApplicationShutdown)
+  async beforeApplicationShutdown(): Promise<void> {
+    await this.worker?.stop();
+  }
+}

@@ -1,0 +1,208 @@
+name: CI
+
+on:
+  push:
+    branches: [main, dev]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CI: true
+
+jobs:
+  release-check:
+    name: Version & CHANGELOG
+    if: github.event_name == 'pull_request' && github.base_ref == 'main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # the check compares the version with the release tags
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Check version, CHANGELOG and tags
+        run: node scripts/check-release.mjs
+
+  quality:
+    name: Typecheck, lint and unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12.5.1 # keep in sync with PNPM_VERSION in the Dockerfile
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      - run: pnpm lint
+      - name: The e2e project type-checks and lints
+        run: |
+          pnpm e2e:typecheck
+          pnpm e2e:lint
+      - name: The committed OpenAPI files match the code
+        run: pnpm openapi:check
+      - name: Unit tests with coverage
+        run: pnpm test:coverage
+        env:
+          # Thresholds are enforced here only; locally the same command just reports. Raise them as coverage grows.
+          COVERAGE_MIN_LINES: "77"
+          COVERAGE_MIN_BRANCHES: "81"
+          COVERAGE_MIN_FUNCTIONS: "83"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: coverage-unit
+          path: coverage/
+          if-no-files-found: ignore
+          retention-days: 14
+
+  database:
+    name: Database suite (Postgres 16)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: platform_owner
+          POSTGRES_PASSWORD: platform_owner
+          POSTGRES_DB: platform
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U platform_owner -d platform"
+          --health-interval 3s
+          --health-timeout 3s
+          --health-retries 20
+    env:
+      DATABASE_MIGRATION_URL: postgres://platform_owner:platform_owner@localhost:5432/platform
+      TEST_DATABASE_URL: postgres://platform_app:platform_app@localhost:5432/platform
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12.5.1 # keep in sync with PNPM_VERSION in the Dockerfile
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Create the runtime role (same script as docker-compose)
+        run: psql "$DATABASE_MIGRATION_URL" -v ON_ERROR_STOP=1 -f docker/initdb/01-roles.sql
+      - name: Apply migrations as the owner role
+        run: pnpm db:migrate
+      - name: Unit and database tests with coverage
+        run: pnpm test:coverage
+        env:
+          COVERAGE_MIN_LINES: "91"
+          COVERAGE_MIN_BRANCHES: "84"
+          COVERAGE_MIN_FUNCTIONS: "91"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: coverage-database
+          path: coverage/
+          if-no-files-found: ignore
+          retention-days: 14
+
+  e2e:
+    name: End-to-end API contract (real API + Postgres 16 + fakes)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: platform_owner
+          POSTGRES_PASSWORD: platform_owner
+          POSTGRES_DB: platform
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U platform_owner -d platform"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      # The API's migrations need a superuser owner; the runtime role (platform_app) is created by the stack
+      E2E_DATABASE_ADMIN_URL: postgres://platform_owner:platform_owner@localhost:5432/platform
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12.5.1 # keep in sync with PNPM_VERSION in the Dockerfile
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Start the stack (API, fakes, edge, seed)
+        run: pnpm e2e:up
+      - name: Run the API e2e specs
+        run: pnpm e2e
+      - name: Stop the stack
+        if: always()
+        run: pnpm e2e:down
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e2e-api-report
+          path: |
+            e2e/playwright-report
+            e2e/test-results
+            e2e/.stack/logs
+          if-no-files-found: ignore
+          retention-days: 14
+
+  docker:
+    name: Docker image (build only)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    needs: quality
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: false
+          load: true
+          tags: ponteguai-api:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Container boots and refuses to run without configuration
+        run: |
+          set +e
+          output="$(docker run --rm ponteguai-api:ci 2>&1)"
+          status=$?
+          echo "$output"
+          test "$status" -ne 0
+          echo "$output" | grep -q "Invalid environment"
+      - name: Image runs as a non-root user
+        run: test "$(docker run --rm --entrypoint id ponteguai-api:ci -u)" != "0"
+      - name: Runtime image carries the compiled migrator and every SQL migration
+        run: |
+          docker run --rm --entrypoint sh ponteguai-api:ci -c 'test -f dist/shared/infrastructure/persistence/migrate.js && test -f dist/cli/doctor.js && ls dist/shared/infrastructure/persistence/migrations/*.sql | wc -l'
+      - name: Build target with dev tooling (used by one-off migrate/doctor jobs)
+        run: docker build --target build -t ponteguai-api:ci-tools . && docker run --rm --entrypoint sh ponteguai-api:ci-tools -c 'pnpm exec tsx --version'

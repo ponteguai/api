@@ -1,0 +1,301 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { after, before, describe, it } from 'node:test';
+import { eq, sql } from 'drizzle-orm';
+import { ConflictError, NotFoundError, ValidationError } from '../../../shared/domain/errors';
+import { requestContext } from '../../../shared/infrastructure/observability/request-context';
+import * as schema from '../../../shared/infrastructure/persistence/schema';
+import { causedBy, createSeedKit } from '../../../shared/infrastructure/persistence/testing/seed';
+import { CreateChannel } from '../../assistant/application/management-use-cases';
+import type { MessagingGateway } from '../../assistant/application/ports';
+import { DrizzleAiJobQueue, DrizzleAiJobRepository } from '../../assistant/infrastructure/drizzle-ai-job.repository';
+import { DrizzleChannelRepository, DrizzleConversationRepository } from '../../assistant/infrastructure/drizzle-assistant.repositories';
+import { DrizzleAuditLogReader, DrizzleAuditLogger } from '../../audit/infrastructure/drizzle-audit';
+import { DrizzleFeePeriodRepository, DrizzleSubscriptionRepository } from '../../billing/infrastructure/drizzle-repositories';
+import type { Plan } from '../../billing/domain/plans';
+import { planFixture, priceFixture, testCatalog } from '../../billing/infrastructure/testing/in-memory-plans';
+import { ResolveStorefront } from '../../domains/application/use-cases';
+import { DrizzleStoreDomainRepository, DrizzleStorefrontDirectory } from '../../domains/infrastructure/drizzle-domain.repositories';
+import { ResolveTenantAccess } from '../../identity/application/account-use-cases';
+import { DrizzleMembershipRepository } from '../../identity/infrastructure/drizzle-identity.repositories';
+import { DrizzleShipmentNotificationReader } from '../../orders/infrastructure/drizzle-notifications';
+import { CreateOrderShareLink, OrderAccess, StoreLocator } from '../../storefront/application/use-cases';
+import { DrizzleOrderAccessRepository } from '../../storefront/infrastructure/drizzle-storefront.repositories';
+import {
+  GetAdminOverview,
+  GetAdminTenant,
+  ListAdminAiJobs,
+  ListAdminDomains,
+  ListAdminFeePeriods,
+  ListAdminRefunds,
+  ListAdminTenants,
+  RetryAdminAiJob,
+  SuspendTenant,
+  UnsuspendTenant,
+} from '../application/admin';
+import { DrizzleAdminReader } from './drizzle-admin.reader';
+
+const url = process.env.TEST_DATABASE_URL;
+
+const PLANS: Plan[] = [
+  planFixture('free', { isDefault: true, name: 'Free', feeBps: 200, limits: { stores: 1, members: 2 } }),
+  planFixture('pro', { name: 'Pro', feeBps: 100, limits: { stores: 5, members: 10 }, prices: [priceFixture('price_pro', 9_900)] }),
+];
+const CATALOG = testCatalog(PLANS).catalog;
+
+const gateway: MessagingGateway = {
+  createInstance: () => Promise.resolve({ qrBase64: null, pairingCode: null }),
+  connect: () => Promise.resolve({ qrBase64: null, pairingCode: null }),
+  getState: () => Promise.resolve('open'),
+  sendText: () => Promise.resolve({ providerMessageId: null }),
+  deleteInstance: () => Promise.resolve(),
+};
+
+describe('platform admin against a migrated database', { skip: url ? false : 'TEST_DATABASE_URL is not set' }, () => {
+  let kit: ReturnType<typeof createSeedKit>;
+  let db: ReturnType<typeof createSeedKit>['db'];
+  let reader: DrizzleAdminReader;
+  let audit: DrizzleAuditLogger;
+  let logs: DrizzleAuditLogReader;
+  const adminActor = { type: 'platform_admin' as const, id: 'user_platform_admin', label: 'Platform Admin' };
+  const asAdmin = <T>(work: () => Promise<T>) => requestContext.run({ requestId: 'req-admin-0001', ip: '198.51.100.1', actor: adminActor }, work);
+
+  before(() => {
+    kit = createSeedKit(url!);
+    db = kit.db;
+    reader = new DrizzleAdminReader(db);
+    audit = new DrizzleAuditLogger(db, db);
+    logs = new DrizzleAuditLogReader(db);
+  });
+  after(() => kit.close());
+
+  const suspend = () => new SuspendTenant(db, reader, audit);
+  const unsuspend = () => new UnsuspendTenant(db, reader, audit);
+
+  async function seed(name = `Admin Co ${randomUUID().slice(0, 8)}`) {
+    const base = await kit.tenant(name);
+    const { order } = await kit.paidOrder(base.tenant.id, base.store.id, { totalCents: 10_000 });
+    return { ...base, order, name };
+  }
+
+  describe('RLS: the system scope is narrow, and everything else stays tenant-bound', () => {
+    const TABLES = ['tenants', 'stores', 'memberships', 'orders', 'subscriptions', 'billing_fee_periods', 'refunds', 'store_domains', 'ai_jobs', 'audit_logs'];
+
+    it('a tenant (or no scope) never sees another tenant, even through the tables the admin API reads', async () => {
+      const a = await seed();
+      const b = await seed();
+      const scalar = async (scope: 'tenant' | 'system' | 'none', table: string) => {
+        const idColumn = table === 'tenants' ? 'id' : 'tenant_id';
+        const query = sql.raw(`select count(*)::int as n from ${table} where ${idColumn} = '${b.tenant.id}'`);
+        if (scope === 'none') return Number((await kit.pool.query(`select count(*)::int as n from ${table} where ${idColumn} = '${b.tenant.id}'`)).rows[0].n);
+        const run = scope === 'tenant' ? () => db.run(a.tenant.id, () => db.tx.execute(query)) : () => db.runAsSystem(() => db.tx.execute(query));
+        return Number(((await run()).rows[0] as { n: number }).n);
+      };
+      for (const table of TABLES) {
+        assert.equal(await scalar('tenant', table), 0, `${table}: tenant A sees tenant B`);
+        assert.equal(await scalar('none', table), 0, `${table}: no scope sees a tenant`);
+      }
+      assert.equal(await scalar('system', 'tenants'), 1);
+      assert.equal(await scalar('system', 'stores'), 1);
+      assert.equal(await scalar('system', 'orders'), 1);
+      assert.equal(await scalar('system', 'memberships'), 1);
+    });
+
+    it('only the system scope may change a tenant\'s suspension, and only those columns', async () => {
+      const a = await seed();
+      const b = await seed();
+      const suspendSql = (id: string) => sql`update tenants set status = 'suspended', suspended_reason = 'x', suspended_at = now(), suspended_by = 'u' where id = ${id}::uuid`;
+      await assert.rejects(db.run(a.tenant.id, () => db.tx.execute(suspendSql(a.tenant.id))), causedBy(/platform \(system scope\)/));
+      assert.equal(((await db.run(a.tenant.id, () => db.tx.execute(suspendSql(b.tenant.id)))).rowCount ?? 0), 0, 'another tenant\'s row is not even visible to an update');
+      await assert.rejects(db.runAsSystem(() => db.tx.execute(sql`update tenants set name = 'renamed' where id = ${a.tenant.id}::uuid`)), causedBy(/permission denied/));
+      await assert.rejects(db.runAsSystem(() => db.tx.execute(sql`update tenants set status = 'suspended' where id = ${a.tenant.id}::uuid`)), causedBy(/tenants_suspension_consistent/), 'a reason and a date are required');
+      await db.runAsSystem(() => db.tx.execute(suspendSql(a.tenant.id)));
+      await assert.rejects(db.runAsSystem(() => db.tx.execute(sql`update tenants set status = 'banned' where id = ${a.tenant.id}::uuid`)), causedBy(/check constraint/));
+      assert.equal(await reader.tenantStatus(a.tenant.id).catch(() => null), null, 'outside the system scope the admin reader cannot be used');
+      assert.equal(await db.runAsSystem(() => reader.tenantStatus(a.tenant.id)), 'suspended');
+      assert.equal(await db.runAsSystem(() => reader.tenantStatus(b.tenant.id)), 'active');
+    });
+  });
+
+  describe('suspension, end to end through the real use cases and adapters', () => {
+    it('closes the dashboard, the public side, the AI worker and the e-mails, audits both directions, and reverses cleanly', async () => {
+      const ctx = await seed();
+      const { tenant, store, user, order } = ctx;
+      const access = new ResolveTenantAccess(db, new DrizzleMembershipRepository(db));
+      const orders = kit.orders();
+      const directory = new DrizzleStorefrontDirectory(db);
+      const orderAccess = new OrderAccess(db, new DrizzleOrderAccessRepository(db));
+      const { token } = await new CreateOrderShareLink(db, orders, new DrizzleOrderAccessRepository(db)).execute(tenant.id, order.id);
+      await db.run(tenant.id, () => new DrizzleStoreDomainRepository(db).insert({
+        id: randomUUID(), tenantId: tenant.id, storeId: store.id, hostname: `loja-${randomUUID().slice(0, 8)}.example.com`, status: 'active', provider: 'vercel', providerId: null,
+        dnsInstructions: [], statusReason: null, verifiedAt: new Date(), createdAt: new Date(), updatedAt: new Date(),
+      }));
+      const hostname = (await db.run(tenant.id, () => new DrizzleStoreDomainRepository(db).listForStore(store.id)))[0]!.hostname;
+      const { channel } = await new CreateChannel(db, new DrizzleChannelRepository(db), gateway, 'https://api.example.com').execute(tenant.id, { storeId: store.id, name: 'Vendas', integration: 'baileys' });
+      const conversation = await db.run(tenant.id, () => new DrizzleConversationRepository(db).upsertForContact({ tenantId: tenant.id, channelId: channel.id, contactPhone: '5545900001111', contactName: null, now: new Date() }));
+      await db.run(tenant.id, () => new DrizzleAiJobQueue(db, { debounceMs: 0, maxAttempts: 5 }).enqueue(tenant.id, conversation.id));
+      const claim = async () => (await db.runAsSystem(() => new DrizzleAiJobRepository(db).claim('worker-test', 50, new Date(Date.now() + 1_000)))).filter((job) => job.tenantId === tenant.id);
+      const locator = new StoreLocator(db, directory);
+      const resolve = new ResolveStorefront(db, directory, 'platform.example.com');
+      const notificationFor = () => db.run(tenant.id, () => new DrizzleShipmentNotificationReader(db).find(order.id));
+
+      // Active: everything works
+      assert.equal((await access.execute(user.id, tenant.id)).tenantStatus, 'active');
+      assert.equal((await locator.locate(store.slug)).storeId, store.id);
+      assert.ok(await resolve.execute({ host: hostname }));
+      assert.equal((await orderAccess.resolve(token)).orderId, order.id);
+      assert.ok(await notificationFor());
+
+      // Suspended
+      await assert.rejects(suspend().execute(tenant.id, 'user_platform_admin', { reason: '' }), ValidationError);
+      await assert.rejects(suspend().execute(randomUUID(), 'user_platform_admin', { reason: 'unpaid' }), NotFoundError);
+      assert.deepEqual(await asAdmin(() => suspend().execute(tenant.id, 'user_platform_admin', { reason: 'Chargeback abuse' })), { id: tenant.id, status: 'suspended' });
+      await assert.rejects(suspend().execute(tenant.id, 'user_platform_admin', { reason: 'again' }), ConflictError);
+      assert.equal((await access.execute(user.id, tenant.id)).tenantStatus, 'suspended');
+      const { suspension } = await access.execute(user.id, tenant.id);
+      assert.equal(suspension?.reason, 'Chargeback abuse');
+      assert.ok(suspension?.suspendedAt instanceof Date);
+      assert.equal(await resolve.execute({ host: hostname }), null, 'the custom domain does not resolve');
+      assert.equal(await resolve.execute({ slug: store.slug }), null);
+      await assert.rejects(orderAccess.resolve(token), NotFoundError, 'the order page is gone');
+      assert.equal(await notificationFor(), null, 'no buyer e-mails');
+      assert.deepEqual(await claim(), [], 'the AI worker does not pick up its jobs');
+      const detail = await asAdmin(() => new GetAdminTenant(db, reader, logs, audit, CATALOG).execute(tenant.id));
+      assert.equal(detail.tenant.status, 'suspended');
+      assert.deepEqual([detail.tenant.suspendedReason, detail.tenant.suspendedBy], ['Chargeback abuse', 'user_platform_admin']);
+
+      // Reinstated
+      await assert.rejects(unsuspend().execute(randomUUID(), { reason: 'Not there' }), NotFoundError);
+      await asAdmin(() => unsuspend().execute(tenant.id, { reason: 'Paid' }));
+      await assert.rejects(unsuspend().execute(tenant.id, { reason: 'again' }), ConflictError);
+      assert.equal((await access.execute(user.id, tenant.id)).tenantStatus, 'active');
+      assert.equal((await locator.locate(store.slug)).storeId, store.id);
+      assert.equal((await orderAccess.resolve(token)).orderId, order.id);
+      assert.equal((await claim()).length, 1, 'the queued job runs again');
+      const reinstated = await db.runAsSystem(() => reader.tenantDetail(tenant.id, PLANS));
+      assert.equal(reinstated?.tenant.suspendedReason, null);
+
+      // Audited, with the admin as the actor, in the tenant's own trail too
+      const trail = await db.run(tenant.id, () => logs.list({}, { limit: 50, offset: 0 }));
+      const suspended = trail.find((row) => row.action === 'tenant.suspended')!;
+      assert.deepEqual([suspended.actorType, suspended.actorId, suspended.changes?.reason, suspended.requestId, suspended.changes?.status], ['platform_admin', 'user_platform_admin', { after: 'Chargeback abuse' }, 'req-admin-0001', { before: 'active', after: 'suspended' }]);
+      assert.ok(trail.some((row) => row.action === 'tenant.unsuspended' && row.actorType === 'platform_admin'));
+      assert.ok(trail.some((row) => row.action === 'admin.tenant.viewed' && row.actorType === 'platform_admin'));
+    });
+  });
+
+  describe('back-office reads', () => {
+    it('lists refunds by status (default pending, oldest first) with a total, and refuses an unknown status', async () => {
+      const { tenant, order } = await seed();
+      const old = new Date(Date.now() - 3_600_000);
+      const insert = (status: string, key: string) =>
+        db.run(tenant.id, () => db.tx.insert(schema.refunds).values({
+          id: randomUUID(), tenantId: tenant.id, orderId: order.id, amountCents: 100, reason: 'other', status, source: 'gateway', idempotencyKey: key, createdAt: old, updatedAt: old,
+        }));
+      await insert('pending', `pending-key-${randomUUID()}`);
+      await insert('succeeded', `done-key-${randomUUID()}`);
+      const list = new ListAdminRefunds(db, reader);
+      const pending = await list.execute({ limit: '200' });
+      assert.ok(pending.total >= 1);
+      assert.ok(pending.items.every((row) => row.status === 'pending'));
+      assert.ok(pending.items.some((row) => row.tenantId === tenant.id && row.resolvable));
+      const succeeded = await list.execute({ status: 'succeeded', limit: '200' });
+      assert.ok(succeeded.items.some((row) => row.tenantId === tenant.id));
+      await assert.rejects(list.execute({ status: 'queued' }), ValidationError);
+    });
+
+    it('shows one tenant\'s numbers exactly: plan and usage, GMV net of refunds, jobs, domains, last activity', async () => {
+      const ctx = await seed();
+      const { tenant, store, order } = ctx;
+      const o2 = (await kit.paidOrder(tenant.id, store.id, { totalCents: 20_000 })).order;
+      const o3 = (await kit.paidOrder(tenant.id, store.id, { totalCents: 5_000 })).order;
+      await kit.paidOrder(tenant.id, store.id, { totalCents: 99_000 }).then(({ order: cancelled }) => db.run(tenant.id, () => db.tx.update(schema.orders).set({ status: 'cancelled' }).where(eq(schema.orders.id, cancelled.id))));
+      await db.run(tenant.id, async () => {
+        await db.tx.update(schema.orders).set({ refundedCents: 2_500 }).where(eq(schema.orders.id, order.id));
+        await db.tx.update(schema.orders).set({ refundedCents: 5_000 }).where(eq(schema.orders.id, o3.id));
+      });
+      await db.run(tenant.id, () => new DrizzleSubscriptionRepository(db).insertIfAbsent({
+        id: randomUUID(), tenantId: tenant.id, stripeCustomerId: `cus_${randomUUID().slice(0, 8)}`,         stripeSubscriptionId: `sub_${randomUUID().slice(0, 12)}`, planKey: 'pro', stripePriceId: 'price_pro', status: 'active', currency: 'brl',
+        startedAt: new Date(), currentPeriodStart: new Date(), currentPeriodEnd: new Date(Date.now() + 86_400_000), cancelAtPeriodEnd: true, finalSettledAt: null, createdAt: new Date(), updatedAt: new Date(),
+      }));
+      await db.run(tenant.id, () => new DrizzleStoreDomainRepository(db).insert({
+        id: randomUUID(), tenantId: tenant.id, storeId: store.id, hostname: `pend-${randomUUID().slice(0, 8)}.example.com`, status: 'pending', provider: 'vercel', providerId: null,
+        dnsInstructions: [], statusReason: 'CNAME missing', verifiedAt: null, createdAt: new Date(), updatedAt: new Date(),
+      }));
+      void o2;
+
+      const detail = (await asAdmin(() => new GetAdminTenant(db, reader, logs, audit, CATALOG).execute(tenant.id)));
+      assert.deepEqual([detail.plan.key, detail.subscription?.status, detail.subscription?.cancelAtPeriodEnd], ['pro', 'active', true]);
+      assert.deepEqual(detail.usage, { stores: { used: 1, limit: 5 }, members: { used: 1, limit: 10 } });
+      const thisMonth = detail.gmvByMonth.at(-1)!;
+      assert.equal(detail.gmvByMonth.length, 6);
+      assert.deepEqual([thisMonth.gmvCents, thisMonth.orders], [27_500, 2], '10000-2500 + 20000; the fully refunded and the cancelled orders are out');
+      assert.ok(detail.gmvByMonth.slice(0, 5).every((month) => month.gmvCents === 0));
+      assert.equal(detail.stores[0]!.domains[0]!.status, 'pending');
+      assert.equal(detail.members.length, 1);
+      assert.ok(detail.lastActivityAt);
+
+      const row = (await new ListAdminTenants(db, reader, CATALOG).execute({ q: ctx.name })).items[0]!;
+      assert.deepEqual([row.planKey, row.subscriptionStatus, row.stores, row.members, row.status], ['pro', 'active', 1, 1, 'active']);
+      assert.equal((await new ListAdminTenants(db, reader, CATALOG).execute({ q: ctx.name, plan: 'free' })).total, 0);
+      assert.equal((await new ListAdminTenants(db, reader, CATALOG).execute({ q: ctx.name, plan: 'pro', status: 'active' })).total, 1);
+      assert.equal((await new ListAdminTenants(db, reader, CATALOG).execute({ q: ctx.name, status: 'suspended' })).total, 0);
+      assert.equal((await new ListAdminTenants(db, reader, CATALOG).execute({ q: tenant.id })).total, 1, 'by id');
+      await assert.rejects(new ListAdminTenants(db, reader, CATALOG).execute({ plan: 'platinum' }), ValidationError);
+      await assert.rejects(new ListAdminTenants(db, reader, CATALOG).execute({ status: 'gone' }), ValidationError);
+      await assert.rejects(new GetAdminTenant(db, reader, logs, audit, CATALOG).execute(randomUUID()), NotFoundError);
+    });
+
+    it('overview: MRR, GMV, orders, dead jobs, domains and overdue fees move by what was seeded', async () => {
+      const overview = () => new GetAdminOverview(db, reader, CATALOG).execute();
+      const before = await overview();
+      const ctx = await seed();
+      const { tenant, store } = ctx;
+      await kit.paidOrder(tenant.id, store.id, { totalCents: 30_000 });
+      await db.run(tenant.id, () => new DrizzleSubscriptionRepository(db).insertIfAbsent({
+        id: randomUUID(), tenantId: tenant.id, stripeCustomerId: `cus_${randomUUID().slice(0, 8)}`,         stripeSubscriptionId: `sub_${randomUUID().slice(0, 12)}`, planKey: 'pro', stripePriceId: 'price_pro', status: 'active', currency: 'brl',
+        startedAt: new Date(), currentPeriodStart: new Date(), currentPeriodEnd: new Date(Date.now() + 86_400_000), cancelAtPeriodEnd: false, finalSettledAt: null, createdAt: new Date(), updatedAt: new Date(),
+      }));
+      const longAgo = new Date(Date.now() - 40 * 86_400_000);
+      await db.run(tenant.id, () => new DrizzleFeePeriodRepository(db).insert({
+        id: randomUUID(), tenantId: tenant.id, stripeInvoiceId: `in_${randomUUID()}`, kind: 'renewal', periodStart: new Date(longAgo.getTime() - 30 * 86_400_000), periodEnd: longAgo,
+        revenueCents: 100_000, feeBps: 100, feeCents: 1_000, currency: 'brl', status: 'invoiced', stripeInvoiceItemId: null, createdAt: new Date(), updatedAt: new Date(),
+      }));
+      const channel = await new CreateChannel(db, new DrizzleChannelRepository(db), gateway, 'https://api.example.com').execute(tenant.id, { storeId: store.id, name: 'Vendas', integration: 'baileys' });
+      const conversation = await db.run(tenant.id, () => new DrizzleConversationRepository(db).upsertForContact({ tenantId: tenant.id, channelId: channel.channel.id, contactPhone: '5545900002222', contactName: null, now: new Date() }));
+      await db.run(tenant.id, () => db.tx.insert(schema.aiJobs).values({ tenantId: tenant.id, conversationId: conversation.id, status: 'dead', attempts: 5, lastError: 'LLM down' }));
+      await db.run(tenant.id, () => new DrizzleStoreDomainRepository(db).insert({
+        id: randomUUID(), tenantId: tenant.id, storeId: store.id, hostname: `bad-${randomUUID().slice(0, 8)}.example.com`, status: 'failed', provider: 'vercel', providerId: null,
+        dnsInstructions: [], statusReason: 'x', verifiedAt: null, createdAt: new Date(), updatedAt: new Date(),
+      }));
+
+      const after = await overview();
+      assert.ok(after.mrrCents - before.mrrCents >= 9_900, 'one more active pro subscription');
+      assert.equal((after.mrrCents - before.mrrCents) % 9_900, 0, 'MRR moves in whole plan prices');
+      assert.ok(after.gmv30dCents - before.gmv30dCents >= 40_000);
+      assert.ok(after.orders.last24h - before.orders.last24h >= 2 && after.orders.last7d >= after.orders.last24h);
+      assert.ok(after.aiJobs.dead - before.aiJobs.dead >= 1);
+      assert.ok(after.domains.failed - before.domains.failed >= 1);
+      assert.ok(after.feePeriodsOverdue - before.feePeriodsOverdue >= 1);
+      assert.ok(after.feesInvoiced30dCents - before.feesInvoiced30dCents >= 1_000);
+      assert.ok(after.tenants.total - before.tenants.total >= 1);
+      assert.equal(after.tenants.total, after.tenants.byStatus.active + after.tenants.byStatus.suspended);
+      assert.equal(after.tenants.byPlan.reduce((sum, plan) => sum + plan.count, 0), after.tenants.total, 'every tenant is on exactly one plan');
+
+      // The lists behind the numbers
+      const dead = await new ListAdminAiJobs(db, reader).execute({ status: 'dead', limit: '200' });
+      const job = dead.items.find((candidate) => candidate.tenantId === tenant.id)!;
+      assert.equal(job.lastError, 'LLM down');
+      assert.ok((await new ListAdminDomains(db, reader).execute({})).items.some((domain) => domain.tenantId === tenant.id && domain.status === 'failed'));
+      assert.ok((await new ListAdminFeePeriods(db, reader).execute({ status: 'overdue', limit: '200' })).items.some((period) => period.tenantId === tenant.id));
+      await assert.rejects(new ListAdminAiJobs(db, reader).execute({ status: 'queued' }), ValidationError);
+
+      // Retry: back to queued with a fresh budget, audited; a second retry has nothing left to retry
+      const retried = await asAdmin(() => new RetryAdminAiJob(db, reader, audit).execute(job.id));
+      assert.deepEqual([retried.status, retried.attempts, retried.lastError], ['queued', 0, null]);
+      await assert.rejects(new RetryAdminAiJob(db, reader, audit).execute(job.id), NotFoundError);
+      const trail = await db.run(tenant.id, () => logs.list({ actionPrefix: 'admin.ai_job' }, { limit: 5, offset: 0 }));
+      assert.equal(trail[0]?.actorType, 'platform_admin');
+    });
+  });
+});

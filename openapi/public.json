@@ -1,0 +1,1642 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Storefront public API",
+    "version": "1.0.0",
+    "description": "Everything a store frontend needs: catalog, cart quote, checkout and order tracking. No authentication.\n\n- Money is always an integer in **centavos of BRL** (`priceCents: 12990` is R$ 129,90).\n- A store is addressed by its **slug** (`/v1/public/stores/{slug}/...`). The prices come from the store catalog: the client only chooses products and quantities, so a tampered cart cannot change a price.\n- The API is versioned in the path (`/v1`). Breaking changes will ship under a new prefix.\n- Browsers may call this API from the store domain (the store's custom domain or the platform domain) and from `localhost` while developing.\n- Rate limits per client IP: 120 requests/minute for reads, 10/minute for checkout and payment links (`429` with `Retry-After`).\n- Checkout returns an order `token` **once**. It is the buyer's only access to the order: keep it in the browser (e.g. localStorage) and build the tracking link from it. Never log it or put it in analytics.\n- Errors have the shape `{ \"error\": { \"code\": string, \"message\": string } }`.\n- **Test mode**: when the store's payment gateway uses a sandbox key, the store profile has `testMode: true`; orders placed then are test orders (`isTest: true` on the checkout response and on the tracking page), no real payment happens and the buyer e-mails are marked `[TESTE]`. Show it clearly to the user."
+  },
+  "tags": [
+    {
+      "name": "Store",
+      "description": "Which store a host or slug belongs to"
+    },
+    {
+      "name": "Catalog",
+      "description": "Published products and prices"
+    },
+    {
+      "name": "Cart and checkout",
+      "description": "Quote a cart and place an order"
+    },
+    {
+      "name": "Orders",
+      "description": "Follow an order with the token returned at checkout"
+    }
+  ],
+  "paths": {
+    "/v1/public/resolve": {
+      "get": {
+        "operationId": "resolveStore",
+        "tags": [
+          "Store"
+        ],
+        "summary": "Find the store behind a slug or host",
+        "description": "Pass `slug` for `<platform>/<slug>` addressing, or `host` (the visitor's Host header) for custom domains. Hosts under the platform domain (`<anything>.<platform>`) are not stores and answer 404. When the slug is a former one, `redirectToSlug` holds the current slug. The answer depends only on the `host` and `slug` query parameters, so any cache keyed on the full URL is safe. Advisory cache headers for CDNs: found `Cache-Control: public, max-age=0, s-maxage=30, stale-while-revalidate=30`, not found `max-age=0, s-maxage=10`.",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 100
+            }
+          },
+          {
+            "name": "host",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 300
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The store",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Storefront"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No active store",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/public/stores/{slug}": {
+      "get": {
+        "operationId": "getStore",
+        "tags": [
+          "Store"
+        ],
+        "summary": "Public profile of a store",
+        "description": "Name, description, logo, brand color and contact, for the page header and footer. Cacheable for 60 seconds. When the slug is a former one, `redirectToSlug` holds the current slug.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/slug"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The store profile",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StoreProfile"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown or inactive store",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/public/stores/{slug}/theme-preview": {
+      "get": {
+        "operationId": "getThemePreview",
+        "tags": [
+          "Store"
+        ],
+        "summary": "Resolve a design preview token",
+        "description": "For storefronts: when a page is opened with `?preview=<token>` (a link the store owner generated in the dashboard to see an unsaved design), this returns the theme the token carries. Tokens are signed, short-lived and valid for one store. Never cached.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/slug"
+          },
+          {
+            "name": "token",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 12000
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The previewed theme",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "theme"
+                  ],
+                  "properties": {
+                    "theme": {
+                      "$ref": "#/components/schemas/StoreTheme"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Invalid or expired token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown or inactive store",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/public/stores/{slug}/products": {
+      "get": {
+        "operationId": "listProducts",
+        "tags": [
+          "Catalog"
+        ],
+        "summary": "List the published products",
+        "description": "Only visible products, priced for this store. Responses are cacheable for 30 seconds. The body is a plain array; the number of products that match `q` (ignoring `limit` and `offset`) is in the `X-Total-Count` header, which browsers on allowed origins can read.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/slug"
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 24
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "description": "Search by product name",
+            "schema": {
+              "type": "string",
+              "maxLength": 100
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Products",
+            "headers": {
+              "X-Total-Count": {
+                "description": "Published products matching the search, ignoring paging",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Product"
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown store",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/public/stores/{slug}/products/{productId}": {
+      "get": {
+        "operationId": "getProduct",
+        "tags": [
+          "Catalog"
+        ],
+        "summary": "Get one published product",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/slug"
+          },
+          {
+            "name": "productId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The product",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Product"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown store or product",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/public/stores/{slug}/quote": {
+      "post": {
+        "operationId": "quoteCart",
+        "tags": [
+          "Cart and checkout"
+        ],
+        "summary": "Price a cart",
+        "description": "Has no side effects. Repeated products are merged. Up to 50 lines and 1000 units per product.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/slug"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/QuoteRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The priced cart",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Quote"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Empty cart, invalid quantity, or a product that is not available in this store",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown store",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/public/stores/{slug}/checkout": {
+      "post": {
+        "operationId": "checkout",
+        "tags": [
+          "Cart and checkout"
+        ],
+        "summary": "Place an order",
+        "description": "Creates the order and, when the store accepts online payment, a payment link: send the buyer to `checkoutUrl`. Send an `Idempotency-Key` (a fresh UUID per attempt of the same cart) so a retried request returns the same order instead of creating another one. Provide a phone or an e-mail.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/slug"
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "schema": {
+              "type": "string",
+              "minLength": 8,
+              "maxLength": 100
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CheckoutRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Order placed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CheckoutResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid cart, customer or address",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown store",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/public/orders/{token}": {
+      "get": {
+        "operationId": "getOrder",
+        "tags": [
+          "Orders"
+        ],
+        "summary": "Follow an order",
+        "description": "Status, items, shipments with tracking codes and the payment link while payment is pending. Never cached.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/token"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The order",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicOrder"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/public/orders/{token}/payment-link": {
+      "post": {
+        "operationId": "createPaymentLink",
+        "tags": [
+          "Orders"
+        ],
+        "summary": "Get (or renew) the payment link of an order",
+        "description": "For orders still waiting for payment, e.g. when checkout returned `paymentIssue` or the link expired.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/token"
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PaymentLinkRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The link",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "checkoutUrl"
+                  ],
+                  "properties": {
+                    "checkoutUrl": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "format": "uri"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The order is not waiting for payment, or the store has no payment gateway configured",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The payment provider is unavailable: try again later",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "parameters": {
+      "slug": {
+        "name": "slug",
+        "in": "path",
+        "required": true,
+        "description": "The store slug",
+        "schema": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]{1,38}[a-z0-9]$"
+        }
+      },
+      "token": {
+        "name": "token",
+        "in": "path",
+        "required": true,
+        "description": "Order access token returned by checkout (43 URL-safe characters)",
+        "schema": {
+          "type": "string",
+          "minLength": 43,
+          "maxLength": 43
+        }
+      }
+    },
+    "schemas": {
+      "Error": {
+        "type": "object",
+        "required": [
+          "error"
+        ],
+        "properties": {
+          "error": {
+            "type": "object",
+            "required": [
+              "code",
+              "message"
+            ],
+            "properties": {
+              "code": {
+                "type": "string",
+                "enum": [
+                  "validation_error",
+                  "not_found",
+                  "business_rule_violation",
+                  "gateway_error",
+                  "http_error",
+                  "internal_error"
+                ]
+              },
+              "message": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      },
+      "Storefront": {
+        "type": "object",
+        "required": [
+          "slug",
+          "name",
+          "mode",
+          "customDomain",
+          "redirectToSlug"
+        ],
+        "properties": {
+          "slug": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "custom_domain",
+              "path"
+            ]
+          },
+          "customDomain": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The canonical address when the store has its own domain"
+          },
+          "redirectToSlug": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "StoreProfile": {
+        "type": "object",
+        "required": [
+          "slug",
+          "name",
+          "description",
+          "logoUrl",
+          "primaryColor",
+          "contactEmail",
+          "contactPhone",
+          "customDomain",
+          "redirectToSlug",
+          "theme",
+          "testMode"
+        ],
+        "properties": {
+          "slug": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "logoUrl": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uri"
+          },
+          "primaryColor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^#[0-9a-f]{6}$",
+            "description": "Brand color, e.g. #1a2b3c"
+          },
+          "contactEmail": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "email"
+          },
+          "contactPhone": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "customDomain": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "redirectToSlug": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "theme": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/StoreTheme"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The design chosen by the owner; null means use the default look"
+          },
+          "testMode": {
+            "type": "boolean",
+            "description": "The store's payment gateway uses a sandbox key: every order placed now is a TEST order and no real payment happens. Show a visible \"test mode\" notice (e.g. a banner and on the checkout button)."
+          }
+        }
+      },
+      "StoreTheme": {
+        "type": "object",
+        "description": "Design tokens and presets. All texts are plain text. Text colors are guaranteed readable (WCAG AA).",
+        "required": [
+          "version",
+          "palette",
+          "fontPair",
+          "radius",
+          "density",
+          "layout",
+          "hero",
+          "sections",
+          "about",
+          "benefits"
+        ],
+        "properties": {
+          "version": {
+            "type": "integer",
+            "enum": [
+              1
+            ]
+          },
+          "palette": {
+            "type": "object",
+            "required": [
+              "primary",
+              "accent",
+              "background",
+              "surface",
+              "text",
+              "muted"
+            ],
+            "properties": {
+              "primary": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "pattern": "^#[0-9a-f]{6}$"
+              },
+              "accent": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "pattern": "^#[0-9a-f]{6}$"
+              },
+              "background": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "pattern": "^#[0-9a-f]{6}$"
+              },
+              "surface": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "pattern": "^#[0-9a-f]{6}$"
+              },
+              "text": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "pattern": "^#[0-9a-f]{6}$"
+              },
+              "muted": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "pattern": "^#[0-9a-f]{6}$"
+              }
+            }
+          },
+          "fontPair": {
+            "type": "string",
+            "enum": [
+              "modern-sans",
+              "classic-serif",
+              "humanist",
+              "rounded",
+              "elegant",
+              "tech"
+            ],
+            "description": "System font stacks: modern-sans, classic-serif, humanist, rounded, elegant, tech"
+          },
+          "radius": {
+            "type": "string",
+            "enum": [
+              "none",
+              "sm",
+              "md",
+              "lg",
+              "full"
+            ]
+          },
+          "density": {
+            "type": "string",
+            "enum": [
+              "compact",
+              "comfortable",
+              "spacious"
+            ]
+          },
+          "layout": {
+            "type": "object",
+            "required": [
+              "header",
+              "hero",
+              "grid",
+              "card",
+              "footer"
+            ],
+            "properties": {
+              "header": {
+                "type": "string",
+                "enum": [
+                  "left",
+                  "centered",
+                  "minimal"
+                ]
+              },
+              "hero": {
+                "type": "string",
+                "enum": [
+                  "none",
+                  "banner",
+                  "split",
+                  "centered"
+                ]
+              },
+              "grid": {
+                "type": "string",
+                "enum": [
+                  "grid-2",
+                  "grid-3",
+                  "grid-4",
+                  "list"
+                ]
+              },
+              "card": {
+                "type": "string",
+                "enum": [
+                  "flat",
+                  "bordered",
+                  "shadow",
+                  "overlay"
+                ]
+              },
+              "footer": {
+                "type": "string",
+                "enum": [
+                  "simple",
+                  "columns"
+                ]
+              }
+            }
+          },
+          "hero": {
+            "type": "object",
+            "required": [
+              "headline",
+              "subheadline",
+              "ctaLabel"
+            ],
+            "properties": {
+              "headline": {
+                "type": "string",
+                "maxLength": 80
+              },
+              "subheadline": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "maxLength": 160
+              },
+              "ctaLabel": {
+                "type": "string",
+                "maxLength": 24
+              }
+            }
+          },
+          "sections": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "featured",
+                "about",
+                "benefits",
+                "contact"
+              ]
+            },
+            "description": "Home sections below the hero, in order"
+          },
+          "about": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 500
+          },
+          "benefits": {
+            "type": "array",
+            "maxItems": 4,
+            "items": {
+              "type": "object",
+              "required": [
+                "title",
+                "text"
+              ],
+              "properties": {
+                "title": {
+                  "type": "string",
+                  "maxLength": 30
+                },
+                "text": {
+                  "type": "string",
+                  "maxLength": 80
+                }
+              }
+            }
+          }
+        }
+      },
+      "Product": {
+        "type": "object",
+        "required": [
+          "id",
+          "sku",
+          "name",
+          "description",
+          "imageUrls",
+          "priceCents",
+          "currency"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "sku": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "imageUrls": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uri"
+            }
+          },
+          "priceCents": {
+            "type": "integer",
+            "description": "Unit price in centavos"
+          },
+          "currency": {
+            "type": "string",
+            "enum": [
+              "BRL"
+            ]
+          }
+        }
+      },
+      "CartItem": {
+        "type": "object",
+        "required": [
+          "productId",
+          "quantity"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "productId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "quantity": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000
+          }
+        }
+      },
+      "QuoteRequest": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 50,
+            "items": {
+              "$ref": "#/components/schemas/CartItem"
+            }
+          }
+        }
+      },
+      "Quote": {
+        "type": "object",
+        "required": [
+          "lines",
+          "totalCents",
+          "currency"
+        ],
+        "properties": {
+          "lines": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "productId",
+                "name",
+                "quantity",
+                "unitPriceCents",
+                "lineTotalCents"
+              ],
+              "properties": {
+                "productId": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "quantity": {
+                  "type": "integer"
+                },
+                "unitPriceCents": {
+                  "type": "integer"
+                },
+                "lineTotalCents": {
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "totalCents": {
+            "type": "integer"
+          },
+          "currency": {
+            "type": "string",
+            "enum": [
+              "BRL"
+            ]
+          }
+        }
+      },
+      "CheckoutRequest": {
+        "type": "object",
+        "required": [
+          "items",
+          "customer"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 50,
+            "items": {
+              "$ref": "#/components/schemas/CartItem"
+            }
+          },
+          "customer": {
+            "type": "object",
+            "required": [
+              "name"
+            ],
+            "additionalProperties": false,
+            "description": "At least one of `email` or `phone` is required",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "email": {
+                "type": "string",
+                "format": "email"
+              },
+              "phone": {
+                "type": "string",
+                "description": "With country code, e.g. +55 45 99999-0000"
+              }
+            }
+          },
+          "notes": {
+            "type": "string",
+            "maxLength": 1000
+          },
+          "shippingAddress": {
+            "$ref": "#/components/schemas/ShippingAddress",
+            "description": "Optional. Where the goods go (the recipient is often not the buyer). Omit for pickup."
+          }
+        }
+      },
+      "ShippingAddress": {
+        "type": "object",
+        "required": [
+          "recipientName",
+          "postalCode",
+          "street",
+          "number",
+          "neighborhood",
+          "city",
+          "state"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "recipientName": {
+            "type": "string",
+            "minLength": 2,
+            "maxLength": 120
+          },
+          "postalCode": {
+            "type": "string",
+            "description": "CEP; 8 digits, with or without a hyphen"
+          },
+          "street": {
+            "type": "string",
+            "maxLength": 160
+          },
+          "number": {
+            "type": "string",
+            "maxLength": 20
+          },
+          "complement": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 80
+          },
+          "neighborhood": {
+            "type": "string",
+            "maxLength": 80
+          },
+          "city": {
+            "type": "string",
+            "maxLength": 80
+          },
+          "state": {
+            "type": "string",
+            "description": "UF, e.g. SP",
+            "minLength": 2,
+            "maxLength": 2
+          }
+        }
+      },
+      "CheckoutResult": {
+        "type": "object",
+        "required": [
+          "reference",
+          "token",
+          "status",
+          "isTest",
+          "totalCents",
+          "items",
+          "checkoutUrl",
+          "paymentIssue"
+        ],
+        "properties": {
+          "reference": {
+            "type": "string",
+            "description": "Short code to show to the buyer"
+          },
+          "token": {
+            "type": "string",
+            "description": "Secret to follow the order; returned only here (and again for a retry with the same Idempotency-Key)"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "pending_payment",
+              "paid",
+              "in_fulfillment",
+              "completed",
+              "cancelled"
+            ]
+          },
+          "isTest": {
+            "type": "boolean",
+            "description": "A test order (the store is in test mode): no real payment is charged; say so in the confirmation"
+          },
+          "totalCents": {
+            "type": "integer"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "description",
+                "quantity",
+                "unitPriceCents"
+              ],
+              "properties": {
+                "description": {
+                  "type": "string"
+                },
+                "quantity": {
+                  "type": "integer"
+                },
+                "unitPriceCents": {
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "checkoutUrl": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uri",
+            "description": "Redirect the buyer here to pay"
+          },
+          "paymentIssue": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "not_available",
+              "gateway_error",
+              null
+            ],
+            "description": "Why there is no payment link yet"
+          }
+        }
+      },
+      "PaymentLinkRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "acceptedMethods": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "credit_card",
+                "pix",
+                "boleto"
+              ]
+            }
+          },
+          "maxInstallments": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 12
+          }
+        }
+      },
+      "PublicOrder": {
+        "type": "object",
+        "required": [
+          "reference",
+          "status",
+          "isTest",
+          "totalCents",
+          "createdAt",
+          "store",
+          "shippingAddress",
+          "items",
+          "shipments",
+          "payment",
+          "refund"
+        ],
+        "properties": {
+          "reference": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "pending_payment",
+              "paid",
+              "in_fulfillment",
+              "completed",
+              "cancelled"
+            ]
+          },
+          "isTest": {
+            "type": "boolean",
+            "description": "A test order (placed while the store was in test mode): show a visible \"test order\" notice on the tracking page"
+          },
+          "totalCents": {
+            "type": "integer"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "store": {
+            "type": "object",
+            "required": [
+              "name",
+              "slug"
+            ],
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "slug": {
+                "type": "string"
+              }
+            }
+          },
+          "shippingAddress": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ShippingAddress"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "description",
+                "quantity",
+                "unitPriceCents"
+              ],
+              "properties": {
+                "description": {
+                  "type": "string"
+                },
+                "quantity": {
+                  "type": "integer"
+                },
+                "unitPriceCents": {
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "shipments": {
+            "type": "array",
+            "description": "An order can have several shipments, with different carriers",
+            "items": {
+              "type": "object",
+              "required": [
+                "status",
+                "carrier",
+                "trackingCode",
+                "trackingUrl",
+                "estimatedDeliveryDate",
+                "items",
+                "events"
+              ],
+              "properties": {
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "pending",
+                    "posted",
+                    "in_transit",
+                    "delivered",
+                    "failed"
+                  ]
+                },
+                "carrier": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "trackingCode": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "trackingUrl": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "uri",
+                  "description": "The carrier's own tracking page for this code (null when the carrier is not known or has no link)"
+                },
+                "estimatedDeliveryDate": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "date"
+                },
+                "items": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "description",
+                      "quantity"
+                    ],
+                    "properties": {
+                      "description": {
+                        "type": "string"
+                      },
+                      "quantity": {
+                        "type": "integer"
+                      }
+                    }
+                  }
+                },
+                "events": {
+                  "type": "array",
+                  "description": "The shipment timeline, newest first: status changes and notes the store chose to show",
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "occurredAt",
+                      "status",
+                      "description",
+                      "location"
+                    ],
+                    "properties": {
+                      "occurredAt": {
+                        "type": "string",
+                        "format": "date-time"
+                      },
+                      "status": {
+                        "type": [
+                          "string",
+                          "null"
+                        ],
+                        "enum": [
+                          "pending",
+                          "posted",
+                          "in_transit",
+                          "delivered",
+                          "failed",
+                          "cancelled",
+                          null
+                        ]
+                      },
+                      "description": {
+                        "type": "string"
+                      },
+                      "location": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "payment": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "required": [
+              "status",
+              "checkoutUrl"
+            ],
+            "properties": {
+              "status": {
+                "type": "string",
+                "enum": [
+                  "pending",
+                  "paid",
+                  "failed",
+                  "canceled",
+                  "refunded",
+                  "partially_refunded"
+                ]
+              },
+              "checkoutUrl": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "format": "uri"
+              }
+            }
+          },
+          "refund": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "Money returned to the buyer (null while nothing was refunded or is being refunded). `pending`: a refund was requested and the payment gateway has not confirmed it yet.",
+            "required": [
+              "status",
+              "refundedCents",
+              "pendingCents"
+            ],
+            "properties": {
+              "status": {
+                "type": "string",
+                "enum": [
+                  "pending",
+                  "partial",
+                  "full"
+                ]
+              },
+              "refundedCents": {
+                "type": "integer",
+                "description": "Already returned"
+              },
+              "pendingCents": {
+                "type": "integer",
+                "description": "Requested, waiting for the gateway"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

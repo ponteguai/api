@@ -1,0 +1,53 @@
+import type { Shipment, ShipmentStatus } from '../domain/order';
+
+/** What happened to a shipment, with what the buyer needs to know about it. */
+export interface ShipmentChange {
+  tenantId: string;
+  orderId: string;
+  shipment: Shipment;
+  previousStatus: ShipmentStatus;
+  items: { description: string; quantity: number }[];
+}
+
+/**
+ * Tells the buyer about a shipment status change. Fire and forget: it never throws, never blocks the caller and
+ * reports its own failures in the logs.
+ */
+export interface ShipmentNotifier {
+  shipmentStatusChanged(change: ShipmentChange): void;
+}
+
+export const SHIPMENT_NOTIFIER = Symbol('ShipmentNotifier');
+
+export const NO_SHIPMENT_NOTIFICATIONS: ShipmentNotifier = { shipmentStatusChanged: () => undefined };
+
+/** What the notification needs to know besides the shipment, read in the tenant's scope. */
+export interface ShipmentNotificationContext {
+  /** Short reference shown to the buyer. */
+  reference: string;
+  buyerName: string | null;
+  buyerEmail: string | null;
+  storeName: string;
+  /** Replies from the buyer go here. */
+  storeContactEmail: string | null;
+  notifyBuyers: boolean;
+  /** The order was placed in test mode: the e-mail is marked as a test. */
+  isTest: boolean;
+}
+
+export interface ShipmentNotificationReader {
+  find(orderId: string): Promise<ShipmentNotificationContext | null>;
+}
+
+export type LedgerOutcome = 'sent' | 'failed' | 'skipped_opt_out' | 'skipped_no_email';
+
+export interface NotificationLedger {
+  /** Records that (kind, subject, event) is being handled. Returns false when it was already recorded. `kind` defaults to `shipment_status`. */
+  claim(entry: { tenantId: string; subjectId: string; event: string; kind?: LedgerKind }): Promise<boolean>;
+  settle(entry: { subjectId: string; event: string; kind?: LedgerKind }, outcome: LedgerOutcome): Promise<void>;
+}
+
+export type LedgerKind = 'shipment_status' | 'refund';
+
+export const SHIPMENT_NOTIFICATION_READER = Symbol('ShipmentNotificationReader');
+export const NOTIFICATION_LEDGER = Symbol('NotificationLedger');

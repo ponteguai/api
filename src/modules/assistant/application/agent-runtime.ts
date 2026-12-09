@@ -1,0 +1,409 @@
+import { createHash, randomUUID } from 'node:crypto';
+import type { z } from 'zod';
+import type { TenantTransactionRunner } from '../../../shared/application/tenant-transaction-runner.port';
+import type { StaffAlerts } from '../../../shared/application/staff-alerts.port';
+import { DomainError } from '../../../shared/domain/errors';
+import { isUuid } from '../../../shared/domain/validation';
+import type { CustomerRepository } from '../../customers/application/ports';
+import type { OrderRepository } from '../../orders/application/ports';
+import type { StoreCatalogRepository } from '../../storefront/application/ports';
+import type { StorefrontCheckout } from '../../storefront/application/use-cases';
+import { priceCart } from '../../storefront/domain/cart';
+import type { StoreRepository } from '../../tenancy/application/ports';
+import type { Agent, AgentTool } from '../domain/agent';
+import {
+  AI_CONTEXT_MESSAGES,
+  MAX_AGENT_REPLIES_PER_HOUR,
+  MAX_TOOL_ROUNDS,
+  agentMayReply,
+  type ChatMessage,
+  type Conversation,
+  type OrderRequest,
+} from '../domain/conversation';
+import { buildSystemPrompt } from '../domain/prompt';
+import { isAgentTool, toolArguments, toolSpecs } from '../domain/tools';
+import { MEDIA_PLACEHOLDER } from './inbound-use-cases';
+import type {
+  AgentRepository,
+  ChannelRepository,
+  ConversationRepository,
+  LlmMessage,
+  LlmProvider,
+  LlmToolCall,
+  MessagingGateway,
+  OrderRequestRepository,
+} from './ports';
+
+interface Clock {
+  newId: () => string;
+  now: () => Date;
+}
+
+const defaultClock: Clock = { newId: randomUUID, now: () => new Date() };
+
+const brl = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' });
+const money = (cents: number) => brl.format(cents / 100);
+
+export const MEDIA_REPLY = 'No momento consigo ler apenas mensagens de texto. Pode escrever sua dúvida? 😊';
+export const HANDOFF_REPLY = 'Vou chamar um atendente para continuar com você. Um instante, por favor.';
+const MAX_REPLY_LENGTH = 3500;
+
+export interface ToolContext {
+  tenantId: string;
+  storeId: string;
+  storeSlug: string;
+  conversationId: string;
+  contactPhone: string;
+  contactName: string | null;
+}
+
+export interface ToolboxDeps {
+  runner: TenantTransactionRunner;
+  catalog: StoreCatalogRepository;
+  checkout: Pick<StorefrontCheckout, 'execute'>;
+  customers: CustomerRepository;
+  orders: OrderRepository;
+  orderRequests: OrderRequestRepository;
+  conversations: ConversationRepository;
+  /** Warns the store's owners and admins (e-mail). Optional; failures never affect the conversation. */
+  alerts?: StaffAlerts;
+  clock?: Clock;
+  log: (message: string, error?: unknown) => void;
+}
+
+type Args<K extends AgentTool> = z.infer<(typeof toolArguments)[K]>;
+
+const contactLabel = (ctx: Pick<ToolContext, 'contactName' | 'contactPhone'>) =>
+  `${ctx.contactName ?? 'Cliente'} (+${ctx.contactPhone})`;
+
+/**
+ * The agent's hands. It is bound to one tenant, store and contact: the model only supplies the values in the tool
+ * arguments (products, quantities, free text) and can never reach another customer's data. Failures become tool
+ * results the model can react to; they never throw.
+ */
+export class AgentToolbox {
+  /** Set when the agent transferred the conversation, so its closing message is still delivered. */
+  handedOff = false;
+  private readonly clock: Clock;
+
+  constructor(
+    private readonly deps: ToolboxDeps,
+    private readonly ctx: ToolContext,
+    private readonly enabled: readonly AgentTool[],
+  ) {
+    this.clock = deps.clock ?? defaultClock;
+  }
+
+  async execute(call: LlmToolCall): Promise<string> {
+    try {
+      return JSON.stringify(await this.run(call));
+    } catch (error) {
+      if (error instanceof DomainError) return JSON.stringify({ error: error.message });
+      this.deps.log(`tool ${call.name} failed`, error);
+      return JSON.stringify({ error: 'temporary failure; try again or hand the conversation to a person' });
+    }
+  }
+
+  private async run(call: LlmToolCall): Promise<unknown> {
+    if (!isAgentTool(call.name) || !this.enabled.includes(call.name)) return { error: `tool ${call.name} is not available` };
+
+    let raw: unknown;
+    try {
+      raw = call.arguments ? JSON.parse(call.arguments) : {};
+    } catch {
+      return { error: 'arguments must be valid JSON' };
+    }
+    const parsed = toolArguments[call.name].safeParse(raw);
+    if (!parsed.success) {
+      return { error: 'invalid arguments', details: parsed.error.issues.map((issue) => `${issue.path.join('.') || 'arguments'}: ${issue.message}`) };
+    }
+
+    switch (call.name) {
+      case 'search_catalog':
+        return this.searchCatalog(parsed.data as Args<'search_catalog'>);
+      case 'quote_cart':
+        return this.quoteCart(parsed.data as Args<'quote_cart'>);
+      case 'create_order':
+        return this.createOrder(parsed.data as Args<'create_order'>);
+      case 'get_order_status':
+        return this.orderStatus();
+      case 'request_custom_order':
+        return this.requestCustomOrder(parsed.data as Args<'request_custom_order'>);
+      case 'handoff_to_human':
+        return this.handoff(parsed.data as Args<'handoff_to_human'>);
+    }
+  }
+
+  private async searchCatalog(args: Args<'search_catalog'>) {
+    const products = await this.deps.runner.run(this.ctx.tenantId, () =>
+      this.deps.catalog.listPublished(this.ctx.storeId, { limit: args.limit ?? 5, offset: 0, search: args.query?.trim() || undefined }),
+    );
+    return {
+      products: products.map((product) => ({
+        productId: product.productId,
+        name: product.name,
+        price: money(product.priceCents),
+        description: product.description?.slice(0, 200) ?? null,
+      })),
+      note: products.length === 0 ? 'no matching products' : undefined,
+    };
+  }
+
+  private async quoteCart(args: Args<'quote_cart'>) {
+    const entries = await this.deps.runner.run(this.ctx.tenantId, () =>
+      this.deps.catalog.findPublished(this.ctx.storeId, [...new Set(args.items.map((item) => item.productId).filter(isUuid))]),
+    );
+    const cart = priceCart(args.items, new Map(entries.map((entry) => [entry.productId, entry])));
+    return {
+      lines: cart.lines.map((line) => ({ name: line.name, quantity: line.quantity, unitPrice: money(line.unitPriceCents), total: money(line.lineTotalCents) })),
+      total: money(cart.totalCents),
+    };
+  }
+
+  private async createOrder(args: Args<'create_order'>) {
+    // Repeating the same call within a short window returns the same order instead of creating another
+    const bucket = Math.floor(this.clock.now().getTime() / (10 * 60_000));
+    const signature = JSON.stringify([...args.items].sort((a, b) => a.productId.localeCompare(b.productId)));
+    const idempotencyKey = createHash('sha256').update(`${this.ctx.conversationId}:${bucket}:${signature}`).digest('hex').slice(0, 40);
+
+    const result = await this.deps.checkout.execute(this.ctx.storeSlug, {
+      items: args.items,
+      customer: { name: args.customerName ?? this.ctx.contactName ?? 'Cliente WhatsApp', phone: this.ctx.contactPhone },
+      idempotencyKey,
+    });
+    return {
+      orderReference: result.reference,
+      total: money(result.totalCents),
+      items: result.items.map((item) => ({ description: item.description, quantity: item.quantity, unitPrice: money(item.unitPriceCents) })),
+      paymentLink: result.checkoutUrl,
+      note: result.checkoutUrl
+        ? 'Share the payment link with the customer.'
+        : 'The order was registered but the payment link is not available yet; tell the customer a team member will send it.',
+    };
+  }
+
+  private async orderStatus() {
+    return this.deps.runner.run(this.ctx.tenantId, async () => {
+      const customer = await this.deps.customers.findByContact({ email: null, phone: this.ctx.contactPhone });
+      if (!customer) return { orders: [], note: 'this customer has no orders yet' };
+      const orders = await this.deps.orders.listByCustomer(customer.id, 3);
+      return {
+        orders: orders.map((order) => {
+          const snapshot = order.toSnapshot();
+          return {
+            reference: snapshot.id.slice(0, 8).toUpperCase(),
+            status: snapshot.status,
+            total: money(snapshot.totalCents),
+            shipments: snapshot.shipments
+              .filter((shipment) => shipment.status !== 'cancelled')
+              .map((shipment) => ({
+                status: shipment.status,
+                carrier: shipment.carrier,
+                trackingCode: shipment.trackingCode,
+                estimatedDelivery: shipment.estimatedDeliveryDate,
+              })),
+          };
+        }),
+      };
+    });
+  }
+
+  private async requestCustomOrder(args: Args<'request_custom_order'>) {
+    const request: OrderRequest = {
+      id: this.clock.newId(),
+      tenantId: this.ctx.tenantId,
+      storeId: this.ctx.storeId,
+      conversationId: this.ctx.conversationId,
+      contactPhone: this.ctx.contactPhone,
+      contactName: this.ctx.contactName,
+      items: args.items,
+      notes: args.notes ?? null,
+      status: 'pending',
+      orderId: null,
+      resolvedAt: null,
+      createdAt: this.clock.now(),
+    };
+    await this.deps.runner.run(this.ctx.tenantId, () => this.deps.orderRequests.insert(request));
+    void this.deps.alerts?.notify(this.ctx.tenantId, {
+      title: 'Nova solicitação de pedido fora do catálogo',
+      lines: [
+        `Cliente: ${contactLabel(this.ctx)}`,
+        ...args.items.map((item) => `${item.quantity} x ${item.description}${item.notes ? ` (${item.notes})` : ''}`),
+        ...(args.notes ? [`Observações: ${args.notes}`] : []),
+        'Defina os preços e aprove para gerar o pedido.',
+      ],
+      actionPath: '/order-requests',
+      actionLabel: 'Ver solicitações',
+    });
+    return { registered: true, reference: request.id.slice(0, 8).toUpperCase(), note: 'A team member will confirm availability and price. Do not promise either.' };
+  }
+
+  private async handoff(args: Args<'handoff_to_human'>) {
+    await this.deps.runner.run(this.ctx.tenantId, () => this.deps.conversations.setStatus(this.ctx.conversationId, 'human'));
+    this.handedOff = true;
+    void this.deps.alerts?.notify(this.ctx.tenantId, {
+      title: 'Atendimento humano solicitado',
+      lines: [`Cliente: ${contactLabel(this.ctx)}`, `Motivo: ${args.reason}`],
+      actionPath: '/conversations',
+      actionLabel: 'Abrir conversas',
+    });
+    return { transferred: true, note: 'Tell the customer a person will continue the conversation.' };
+  }
+}
+
+export interface RunAgentTurnDeps {
+  runner: TenantTransactionRunner;
+  agents: AgentRepository;
+  channels: ChannelRepository;
+  conversations: ConversationRepository;
+  stores: StoreRepository;
+  /** null when no language model is configured: conversations are stored but not answered. */
+  llm: LlmProvider | null;
+  gateway: MessagingGateway;
+  toolbox: (ctx: ToolContext, enabled: readonly AgentTool[]) => AgentToolbox;
+  alerts?: StaffAlerts;
+  clock?: Clock;
+  log: (message: string, error?: unknown) => void;
+}
+
+interface TurnContext {
+  conversation: Conversation;
+  instanceName: string;
+  agent: Agent;
+  history: ChatMessage[];
+  store: { id: string; name: string; slug: string };
+}
+
+/** One AI turn: reads the conversation, lets the model use its tools, and delivers the reply. */
+export class RunAgentTurn {
+  private readonly clock: Clock;
+
+  constructor(private readonly deps: RunAgentTurnDeps) {
+    this.clock = deps.clock ?? defaultClock;
+  }
+
+  async execute(tenantId: string, conversationId: string): Promise<void> {
+    if (!this.deps.llm) return;
+
+    const loaded = await this.deps.runner.run(tenantId, () => this.load(tenantId, conversationId));
+    if (!loaded) return;
+    if (loaded === 'rate_limited') {
+      await this.reply(tenantId, conversationId, HANDOFF_REPLY, { handoff: 'Limite de respostas automáticas por hora atingido.' });
+      return;
+    }
+
+    const lastInbound = loaded.history[loaded.history.length - 1]!;
+    if (lastInbound.body === MEDIA_PLACEHOLDER) {
+      await this.reply(tenantId, conversationId, MEDIA_REPLY);
+      return;
+    }
+
+    const { conversation, agent, store } = loaded;
+    const toolbox = this.deps.toolbox(
+      {
+        tenantId,
+        storeId: store.id,
+        storeSlug: store.slug,
+        conversationId,
+        contactPhone: conversation.contactPhone,
+        contactName: conversation.contactName,
+      },
+      agent.enabledTools,
+    );
+
+    const messages: LlmMessage[] = [
+      {
+        role: 'system',
+        content: buildSystemPrompt({
+          storeName: store.name,
+          agentName: agent.name,
+          instructions: agent.systemPrompt,
+          tools: agent.enabledTools,
+          now: this.clock.now(),
+        }),
+      },
+      ...loaded.history.map((message): LlmMessage => ({ role: message.sender === 'contact' ? 'user' : 'assistant', content: message.body })),
+    ];
+    const tools = toolSpecs(agent.enabledTools);
+
+    let finalText: string | null = null;
+    for (let round = 0; round < MAX_TOOL_ROUNDS && finalText === null; round++) {
+      const response = await this.deps.llm.complete({ model: agent.model, temperature: agent.temperature, messages, tools });
+      if (response.toolCalls.length === 0) {
+        finalText = response.text;
+        break;
+      }
+      messages.push({ role: 'assistant', content: response.text, toolCalls: response.toolCalls });
+      for (const call of response.toolCalls) {
+        messages.push({ role: 'tool', toolCallId: call.id, content: await toolbox.execute(call) });
+      }
+    }
+
+    if (finalText === null) {
+      this.deps.log(`agent ${agent.id} did not finish within ${MAX_TOOL_ROUNDS} tool rounds`);
+      await this.reply(tenantId, conversationId, HANDOFF_REPLY, { handoff: 'O agente não conseguiu concluir a resposta.' });
+      return;
+    }
+    await this.reply(tenantId, conversationId, finalText, { allowHandedOff: toolbox.handedOff });
+  }
+
+  private async load(tenantId: string, conversationId: string): Promise<TurnContext | 'rate_limited' | null> {
+    const { conversations, channels, agents, stores } = this.deps;
+    const conversation = await conversations.findById(conversationId);
+    if (!conversation) return null;
+    const channel = await channels.findById(conversation.channelId);
+    const agent = channel?.agentId ? await agents.findById(channel.agentId) : null;
+    if (!channel || !agent || !agentMayReply(conversation, agent)) return null;
+
+    const history = await conversations.listMessages(conversationId, AI_CONTEXT_MESSAGES);
+    const last = history[history.length - 1];
+    if (!last || last.direction !== 'in') return null; // already answered
+
+    const hourAgo = new Date(this.clock.now().getTime() - 60 * 60_000);
+    if ((await conversations.countAgentMessagesSince(conversationId, hourAgo)) >= MAX_AGENT_REPLIES_PER_HOUR) return 'rate_limited';
+
+    const store = await stores.findById(channel.storeId);
+    if (!store) return null;
+    return { conversation, instanceName: channel.instanceName, agent, history, store: { id: store.id, name: store.name, slug: store.slug } };
+  }
+
+  /** Delivers a message unless a person took the conversation over while the model was thinking. */
+  private async reply(
+    tenantId: string,
+    conversationId: string,
+    text: string,
+    options: { handoff?: string; allowHandedOff?: boolean } = {},
+  ): Promise<void> {
+    await this.deps.runner.run(tenantId, async () => {
+      const conversation = await this.deps.conversations.findById(conversationId);
+      if (!conversation) return;
+      if (conversation.status !== 'ai' && !options.allowHandedOff) return;
+      const channel = await this.deps.channels.findById(conversation.channelId);
+      if (!channel) return;
+
+      const body = text.trim().slice(0, MAX_REPLY_LENGTH);
+      const sent = await this.deps.gateway.sendText(channel.instanceName, conversation.contactPhone, body);
+      const now = this.clock.now();
+      await this.deps.conversations.insertMessage({
+        id: this.clock.newId(),
+        tenantId,
+        conversationId,
+        direction: 'out',
+        sender: 'agent',
+        body,
+        providerMessageId: sent.providerMessageId,
+        createdAt: now,
+      });
+      await this.deps.conversations.touch(conversationId, now);
+      if (options.handoff) {
+        await this.deps.conversations.setStatus(conversationId, 'human');
+        void this.deps.alerts?.notify(tenantId, {
+          title: 'Atendimento humano necessário',
+          lines: [`Cliente: ${contactLabel(conversation)}`, `Motivo: ${options.handoff}`],
+          actionPath: '/conversations',
+          actionLabel: 'Abrir conversas',
+        });
+      }
+    });
+  }
+}

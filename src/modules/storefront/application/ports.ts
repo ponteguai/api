@@ -1,0 +1,74 @@
+import type { CatalogEntry } from '../domain/cart';
+
+export interface StoreProductRecord {
+  tenantId: string;
+  storeId: string;
+  productId: string;
+  /** Store-specific price; null means "use the product's retail price". */
+  priceCents: number | null;
+  position: number;
+  visible: boolean;
+  now: Date;
+}
+
+export interface AdminStoreProduct {
+  productId: string;
+  sku: string;
+  name: string;
+  productActive: boolean;
+  visible: boolean;
+  priceCents: number | null;
+  effectivePriceCents: number;
+  position: number;
+}
+
+export interface StoreCatalogRepository {
+  /** Only visible products that are active in the catalog. */
+  listPublished(storeId: string, page: { limit: number; offset: number; search?: string }): Promise<CatalogEntry[]>;
+  /** Published products matching `search`, ignoring paging. */
+  countPublished(storeId: string, filter: { search?: string }): Promise<number>;
+  findPublished(storeId: string, productIds: string[]): Promise<CatalogEntry[]>;
+  find(storeId: string, productId: string): Promise<StoreProductRecord | null>;
+  /** Throws NotFoundError when the store or the product does not exist for the tenant. */
+  upsert(record: StoreProductRecord): Promise<void>;
+  remove(storeId: string, productId: string): Promise<boolean>;
+  listForStore(storeId: string): Promise<AdminStoreProduct[]>;
+}
+
+export interface OrderAccessRepository {
+  setTokenHash(orderId: string, tokenHash: string): Promise<void>;
+  /** System scope: customers arrive with a token before the tenant is known. */
+  findByTokenHash(tokenHash: string): Promise<{ orderId: string; tenantId: string } | null>;
+  /** Serializes concurrent checkouts that share an idempotency key (held until the transaction ends). */
+  lockCheckout(storeId: string, key: string): Promise<void>;
+  findCheckout(storeId: string, key: string): Promise<{ orderId: string; tokenCiphertext: string } | null>;
+  insertCheckout(record: {
+    tenantId: string;
+    storeId: string;
+    key: string;
+    orderId: string;
+    tokenCiphertext: string;
+    now: Date;
+  }): Promise<void>;
+}
+
+export const STORE_CATALOG_REPOSITORY = Symbol('StoreCatalogRepository');
+export const ORDER_ACCESS_REPOSITORY = Symbol('OrderAccessRepository');
+export const CHECKOUT_NOTIFIER = Symbol('CheckoutNotifier');
+
+/** Tells the buyer and the store team about a new online order. Fire and forget: it never rejects. */
+export interface CheckoutNotifier {
+  orderPlaced(info: {
+    tenantId: string;
+    storeName: string;
+    /** The store's contact: where the buyer's replies to the confirmation e-mail should go. */
+    storeContactEmail: string | null;
+    reference: string;
+    customer: { name: string; email: string | null; phone: string | null };
+    items: { description: string; quantity: number; unitPriceCents: number }[];
+    totalCents: number;
+    checkoutUrl: string | null;
+    /** The store is in test mode: the buyer should be told no real payment happens. */
+    test: boolean;
+  }): Promise<void>;
+}

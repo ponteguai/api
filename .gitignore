@@ -1,0 +1,18 @@
+node_modules
+dist
+.env
+.env.*
+!.env.example
+*.log
+.turbo
+.next
+coverage
+.uploads
+.test-uploads-*
+*.tmp
+
+# e2e (Playwright) run output and the throwaway stack (database files, logs, state)
+e2e/.stack
+e2e/playwright-report
+e2e/test-results
+e2e/blob-report
