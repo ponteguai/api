@@ -70,7 +70,7 @@
     "@playwright/test": "^1.65.2",
     "@types/express": "^5.0.6",
     "@types/ioredis-mock": "^8.2.8",
-    "@types/node": "^22.20.7",
+    "@types/node": "^26.6.11",
     "@types/nodemailer": "^8.0.2",
     "@types/pg": "^8.23.1",
     "eslint": "^9.39.5",
