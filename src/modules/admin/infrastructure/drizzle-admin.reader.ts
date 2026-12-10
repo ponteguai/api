@@ -3,7 +3,7 @@ import { sql, type SQL } from 'drizzle-orm';
 import { ConflictError } from '../../../shared/domain/errors';
 import { isUniqueViolation } from '../../../shared/infrastructure/persistence/pg-errors';
 import { TenantDatabase } from '../../../shared/infrastructure/persistence/tenant-database';
-import { defaultPlan, legacyPrice, priceOf, type Plan } from '../../billing/domain/plans';
+import { defaultPlan, legacyPrice, priceOf, usageMonthStart, type Plan } from '../../billing/domain/plans';
 import type {
   AdminAiJob,
   AdminDomain,
@@ -166,7 +166,8 @@ export class DrizzleAdminReader implements AdminReader {
   async tenantDetail(tenantId: string, plans: readonly Plan[]): Promise<Omit<AdminTenantDetail, 'recentAudit'> | null> {
     const [tenant] = await this.rows(sql`select id, name, status, created_at, suspended_reason, suspended_at, suspended_by from tenants where id = ${tenantId}::uuid`);
     if (!tenant) return null;
-    const [members, stores, domains, [subscription], gmv, [activity], jobs, [pending], credentials, testCounts] = await this.inSequence(
+    const monthStart = usageMonthStart(new Date());
+    const [members, stores, domains, [subscription], gmv, [activity], jobs, [pending], credentials, testCounts, [channelCount], [agentCount], [replyCount], [designCount]] = await this.inSequence(
       () => this.rows(sql`
         select m.user_id, m.role, m.created_at, u.email, u.name from memberships m left join users u on u.id = m.user_id
         where m.tenant_id = ${tenantId}::uuid order by m.created_at`),
@@ -185,6 +186,10 @@ export class DrizzleAdminReader implements AdminReader {
       () => this.rows(sql`select count(*)::int as n from invitations where tenant_id = ${tenantId}::uuid and accepted_at is null and revoked_at is null and expires_at > now()`),
       () => this.rows(sql`select store_id, mode from payment_credentials where tenant_id = ${tenantId}::uuid and provider = 'pagarme'`),
       () => this.rows(sql`select store_id, count(*)::int as n from orders where tenant_id = ${tenantId}::uuid and is_test group by store_id`),
+      () => this.rows(sql`select count(*)::int as n from channels where tenant_id = ${tenantId}::uuid`),
+      () => this.rows(sql`select count(*)::int as n from agents where tenant_id = ${tenantId}::uuid`),
+      () => this.rows(sql`select count(*)::int as n from messages where tenant_id = ${tenantId}::uuid and direction = 'out' and sender = 'agent' and created_at >= ${monthStart}::timestamptz`),
+      () => this.rows(sql`select count(*)::int as n from design_runs where tenant_id = ${tenantId}::uuid and created_at >= ${monthStart}::timestamptz`),
     );
 
     const effective = subscription && ['trialing', 'active', 'past_due'].includes(String(subscription.status)) && subscription.plan_key
@@ -229,6 +234,10 @@ export class DrizzleAdminReader implements AdminReader {
       usage: {
         stores: { used: stores.length, limit: effective.limits.stores },
         members: { used: members.length + num(pending?.n), limit: effective.limits.members },
+        channels: { used: num(channelCount?.n), limit: effective.limits.channels },
+        agents: { used: num(agentCount?.n), limit: effective.limits.agents },
+        aiReplies: { used: num(replyCount?.n), limit: effective.limits.aiRepliesPerMonth },
+        designRuns: { used: num(designCount?.n), limit: effective.limits.designRunsPerMonth },
       },
       gmvByMonth: months,
       testOrders: testCounts.reduce((sum, row) => sum + num(row.n), 0),

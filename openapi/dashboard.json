@@ -528,11 +528,63 @@
                             "type": "null"
                           }
                         ]
+                      },
+                      "channels": {
+                        "anyOf": [
+                          {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 1000000
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "agents": {
+                        "anyOf": [
+                          {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 1000000
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "aiRepliesPerMonth": {
+                        "anyOf": [
+                          {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 1000000
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "designRunsPerMonth": {
+                        "anyOf": [
+                          {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 1000000
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
                       }
                     },
                     "required": [
                       "stores",
-                      "members"
+                      "members",
+                      "channels",
+                      "agents",
+                      "aiRepliesPerMonth",
+                      "designRunsPerMonth"
                     ],
                     "additionalProperties": false
                   },
@@ -722,11 +774,63 @@
                             "type": "null"
                           }
                         ]
+                      },
+                      "channels": {
+                        "anyOf": [
+                          {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 1000000
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "agents": {
+                        "anyOf": [
+                          {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 1000000
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "aiRepliesPerMonth": {
+                        "anyOf": [
+                          {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 1000000
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "designRunsPerMonth": {
+                        "anyOf": [
+                          {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 1000000
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
                       }
                     },
                     "required": [
                       "stores",
-                      "members"
+                      "members",
+                      "channels",
+                      "agents",
+                      "aiRepliesPerMonth",
+                      "designRunsPerMonth"
                     ],
                     "additionalProperties": false
                   },
@@ -9172,7 +9276,11 @@
             "type": "object",
             "required": [
               "stores",
-              "members"
+              "members",
+              "channels",
+              "agents",
+              "aiRepliesPerMonth",
+              "designRunsPerMonth"
             ],
             "properties": {
               "stores": {
@@ -9186,6 +9294,34 @@
                   "integer",
                   "null"
                 ]
+              },
+              "channels": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "description": "WhatsApp numbers"
+              },
+              "agents": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "description": "AI agents"
+              },
+              "aiRepliesPerMonth": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "description": "Messages the AI agents send per calendar month. Once used up, new conversations go to a person (the staff is warned)"
+              },
+              "designRunsPerMonth": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "description": "Successful AI design generations per calendar month"
               }
             }
           },
@@ -9206,6 +9342,7 @@
           "currentPlan",
           "subscription",
           "usage",
+          "monthlyPeriod",
           "upcomingFee"
         ],
         "properties": {
@@ -9266,16 +9403,53 @@
             "type": "object",
             "required": [
               "stores",
-              "members"
+              "members",
+              "channels",
+              "agents",
+              "aiReplies",
+              "designRuns"
             ],
             "properties": {
               "stores": {
                 "type": "integer"
               },
               "members": {
+                "type": "integer",
+                "description": "Members plus pending invitations"
+              },
+              "channels": {
                 "type": "integer"
+              },
+              "agents": {
+                "type": "integer"
+              },
+              "aiReplies": {
+                "type": "integer",
+                "description": "Messages the AI agents sent in the current month (`monthlyPeriod`)"
+              },
+              "designRuns": {
+                "type": "integer",
+                "description": "AI design generations in the current month (`monthlyPeriod`)"
               }
             }
+          },
+          "monthlyPeriod": {
+            "type": "object",
+            "required": [
+              "start",
+              "end"
+            ],
+            "properties": {
+              "start": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "end": {
+                "type": "string",
+                "format": "date-time"
+              }
+            },
+            "description": "The calendar month (Brazil, UTC-3) the monthly limits `aiRepliesPerMonth` and `designRunsPerMonth` count in"
           },
           "upcomingFee": {
             "type": [
@@ -10143,7 +10317,11 @@
             "type": "object",
             "required": [
               "stores",
-              "members"
+              "members",
+              "channels",
+              "agents",
+              "aiReplies",
+              "designRuns"
             ],
             "properties": {
               "stores": {
@@ -10174,6 +10352,80 @@
                   "used": {
                     "type": "integer",
                     "description": "Members plus pending invitations"
+                  },
+                  "limit": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  }
+                }
+              },
+              "channels": {
+                "type": "object",
+                "required": [
+                  "used",
+                  "limit"
+                ],
+                "properties": {
+                  "used": {
+                    "type": "integer"
+                  },
+                  "limit": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  }
+                }
+              },
+              "agents": {
+                "type": "object",
+                "required": [
+                  "used",
+                  "limit"
+                ],
+                "properties": {
+                  "used": {
+                    "type": "integer"
+                  },
+                  "limit": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  }
+                }
+              },
+              "aiReplies": {
+                "type": "object",
+                "required": [
+                  "used",
+                  "limit"
+                ],
+                "properties": {
+                  "used": {
+                    "type": "integer",
+                    "description": "This calendar month (Brazil, UTC-3)"
+                  },
+                  "limit": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  }
+                }
+              },
+              "designRuns": {
+                "type": "object",
+                "required": [
+                  "used",
+                  "limit"
+                ],
+                "properties": {
+                  "used": {
+                    "type": "integer",
+                    "description": "This calendar month (Brazil, UTC-3)"
                   },
                   "limit": {
                     "type": [
@@ -10596,7 +10848,11 @@
             "type": "object",
             "required": [
               "stores",
-              "members"
+              "members",
+              "channels",
+              "agents",
+              "aiRepliesPerMonth",
+              "designRunsPerMonth"
             ],
             "properties": {
               "stores": {
@@ -10610,9 +10866,37 @@
                   "integer",
                   "null"
                 ]
+              },
+              "channels": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "description": "WhatsApp numbers"
+              },
+              "agents": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "description": "AI agents"
+              },
+              "aiRepliesPerMonth": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "description": "Messages the AI agents send per calendar month. Once used up, new conversations go to a person (the staff is warned)"
+              },
+              "designRunsPerMonth": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "description": "Successful AI design generations per calendar month"
               }
             },
-            "description": "`null` = unlimited. Lowering a limit below current usage deletes nothing: it only blocks new additions"
+            "description": "`null` = unlimited. Lowering a limit below current usage deletes nothing: it only blocks new additions. Every limit must be sent, so an omission can never become \"unlimited\""
           },
           "trialDays": {
             "type": "integer",

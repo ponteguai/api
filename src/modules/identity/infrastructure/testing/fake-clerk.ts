@@ -28,7 +28,7 @@ interface Scripted {
 
 /**
  * A fake of the Clerk Backend API endpoints the platform uses, for adapter/integration tests and for pointing an e2e
- * stack at it through CLERK_API_URL (same pattern as FakeVercel):
+ * stack at it (the adapter's `apiUrl` option, or the e2e fetch redirect; same pattern as FakeVercel):
  *
  *   GET /v1/users/:id   Authorization: Bearer <CLERK_SECRET_KEY>   ->  200 application/json, the user object
  *   GET /v1/users?limit=1                                           ->  200 { data: [user], total_count } (the doctor's probe)

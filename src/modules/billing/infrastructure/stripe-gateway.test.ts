@@ -62,6 +62,7 @@ describe('StripeBillingGateway (against a local fake Stripe)', () => {
     assert.equal(last().idempotencyKey, 'customer:tenant-1');
     assert.equal(last().form.get('metadata[tenant_id]'), 'tenant-1');
     assert.equal(last().form.get('email'), 'dono@example.com');
+    assert.equal(last().form.get('preferred_locales[0]'), 'pt-BR', 'Stripe e-mails the customer in Brazilian Portuguese');
   });
 
   it('creates a subscription checkout session with the server-built redirects and the optional trial', async () => {
@@ -78,6 +79,7 @@ describe('StripeBillingGateway (against a local fake Stripe)', () => {
     assert.equal(session.url, 'https://checkout.stripe.com/c/pay/cs_1');
     assert.equal(last().path, '/v1/checkout/sessions');
     assert.equal(last().form.get('mode'), 'subscription');
+    assert.equal(last().form.get('locale'), 'pt-BR');
     assert.equal(last().form.get('customer'), 'cus_1');
     assert.equal(last().form.get('line_items[0][price]'), 'price_pro');
     assert.equal(last().form.get('success_url'), 'https://app.example.com/ok');
@@ -104,6 +106,7 @@ describe('StripeBillingGateway (against a local fake Stripe)', () => {
     assert.equal(portal.url, 'https://billing.stripe.com/p/session/bps_1');
     assert.equal(last().path, '/v1/billing_portal/sessions');
     assert.equal(last().form.get('return_url'), 'https://app.example.com/billing');
+    assert.equal(last().form.get('locale'), 'pt-BR');
   });
 
   it('reads the period from the subscription items (current API) and ignores unknown statuses', async () => {

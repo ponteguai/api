@@ -32,7 +32,7 @@ export const PORTS = {
   vercel: port('E2E_VERCEL_PORT', 3310),
   /** Second API instance with a platform domain and custom domains through the fake Vercel (see PLATFORM below). */
   apiPlatform: port('E2E_API_PLATFORM_PORT', 3311),
-  /** Fake Clerk Backend API: answers the API's platform-admin lookup (`CLERK_API_URL`). */
+  /** Fake Clerk Backend API: answers the API's platform-admin lookup. */
   clerk: port('E2E_CLERK_PORT', 3312),
 };
 
@@ -77,9 +77,9 @@ export const urls = {
   api: `http://localhost:${PORTS.api}`,
   apiClerk: `http://localhost:${PORTS.apiClerk}`,
   apiPlatform: `http://localhost:${PORTS.apiPlatform}`,
-  /** Fake Vercel (project domains API) used by the platform API instance as VERCEL_API_URL. */
+  /** Fake Vercel (project domains API): calls to api.vercel.com of the platform API instance are redirected to it. */
   vercel: `http://localhost:${PORTS.vercel}`,
-  /** Fake Clerk Backend API (CLERK_API_URL of the locally keyed API instances). */
+  /** Fake Clerk Backend API: calls to api.clerk.com of the locally keyed API instances are redirected to it. */
   clerk: `http://127.0.0.1:${PORTS.clerk}`,
   /** What storefront pages (server and browser) use: the API behind the e2e edge that assigns client IPs. */
   apiForStorefront: `http://localhost:${PORTS.edge}`,
@@ -95,10 +95,13 @@ export const urls = {
 export const SMTP = { user: 'smtp-user', pass: 'smtp-pass', from: 'loja@e2e.test' };
 
 /**
- * Public base URL of uploaded images. The API's local storage serves files at `<api>/v1/dev-uploads/<key>`, but the storefront
- * only renders https images, so the stack tells the API to publish them under this (unreachable) https origin and the specs
- * map it back to the API: `mediaToApi`.
+ * The API runs with `PUBLIC_API_URL` set to this (unreachable) https origin, because the storefront only renders https
+ * images and the API's local storage publishes files at `<PUBLIC_API_URL>/v1/dev-uploads/<key>`. Browsers and specs map it
+ * back to the API: `mediaToApi`.
  */
 export const MEDIA_ORIGIN = 'https://media.e2e.test';
 
-export const mediaToApi = (url: string): string => url.replace(MEDIA_ORIGIN, `${urls.api}/v1/dev-uploads`);
+/** Where uploaded images are published (what `publicUrl` of an upload starts with). */
+export const MEDIA_BASE = `${MEDIA_ORIGIN}/v1/dev-uploads`;
+
+export const mediaToApi = (url: string): string => url.replace(MEDIA_ORIGIN, urls.api);

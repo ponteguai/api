@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { TenantTransactionRunner } from '../../../shared/application/tenant-transaction-runner.port';
 import { BusinessRuleError, ValidationError } from '../../../shared/domain/errors';
 import { feeCents, feeDescription, feeWindow, type FeeWindow } from '../domain/fees';
-import { currentPrice, isPurchasable, legacyPrice, priceOf, UNLIMITED_PLAN, type Plan } from '../domain/plans';
+import { currentPrice, isPurchasable, legacyPrice, priceOf, UNLIMITED_PLAN, usageMonthEnd, usageMonthStart, type Plan } from '../domain/plans';
 import { effectivePlan, isEntitled, type Subscription } from '../domain/subscription';
 import {
   InvoiceNotEditableError,
@@ -77,7 +77,9 @@ export interface BillingOverview {
     currentPeriodEnd: Date | null;
     cancelAtPeriodEnd: boolean;
   } | null;
-  usage: { stores: number; members: number };
+  usage: { stores: number; members: number; channels: number; agents: number; aiReplies: number; designRuns: number };
+  /** The calendar month (Brazil, UTC-3) the monthly limits count in. */
+  monthlyPeriod: { start: Date; end: Date };
   /** Revenue counted so far towards the fee that will be added to the next renewal invoice. */
   upcomingFee: { periodStart: Date; revenueCents: number; feeBps: number; estimatedFeeCents: number; renewsAt: Date | null } | null;
 }
@@ -104,10 +106,15 @@ export class GetBillingOverview {
       const offered = catalogPlans.filter((candidate) => candidate.status === 'active' || candidate.key === plan.key);
       // undefined = the tenant has no paid subscription (every plan shows its current price)
       const subscribedPriceId = this.enabled && subscription && isEntitled(subscription) ? subscription.stripePriceId : undefined;
-      const [stores, members, pending] = await Promise.all([
+      const monthStart = usageMonthStart(now);
+      const [stores, members, pending, channels, agents, aiReplies, designRuns] = await Promise.all([
         this.usage.countStores(),
         this.usage.countMembers(),
         this.usage.countPendingInvitations(now),
+        this.usage.countChannels(),
+        this.usage.countAgents(),
+        this.usage.countAgentReplies(monthStart),
+        this.usage.countDesignRuns(monthStart),
       ]);
 
       let upcomingFee: BillingOverview['upcomingFee'] = null;
@@ -138,7 +145,8 @@ export class GetBillingOverview {
               cancelAtPeriodEnd: subscription.cancelAtPeriodEnd,
             }
           : null,
-        usage: { stores, members: members + pending },
+        usage: { stores, members: members + pending, channels, agents, aiReplies, designRuns },
+        monthlyPeriod: { start: monthStart, end: usageMonthEnd(now) },
         upcomingFee,
       };
     });

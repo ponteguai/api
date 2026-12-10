@@ -5,8 +5,8 @@ const IV_BYTES = 12;
 const TAG_BYTES = 16;
 
 /**
- * KEK backed by a key held in process memory (loaded from env).
- * Suitable for development; production should use a KMS-backed KeyEncryptionKey (see AwsKmsKeyEncryptionKey).
+ * KEK backed by a key held in process memory (loaded from MASTER_KEY): the only key provider the platform uses today.
+ * The KeyEncryptionKey port is async so a remote provider can be added without changing the vault.
  */
 export class LocalKeyEncryptionKey implements KeyEncryptionKey {
   constructor(
@@ -16,7 +16,7 @@ export class LocalKeyEncryptionKey implements KeyEncryptionKey {
     if (key.length !== 32) throw new Error('KEK must be exactly 32 bytes');
   }
 
-  // The port is async (KMS adapters are remote); this one is synchronous, but failures must still surface as rejections
+  // The port is async (a remote provider would be); this one is synchronous, but failures must still surface as rejections
   // eslint-disable-next-line @typescript-eslint/require-await
   async wrap(dataKey: Buffer, context: KekContext): Promise<Buffer> {
     const iv = randomBytes(IV_BYTES);

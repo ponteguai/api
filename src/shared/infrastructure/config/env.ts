@@ -7,8 +7,6 @@ const masterKey = z
   .min(1, 'MASTER_KEY is required')
   .refine((value) => Buffer.from(value, 'base64').length === 32, 'MASTER_KEY must be 32 bytes encoded as base64');
 
-const KMS_KEY_ID = /^[A-Za-z0-9:/_+=,.@-]{1,2048}$/;
-
 /** Vercel AI Gateway: OpenAI-compatible, models are addressed as `provider/model`. */
 const AI_GATEWAY_HOST = 'ai-gateway.vercel.sh';
 
@@ -18,30 +16,13 @@ const schema = z
     PORT: z.coerce.number().int().min(1).max(65535).default(3001),
     DATABASE_URL: z.string().min(1),
     DATABASE_POOL_MAX: z.coerce.number().int().min(1).max(100).default(10),
+    // The key encryption key: every secret's data key is wrapped by MASTER_KEY, which also derives the theme preview
+    // signing key. Losing or changing it makes the stored secrets unreadable.
     MASTER_KEY: masterKey,
     MASTER_KEY_ID: z
       .string()
       .regex(/^[A-Za-z0-9_-]{1,32}$/)
       .default('local-1'),
-    // Where data keys are wrapped: `local` (MASTER_KEY, development) or `aws-kms` (AWS KMS, default credential chain).
-    // MASTER_KEY stays required: it also derives the theme preview signing key and decrypts secrets that were
-    // written under the local KEK until `pnpm kek:rewrap` has moved them.
-    KEK_PROVIDER: z.enum(['local', 'aws-kms']).default('local'),
-    AWS_KMS_KEY_ID: z.string().regex(KMS_KEY_ID, 'must be a KMS key id, key ARN, alias name or alias ARN').optional(),
-    // Former KMS keys (comma separated, written exactly as they were configured) that must still decrypt old secrets.
-    AWS_KMS_PREVIOUS_KEY_IDS: z
-      .string()
-      .optional()
-      .transform((value) =>
-        (value ?? '')
-          .split(',')
-          .map((item) => item.trim())
-          .filter(Boolean),
-      )
-      .pipe(z.array(z.string().regex(KMS_KEY_ID, 'must be KMS key ids, key ARNs, alias names or alias ARNs'))),
-    AWS_REGION: z.string().regex(/^[a-z]{2}(-[a-z]+)+-\d$/, 'must look like us-east-1').optional(),
-    // Explicit acknowledgement required to run production with the local KEK (the key then lives in the environment).
-    ALLOW_LOCAL_KEK: z.enum(['true', 'false']).default('false'),
     CLERK_SECRET_KEY: z.string().min(1, 'CLERK_SECRET_KEY is required'),
     // PEM public key: verifies session tokens without a network call. `\n` escapes are accepted.
     CLERK_JWT_KEY: z
@@ -58,13 +39,6 @@ const schema = z
           .map((origin) => origin.trim())
           .filter(Boolean),
       ),
-    // Clerk Backend API base URL. Default: Clerk's own. Exists so tests and e2e can point the platform-admin lookup
-    // (users.getUser) at a fake, like VERCEL_API_URL. Never set it in production unless it is a proxy you control.
-    CLERK_API_URL: z
-      .string()
-      .url()
-      .optional()
-      .transform((value) => value?.replace(/\/+$/, '')),
     CLERK_WEBHOOK_SECRET: z.string().optional(),
     // Public base URL of this API (used to build the webhook URL shown to tenants), e.g. https://api.example.com
     PUBLIC_API_URL: z
@@ -79,15 +53,10 @@ const schema = z
       .transform((value) => value?.trim().toLowerCase() || undefined),
     // Custom domains through the Vercel project that hosts the storefront (Vercel issues and renews the certificates).
     // VERCEL_API_TOKEN and VERCEL_PROJECT_ID go together; without them custom domains use the development adapter
-    // (refused in production). VERCEL_TEAM_ID is optional (team projects); VERCEL_API_URL exists for tests and fakes.
+    // (refused in production). VERCEL_TEAM_ID is optional (team projects).
     VERCEL_API_TOKEN: z.string().min(1).optional(),
     VERCEL_PROJECT_ID: z.string().min(1).max(100).optional(),
     VERCEL_TEAM_ID: z.string().min(1).max(100).optional(),
-    VERCEL_API_URL: z
-      .string()
-      .url()
-      .optional()
-      .transform((value) => value?.replace(/\/+$/, '')),
     // Shared secret (min 32 chars) a trusted server-side frontend (the storefront on Vercel) sends as X-Frontend-Token
     // so the API rate limits per visitor IP (X-Client-Ip) instead of per shared egress IP.
     FRONTEND_TRUST_TOKEN: z.string().min(32, 'FRONTEND_TRUST_TOKEN must have at least 32 characters').optional(),
@@ -112,8 +81,6 @@ const schema = z
     SENTRY_ENVIRONMENT: z.string().min(1).max(64).optional(),
     SENTRY_SAMPLE_RATE: z.coerce.number().min(0).max(1).default(1),
     SENTRY_TRACES_SAMPLE_RATE: z.coerce.number().min(0).max(1).default(0),
-    // Bearer token for GET /metrics (Prometheus). Without it the endpoint answers 404.
-    METRICS_TOKEN: z.string().min(32, 'METRICS_TOKEN must have at least 32 characters').optional(),
     // GET /health/ready: how long each dependency check may take.
     HEALTH_CHECK_TIMEOUT_MS: z.coerce.number().int().min(100).max(30_000).default(2_000),
     // On SIGTERM: stop accepting, drain in-flight requests, stop the AI worker, close the pool; hard exit after this.
@@ -121,6 +88,12 @@ const schema = z
     // WhatsApp through an Evolution API deployment (Baileys or the official Cloud API). Both or none.
     EVOLUTION_API_URL: z.string().url().optional(),
     EVOLUTION_API_KEY: z.string().optional(),
+    // A shared Evolution behind a gatekeeper (project keys): EVOLUTION_API_KEY is then the project key and every instance
+    // must start with this prefix, e.g. `ponteguai-`. Unset when the API holds Evolution's own global key.
+    EVOLUTION_INSTANCE_PREFIX: z
+      .string()
+      .regex(/^[a-z0-9][a-z0-9_-]{0,30}-$/, 'lowercase letters, digits, - or _, ending with a hyphen, e.g. ponteguai-')
+      .optional(),
     // Language model for the agents and the design studio: an OpenAI-compatible chat completions endpoint, by default the Vercel
     // AI Gateway (https://ai-gateway.vercel.sh/v1, model ids are `provider/model`). Without a key, agents stay silent.
     LLM_API_KEY: z.string().optional(),
@@ -178,8 +151,6 @@ const schema = z
     STRIPE_SECRET_KEY: z.string().min(1).optional(),
     // Signing secret of the webhook endpoint POST /webhooks/stripe (whsec_...)
     STRIPE_WEBHOOK_SECRET: z.string().min(1).optional(),
-    // Only to point the SDK at a Stripe-compatible server (tests, proxies). Never set in production.
-    STRIPE_API_BASE_URL: z.string().url().optional(),
     // Image uploads. Default: `supabase` when SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY are set, otherwise `none`
     // (the upload endpoint answers 503). `local` writes to STORAGE_LOCAL_DIR and is refused in production.
     STORAGE_PROVIDER: z.enum(['none', 'local', 'supabase']).optional(),
@@ -191,12 +162,6 @@ const schema = z
     // Server-side only (it bypasses Supabase RLS): never sent to browsers or logged.
     SUPABASE_SERVICE_ROLE_KEY: z.string().min(20).optional(),
     STORAGE_BUCKET: z.string().regex(/^[a-z0-9][a-z0-9._-]{1,62}$/, 'a bucket name: lowercase letters, digits, dot, underscore, hyphen').default('ponteguai-public'),
-    // Where uploaded files are publicly served from (a CDN in front of the bucket). Default: the provider's own public URL.
-    STORAGE_PUBLIC_BASE_URL: z
-      .string()
-      .url()
-      .optional()
-      .transform((value) => value?.replace(/\/+$/, '')),
     STORAGE_LOCAL_DIR: z.string().min(1).max(200).default('.uploads'),
     // Largest accepted image, in bytes (default 5 MB).
     UPLOAD_MAX_BYTES: z.coerce.number().int().min(10_000).max(25 * 1024 * 1024).default(5 * 1024 * 1024),
@@ -269,19 +234,6 @@ const schema = z
     }
   })
   .superRefine((env, ctx) => {
-    if (env.KEK_PROVIDER === 'aws-kms') {
-      for (const name of ['AWS_KMS_KEY_ID', 'AWS_REGION'] as const) {
-        if (!env[name]) ctx.addIssue({ code: 'custom', path: [name], message: `${name} is required when KEK_PROVIDER=aws-kms` });
-      }
-    } else if (env.NODE_ENV === 'production' && env.ALLOW_LOCAL_KEK !== 'true') {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['KEK_PROVIDER'],
-        message: 'production needs KEK_PROVIDER=aws-kms (or ALLOW_LOCAL_KEK=true to knowingly keep the key in the environment)',
-      });
-    }
-  })
-  .superRefine((env, ctx) => {
     // The Gateway routes by `provider/model`: a bare `gpt-4o-mini` would only fail later, at the first customer message
     let host = '';
     try {
@@ -312,22 +264,20 @@ const schema = z
     message: 'EVOLUTION_API_URL and EVOLUTION_API_KEY must be set together',
     path: ['EVOLUTION_API_URL'],
   })
+  .refine((env) => !env.EVOLUTION_INSTANCE_PREFIX || Boolean(env.EVOLUTION_API_URL), {
+    message: 'EVOLUTION_INSTANCE_PREFIX needs EVOLUTION_API_URL and EVOLUTION_API_KEY',
+    path: ['EVOLUTION_INSTANCE_PREFIX'],
+  })
   .superRefine((env, ctx) => {
     if (Boolean(env.VERCEL_API_TOKEN) !== Boolean(env.VERCEL_PROJECT_ID)) {
       ctx.addIssue({ code: 'custom', path: ['VERCEL_API_TOKEN'], message: 'VERCEL_API_TOKEN and VERCEL_PROJECT_ID must be set together' });
-    } else if (!env.VERCEL_API_TOKEN) {
-      for (const name of ['VERCEL_TEAM_ID', 'VERCEL_API_URL'] as const) {
-        if (env[name]) ctx.addIssue({ code: 'custom', path: [name], message: `${name} needs VERCEL_API_TOKEN and VERCEL_PROJECT_ID` });
-      }
+    } else if (!env.VERCEL_API_TOKEN && env.VERCEL_TEAM_ID) {
+      ctx.addIssue({ code: 'custom', path: ['VERCEL_TEAM_ID'], message: 'VERCEL_TEAM_ID needs VERCEL_API_TOKEN and VERCEL_PROJECT_ID' });
     }
   })
   .refine((env) => !(env.NODE_ENV === 'production' && env.CLERK_AUTHORIZED_PARTIES.length === 0), {
     message: 'CLERK_AUTHORIZED_PARTIES is required in production',
     path: ['CLERK_AUTHORIZED_PARTIES'],
-  })
-  .refine((env) => !(env.NODE_ENV === 'production' && env.CLERK_API_URL && !env.CLERK_API_URL.startsWith('https://')), {
-    message: 'CLERK_API_URL must use https in production',
-    path: ['CLERK_API_URL'],
   });
 
 export type Env = z.infer<typeof schema>;
@@ -362,6 +312,20 @@ export function deprecatedEnvWarnings(source: NodeJS.ProcessEnv = process.env): 
   const release = ['APP_VERSION', 'GIT_SHA'].filter(isSet);
   if (release.length > 0) {
     warnings.push(`${release.join(' and ')} ignored: the release shown in logs, Sentry and the MCP server info is the version of package.json`);
+  }
+  const kms = ['KEK_PROVIDER', 'AWS_KMS_KEY_ID', 'AWS_KMS_PREVIOUS_KEY_IDS', 'AWS_REGION', 'ALLOW_LOCAL_KEK'].filter(isSet);
+  if (kms.length > 0) {
+    warnings.push(`${kms.join(', ')} ignored: AWS KMS is not supported; secrets are wrapped with MASTER_KEY (keep it backed up and unchanged)`);
+  }
+  const overrides = ['VERCEL_API_URL', 'CLERK_API_URL', 'STRIPE_API_BASE_URL'].filter(isSet);
+  if (overrides.length > 0) {
+    warnings.push(`${overrides.join(', ')} ignored: Vercel, Clerk and Stripe are always called at their own API addresses`);
+  }
+  if (isSet('STORAGE_PUBLIC_BASE_URL')) {
+    warnings.push('STORAGE_PUBLIC_BASE_URL ignored: public image URLs are always the Supabase bucket URL');
+  }
+  if (isSet('METRICS_TOKEN')) {
+    warnings.push('METRICS_TOKEN ignored: GET /metrics no longer exists');
   }
   return warnings;
 }

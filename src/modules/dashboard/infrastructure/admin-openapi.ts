@@ -110,6 +110,17 @@ const object = (properties: Record<string, Json>, required: string[] = Object.ke
 const enumOf = (...values: string[]): Json => ({ type: 'string', enum: values });
 
 const ROLES = ['owner', 'admin', 'operator', 'support'];
+
+/** The limits of a plan: `null` = unlimited. The monthly ones are counted per calendar month in Brazil (UTC-3). */
+const planLimits = (): Json =>
+  object({
+    stores: nullable(int),
+    members: nullable(int),
+    channels: { ...nullable(int), description: 'WhatsApp numbers' },
+    agents: { ...nullable(int), description: 'AI agents' },
+    aiRepliesPerMonth: { ...nullable(int), description: 'Messages the AI agents send per calendar month. Once used up, new conversations go to a person (the staff is warned)' },
+    designRunsPerMonth: { ...nullable(int), description: 'Successful AI design generations per calendar month' },
+  });
 const ORDER_STATUSES = ['pending_payment', 'paid', 'in_fulfillment', 'completed', 'cancelled'];
 const SHIPMENT_STATUSES = ['pending', 'posted', 'in_transit', 'delivered', 'failed', 'cancelled'];
 
@@ -432,7 +443,7 @@ function schemas(): Record<string, Json> {
       description: nullable(text),
       monthlyPriceCents: { ...int, description: 'What a NEW subscriber pays. For the tenant\'s own `currentPlan` it is the price the tenant actually subscribed to (a retired, grandfathered price stays as it was). 0 for the default plan.' },
       feeBps: { ...int, description: 'Revenue fee in basis points (100 = 1%)' },
-      limits: object({ stores: nullable(int), members: nullable(int) }),
+      limits: planLimits(),
       trialDays: { ...int, description: 'Trial of the tenant\'s first subscription (Stripe Checkout)' },
       purchasable: bool,
     }),
@@ -443,7 +454,15 @@ function schemas(): Record<string, Json> {
       subscription: nullable(
         object({ status: text, planKey: nullable(text), startedAt: nullable(dateTime), currentPeriodEnd: nullable(dateTime), cancelAtPeriodEnd: bool }),
       ),
-      usage: object({ stores: int, members: int }),
+      usage: object({
+        stores: int,
+        members: { ...int, description: 'Members plus pending invitations' },
+        channels: int,
+        agents: int,
+        aiReplies: { ...int, description: 'Messages the AI agents sent in the current month (`monthlyPeriod`)' },
+        designRuns: { ...int, description: 'AI design generations in the current month (`monthlyPeriod`)' },
+      }),
+      monthlyPeriod: { ...object({ start: dateTime, end: dateTime }), description: 'The calendar month (Brazil, UTC-3) the monthly limits `aiRepliesPerMonth` and `designRunsPerMonth` count in' },
       upcomingFee: nullable(object({ periodStart: dateTime, revenueCents: int, feeBps: int, estimatedFeeCents: int, renewsAt: nullable(dateTime) })),
     }),
     FeePeriod: object({
@@ -542,6 +561,10 @@ function schemas(): Record<string, Json> {
       usage: object({
         stores: object({ used: int, limit: nullable(int) }),
         members: object({ used: { ...int, description: 'Members plus pending invitations' }, limit: nullable(int) }),
+        channels: object({ used: int, limit: nullable(int) }),
+        agents: object({ used: int, limit: nullable(int) }),
+        aiReplies: object({ used: { ...int, description: 'This calendar month (Brazil, UTC-3)' }, limit: nullable(int) }),
+        designRuns: object({ used: { ...int, description: 'This calendar month (Brazil, UTC-3)' }, limit: nullable(int) }),
       }),
       gmvByMonth: { ...array(object({ month: { ...text, description: 'YYYY-MM' }, gmvCents: int, orders: int })), description: 'Live orders only' },
       testOrders: { ...int, description: 'Orders placed while any of the tenant\'s stores was in test mode (also per store in `stores[].testOrders`)' },
@@ -583,7 +606,7 @@ function schemas(): Record<string, Json> {
       name: text,
       description: nullable(text),
       feeBps: { ...int, description: 'Read at each renewal invoice: an edit applies from the next invoice of every subscriber' },
-      limits: { ...object({ stores: nullable(int), members: nullable(int) }), description: '`null` = unlimited. Lowering a limit below current usage deletes nothing: it only blocks new additions' },
+      limits: { ...planLimits(), description: '`null` = unlimited. Lowering a limit below current usage deletes nothing: it only blocks new additions. Every limit must be sent, so an omission can never become "unlimited"' },
       trialDays: { ...int, description: 'Trial of a tenant\'s first subscription' },
       isDefault: { ...bool, description: 'The plan of tenants without a paid subscription: exactly one, never priced, never archived' },
       status: enumOf('active', 'archived'),

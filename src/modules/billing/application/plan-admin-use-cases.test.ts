@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { BillingNotConfiguredError, BusinessRuleError, ConflictError, NotFoundError, ValidationError } from '../../../shared/domain/errors';
 import type { AuditEntry } from '../../audit/domain/audit';
-import { planFixture, priceFixture, testCatalog } from '../infrastructure/testing/in-memory-plans';
+import { limitsFixture, planFixture, priceFixture, testCatalog } from '../infrastructure/testing/in-memory-plans';
 import { CachedPlanCatalog } from './plan-catalog';
 import {
   ArchiveAdminPlan,
@@ -51,7 +51,7 @@ function setup(options: { stripe?: boolean } = {}) {
   };
 }
 
-const newPlan = { key: 'scale', name: 'Scale', feeBps: 50, limits: { stores: null, members: 20 }, monthlyPriceCents: 79_900 };
+const newPlan = { key: 'scale', name: 'Scale', feeBps: 50, limits: limitsFixture({ members: 20, channels: 3, aiRepliesPerMonth: 2_000 }), monthlyPriceCents: 79_900 };
 
 describe('creating a plan', () => {
   it('creates the Stripe product and a monthly price, then the plan, and audits it', async () => {
@@ -69,6 +69,7 @@ describe('creating a plan', () => {
     assert.equal(s.audit[0]!.tenantId, null);
     assert.deepEqual(s.audit[0]!.changes, {
       key: { after: 'scale' }, name: { after: 'Scale' }, description: { after: null }, feeBps: { after: 50 }, limitsStores: { after: null }, limitsMembers: { after: 20 },
+      limitsChannels: { after: 3 }, limitsAgents: { after: null }, limitsAiRepliesPerMonth: { after: 2_000 }, limitsDesignRunsPerMonth: { after: null },
       trialDays: { after: 0 }, sortOrder: { after: 0 }, status: { after: 'active' }, monthlyPriceCents: { after: 79_900 }, stripePriceId: { after: plan.prices[0]!.stripePriceId },
     });
   });
@@ -160,14 +161,16 @@ describe('editing a plan', () => {
   it('changes only what was sent, audits before/after and refreshes the catalog', async () => {
     const s = setup();
     const pro = (await s.catalog.getByKey('pro'))!;
-    const view = await s.update.execute(pro.id, { feeBps: 250, limits: { stores: 3, members: null }, trialDays: 14 });
+    const view = await s.update.execute(pro.id, { feeBps: 250, limits: limitsFixture({ stores: 3, agents: 2, aiRepliesPerMonth: 500 }), trialDays: 14 });
 
-    assert.deepEqual([view.feeBps, view.limits, view.trialDays, view.name], [250, { stores: 3, members: null }, 14, 'Pro']);
+    assert.deepEqual([view.feeBps, view.limits, view.trialDays, view.name], [250, limitsFixture({ stores: 3, agents: 2, aiRepliesPerMonth: 500 }), 14, 'Pro']);
     assert.equal((await s.catalog.getByKey('pro'))!.feeBps, 250);
     assert.equal(s.audit[0]!.action, 'admin.billing.plan.updated');
     assert.deepEqual(s.audit[0]!.changes, {
       feeBps: { before: 100, after: 250 },
       limitsStores: { before: null, after: 3 },
+      limitsAgents: { before: null, after: 2 },
+      limitsAiRepliesPerMonth: { before: null, after: 500 },
       trialDays: { before: 0, after: 14 },
     });
   });
@@ -182,7 +185,7 @@ describe('editing a plan', () => {
   it('lets the default plan be edited, but it never has a trial', async () => {
     const s = setup();
     const def = await s.catalog.getDefault();
-    const view = await s.update.execute(def.id, { feeBps: 300, limits: { stores: 1, members: 2 } });
+    const view = await s.update.execute(def.id, { feeBps: 300, limits: limitsFixture({ stores: 1, members: 2 }) });
     assert.deepEqual([view.feeBps, view.isDefault], [300, true]);
     await assert.rejects(s.update.execute(def.id, { trialDays: 7 }), BusinessRuleError);
   });

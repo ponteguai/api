@@ -3,7 +3,7 @@ import { beforeEach, describe, it } from 'node:test';
 import { BusinessRuleError, PlanLimitError, UnauthenticatedError, ValidationError } from '../../../shared/domain/errors';
 import type { FeeWindow } from '../domain/fees';
 import type { Subscription } from '../domain/subscription';
-import { priceFixture, testCatalog } from '../infrastructure/testing/in-memory-plans';
+import { limitsFixture, priceFixture, testCatalog } from '../infrastructure/testing/in-memory-plans';
 import { GetBillingOverview, HandleStripeWebhook, StartCheckout } from './billing-use-cases';
 import { AllowAllEntitlements, PlanEntitlements } from './entitlements';
 import {
@@ -15,6 +15,7 @@ import {
 } from './ports';
 
 const TENANT = '11111111-1111-4111-8111-111111111111';
+const STORE = '22222222-2222-4222-8222-222222222222';
 const CUSTOMER = 'cus_1';
 const d = (iso: string) => new Date(iso);
 
@@ -43,6 +44,13 @@ class World {
   stores = 0;
   members = 1;
   pendingInvitations = 0;
+  channels = 0;
+  agents = 0;
+  agentReplies = 0;
+  designRuns = 0;
+  /** The `since` each monthly count was asked for, to check the window. */
+  monthlySince: { replies: Date | null; designs: Date | null } = { replies: null, designs: null };
+  recordedDesignRuns: { tenantId: string; storeId: string }[] = [];
 
   gateway: BillingGateway = {
     createCustomer: async () => ({ id: `cus_new_${++this.customersCreated}` }),
@@ -116,6 +124,20 @@ class World {
     countStores: async () => this.stores,
     countMembers: async () => this.members,
     countPendingInvitations: async () => this.pendingInvitations,
+    countChannels: async () => this.channels,
+    countAgents: async () => this.agents,
+    countAgentReplies: async (since: Date) => {
+      this.monthlySince.replies = since;
+      return this.agentReplies;
+    },
+    countDesignRuns: async (since: Date) => {
+      this.monthlySince.designs = since;
+      return this.designRuns;
+    },
+    recordDesignRun: async (tenantId: string, storeId: string) => {
+      this.recordedDesignRuns.push({ tenantId, storeId });
+      this.designRuns += 1;
+    },
   };
 
   verifier = {
@@ -498,6 +520,60 @@ describe('plan entitlements', () => {
     await assert.rejects(entitlements(w).assertCanAddStore(TENANT), (error: unknown) => error instanceof PlanLimitError && /Free plan allows 1 store/.test(error.message));
   });
 
+  it('limits WhatsApp numbers and AI agents by the plan', async () => {
+    const w = world();
+    w.planStore.repository.plans.find((plan) => plan.isDefault)!.limits = limitsFixture({ channels: 1, agents: 2 });
+    w.catalog.invalidate();
+
+    w.channels = 0;
+    w.agents = 1;
+    await entitlements(w).assertCanAddChannel(TENANT);
+    await entitlements(w).assertCanAddAgent(TENANT);
+
+    w.channels = 1;
+    w.agents = 2;
+    await assert.rejects(entitlements(w).assertCanAddChannel(TENANT), (error: unknown) => error instanceof PlanLimitError && /Free plan allows 1 WhatsApp number/.test(error.message));
+    await assert.rejects(entitlements(w).assertCanAddAgent(TENANT), (error: unknown) => error instanceof PlanLimitError && /Free plan allows 2 AI agents/.test(error.message));
+  });
+
+  it('counts AI replies and design runs per calendar month in Brazil (UTC-3)', async () => {
+    const w = world();
+    w.planStore.repository.plans.find((plan) => plan.isDefault)!.limits = limitsFixture({ aiRepliesPerMonth: 100, designRunsPerMonth: 2 });
+    w.catalog.invalidate();
+    // Still July 31st in Brazil: the window is July's, not August's
+    w.now = d('2026-08-01T01:00:00Z');
+
+    w.agentReplies = 99;
+    assert.equal(await entitlements(w).aiRepliesAvailable(TENANT), true);
+    assert.equal(w.monthlySince.replies?.toISOString(), '2026-07-01T03:00:00.000Z');
+    w.agentReplies = 100;
+    assert.equal(await entitlements(w).aiRepliesAvailable(TENANT), false);
+
+    w.designRuns = 1;
+    await entitlements(w).assertCanRunDesign(TENANT);
+    await entitlements(w).recordDesignRun(TENANT, STORE);
+    assert.deepEqual(w.recordedDesignRuns, [{ tenantId: TENANT, storeId: STORE }]);
+    await assert.rejects(entitlements(w).assertCanRunDesign(TENANT), (error: unknown) => error instanceof PlanLimitError && /Free plan allows 2 AI design runs per month/.test(error.message));
+
+    // August 1st 00:00 in Brazil: the counters start over
+    w.now = d('2026-08-01T03:00:00Z');
+    await entitlements(w).aiRepliesAvailable(TENANT);
+    assert.equal(w.monthlySince.replies?.toISOString(), '2026-08-01T03:00:00.000Z');
+  });
+
+  it('never limits channels, agents, AI replies or design runs on an unlimited plan or with billing off', async () => {
+    const w = world();
+    w.subscribeToPro();
+    w.subscription!.planKey = 'scale';
+    w.channels = w.agents = w.agentReplies = w.designRuns = 1_000_000;
+    for (const checker of [entitlements(w), new AllowAllEntitlements()]) {
+      await checker.assertCanAddChannel(TENANT);
+      await checker.assertCanAddAgent(TENANT);
+      await checker.assertCanRunDesign(TENANT);
+      assert.equal(await checker.aiRepliesAvailable(TENANT), true);
+    }
+  });
+
   it('raises the limits with an active paid plan and removes them when the plan is unlimited', async () => {
     const w = world();
     w.subscribeToPro();
@@ -620,7 +696,8 @@ describe('billing overview', () => {
     const overview = await new GetBillingOverview(true, runner, w.subscriptions, w.fees, w.revenue, w.usage, w.catalog, { newId: () => 'x', now: () => w.now }).execute(TENANT);
 
     assert.equal(overview.currentPlan.key, 'pro');
-    assert.deepEqual(overview.usage, { stores: 2, members: 4 });
+    assert.deepEqual(overview.usage, { stores: 2, members: 4, channels: 0, agents: 0, aiReplies: 0, designRuns: 0 });
+    assert.deepEqual([overview.monthlyPeriod.start.toISOString(), overview.monthlyPeriod.end.toISOString()], ['2026-07-01T03:00:00.000Z', '2026-08-01T03:00:00.000Z']);
     assert.equal(overview.upcomingFee?.periodStart.toISOString(), '2026-06-15T12:00:00.000Z');
     assert.equal(overview.upcomingFee?.revenueCents, 400_000);
     assert.equal(overview.upcomingFee?.estimatedFeeCents, 4_000);
@@ -713,7 +790,7 @@ describe('plans in the database', () => {
     const entitlements = new PlanEntitlements(runner, w.subscriptions, w.usage, w.catalog, () => w.now);
     await entitlements.assertCanAddStore(TENANT);
 
-    pro(w).limits = { stores: 2, members: 10 };
+    pro(w).limits = limitsFixture({ stores: 2, members: 10 });
     w.catalog.invalidate();
     await assert.rejects(entitlements.assertCanAddStore(TENANT), (error: unknown) => error instanceof PlanLimitError && /Pro plan allows 2 stores/.test(error.message));
     assert.equal(w.stores, 4, 'the existing stores are untouched');

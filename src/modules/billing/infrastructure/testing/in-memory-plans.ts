@@ -2,7 +2,8 @@ import { createHash } from 'node:crypto';
 import { ConflictError } from '../../../../shared/domain/errors';
 import { CachedPlanCatalog } from '../../application/plan-catalog';
 import type { PlanRepository, SubscriberCount } from '../../application/ports';
-import type { Plan, PlanPrice } from '../../domain/plans';
+import type { Plan, PlanLimits, PlanPrice } from '../../domain/plans';
+import { NO_LIMITS } from '../../domain/plans';
 
 /** A valid, stable uuid per key. */
 const uuidFor = (key: string): string => {
@@ -10,15 +11,17 @@ const uuidFor = (key: string): string => {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
 };
 
-/** A plan with sensible defaults, for tests and fakes. */
-export function planFixture(key: string, overrides: Partial<Plan> = {}): Plan {
+/** Limits where only the given ones are set; the rest are unlimited. */
+export const limitsFixture = (limits: Partial<PlanLimits> = {}): PlanLimits => ({ ...NO_LIMITS, ...limits });
+
+/** A plan with sensible defaults, for tests and fakes. `limits` may be partial: what is not given is unlimited. */
+export function planFixture(key: string, overrides: Omit<Partial<Plan>, 'limits'> & { limits?: Partial<PlanLimits> } = {}): Plan {
   return {
     id: uuidFor(key),
     key,
     name: key.charAt(0).toUpperCase() + key.slice(1),
     description: null,
     feeBps: 0,
-    limits: { stores: null, members: null },
     trialDays: 0,
     isDefault: false,
     status: 'active',
@@ -26,6 +29,7 @@ export function planFixture(key: string, overrides: Partial<Plan> = {}): Plan {
     stripeProductId: null,
     prices: [],
     ...overrides,
+    limits: limitsFixture(overrides.limits),
   };
 }
 

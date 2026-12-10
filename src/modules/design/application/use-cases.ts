@@ -1,4 +1,5 @@
 import type { TenantTransactionRunner } from '../../../shared/application/tenant-transaction-runner.port';
+import type { EntitlementChecker } from '../../../shared/application/entitlements.port';
 import { BusinessRuleError, GatewayError, NotFoundError, UnavailableError, ValidationError } from '../../../shared/domain/errors';
 import { assertUuid } from '../../../shared/domain/validation';
 import type { StorefrontDirectory } from '../../domains/application/ports';
@@ -170,6 +171,8 @@ export class SuggestStoreDesign {
     private readonly secret: Buffer,
     private readonly limiter: RequestLimiter,
     private readonly clock: Clock = defaultClock,
+    /** The plan's monthly allowance of design runs. Absent: no limit. */
+    private readonly entitlements: Pick<EntitlementChecker, 'assertCanRunDesign' | 'recordDesignRun'> | null = null,
   ) {}
 
   async execute(tenantId: string, storeId: string, input: SuggestInput): Promise<SuggestResult> {
@@ -185,6 +188,8 @@ export class SuggestStoreDesign {
     const store = await this.runner.run(tenantId, () => this.themes.find(storeId));
     if (!store) throw new NotFoundError('Store', storeId);
 
+    // Before the hourly allowance, so a plan that is used up for the month does not even spend the hour's counter
+    await this.entitlements?.assertCanRunDesign(tenantId);
     // Checked after the cheap validation so a malformed request does not burn the allowance
     const limit = await this.limiter.consume(tenantId);
     if (!limit.allowed) {
@@ -225,6 +230,8 @@ export class SuggestStoreDesign {
       if (suggestions.length === count) break;
     }
     if (suggestions.length === 0) throw new GatewayError('A IA não devolveu um design válido. Tente novamente com outra descrição.');
+    // Only a run that produced something counts towards the plan
+    await this.entitlements?.recordDesignRun(tenantId, storeId);
     return { suggestions, expiresAt: new Date(now.getTime() + PREVIEW_TTL_SECONDS * 1000), notes };
   }
 

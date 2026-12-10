@@ -43,7 +43,6 @@
     "e2e:lint": "cd e2e && eslint ."
   },
   "dependencies": {
-    "@aws-sdk/client-kms": "^3.1185.0",
     "@clerk/backend": "^3.36.0",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "@nestjs/common": "^12.6.3",

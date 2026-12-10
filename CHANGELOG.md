@@ -5,8 +5,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); ver
 
 ## [0.1.0] - 2026-12-09
 
+### Removed
+
+- **Environment variables nobody sets in production**, to keep the configuration small: `METRICS_TOKEN` (and with it `GET /metrics`: the metrics are still collected in memory and asserted by the tests, but no longer exposed), `STORAGE_PUBLIC_BASE_URL` (public image URLs are always the Supabase bucket URL), and the three address overrides that only existed for tests: `VERCEL_API_URL`, `CLERK_API_URL` and `STRIPE_API_BASE_URL` (the API always calls Vercel, Clerk and Stripe at their own addresses; tests inject the adapters, and the e2e stack redirects `api.clerk.com` and `api.vercel.com` to its fakes like it already did for Pagar.me). If any is still set, the API boots and logs one warning that it is ignored. The e2e stack now publishes uploaded images under `PUBLIC_API_URL=https://media.e2e.test` (`/v1/dev-uploads/<key>`).
+
+### Changed
+
+- **Migrations squashed into one baseline** (`0001_init.sql`), before the first deployment: no database had run the 27 incremental migrations written during development, so they were concatenated, in order, into a single file (verified against a database built from the originals: columns, constraints, indexes, policies, triggers, functions, grants and the seeded default plan are identical, and the full suite passes on it). The migration names in the entries below (`0013_ai_jobs`, `0025_billing_plans`, ...) now refer to sections of that file. Every later change is a new numbered file (`0002_...`). Databases that ran the old files (the sandbox, which is rebuilt) cannot be upgraded in place and are recreated.
+
 ### Added
 
+- **Shared Evolution behind a gatekeeper** (migration `0027_channel_instance_token.sql`): `EVOLUTION_INSTANCE_PREFIX` makes `EVOLUTION_API_KEY` a gatekeeper project key. Channels are created, connected and deleted through `/gatekeeper` with `X-Project-Key`, instances are named `<prefix><id>`, and the per-instance token returned at creation is stored encrypted (`channels.instance_token_ciphertext`, covered by `credentials:rewrap`) and used to set the webhook and settings, read the connection state and send messages. A failed webhook setup or token storage deletes the new instance. `doctor` checks the project key with a probe instance. Without the prefix nothing changes.
+- **Supabase CA in the image**: `certs/supabase-ca.crt` (Supabase Root 2021 CA, public) is copied into the API image and exposed through `NODE_EXTRA_CA_CERTS`, so `sslmode=require` database URLs (which `pg` verifies) work against Supabase's poolers without extra setup.
 - **Release automation**: `release-pr.yml` opens/updates the `dev` → `main` release PR from the top `CHANGELOG.md` entry, `release.yml` tags `vX.Y.Z` and publishes the GitHub release when `package.json` changes on `main`, and `scripts/check-release.mjs` (also the CI job "Version & CHANGELOG" on PRs to `main`) fails when `package.json`, the top changelog entry and the release tags disagree. `.github/copilot-instructions.md` documents the conventions.
 - **End-to-end suite in `e2e/`** (Playwright, no browser): the API contract specs and the shared backend harness (embedded or external Postgres, the API, fakes of Pagar.me, Vercel, SMTP, the LLM and the Clerk Backend API, the seed) that the storefront's and the dashboard's own `e2e/` projects import; replaces the standalone `ponteguai-e2e` repository. `pnpm e2e:up`, `pnpm e2e`, `pnpm e2e:down`, `pnpm e2e:typecheck`, `pnpm e2e:lint`; CI job `e2e`. See `e2e/README.md`.
 - **Subscription plans in the database, managed by the platform admin** (migration `0025_billing_plans.sql`; platform-level tables `billing_plans` and `billing_plan_prices`, RLS enabled and forced: readable by every tenant, writable
@@ -17,6 +27,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); ver
 - **Admin plan API** (platform admin, tag `Admin`, rate limited, every write audited in the same transaction as `admin.billing.plan.created | updated | price_changed | archived | unarchived`): `GET /v1/admin/billing/plans` (`X-Total-Count`, subscribers per
   plan and per price) and `/:id`, `POST` (a new Stripe Product + monthly BRL Price from `monthlyPriceCents`, or an existing `stripePriceId` validated against Stripe; optional `Idempotency-Key`; `422 billing_not_configured` without Stripe), `PATCH /:id`,
   `POST /:id/price` (answers `subscribersOnRetiredPrices` and `portalSync: done | manual`: the new price is added to the Stripe Billing Portal's allowed subscription updates when possible), `POST /:id/archive` and `/unarchive`. There is no delete.
+- **Plan limits for WhatsApp numbers, AI agents, AI replies and AI design runs** (migration `0026_plan_usage_limits.sql`): `limits` now always has six keys (`stores`, `members`, `channels`, `agents`, `aiRepliesPerMonth`, `designRunsPerMonth`; `null` =
+  unlimited; every key must be sent on create and update, so an omission can never mean "unlimited"; the database check constraint enforces the shape and existing plans become unlimited in the new dimensions). `channels` and `agents` are checked when
+  creating them (`402 plan_limit_reached`); `aiRepliesPerMonth` counts the agent's outgoing messages in the calendar month in Brazil (UTC-3) and, when used up, the agent **hands the conversation to a person without calling the model** (the customer is told
+  and the staff is e-mailed, like the hourly limit); `designRunsPerMonth` counts design suggestions that returned a result (new tenant table `design_runs`, RLS) and is checked before the hourly allowance. `GET /v1/billing` returns `usage`
+  `{ stores, members, channels, agents, aiReplies, designRuns }` plus `monthlyPeriod`, and `GET /v1/admin/tenants/:id` the same usage against the limits. The `EntitlementChecker` port gained `assertCanAddChannel`, `assertCanAddAgent`,
+  `aiRepliesAvailable`, `assertCanRunDesign` and `recordDesignRun`. The doctor's untouched-default-plan warning now considers all six limits.
 - `pnpm run billing:import-plans -- --file plans.json [--dry-run] [--trial-days=N]` (+ `:prod`): loads the old `BILLING_PLANS` JSON into the database without creating Stripe objects (prices validated against Stripe when configured), idempotent by plan key.
 - `pnpm run doctor`: `billing plans` (exactly one default plan; a warning while it is still fee 0 and unlimited), `stripe: plan prices` now reads the database (every current price active, monthly, BRL and with the stored amount; retired prices and archived
   plans with subscribers as information) and a `platform admin (clerk role)` entry with the Clerk steps.
@@ -42,9 +58,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); ver
   pull request template.
 - Multi-stage `Dockerfile` (non-root, production dependencies only, `tini`, health check on `/health/live`) and `.dockerignore`.
 - `SECURITY.md` and this changelog.
-- **Key management**: `AwsKmsKeyEncryptionKey` (AWS KMS `Encrypt`/`Decrypt` with the tenant and purpose as EncryptionContext),
-  `KEK_PROVIDER`, `AWS_KMS_KEY_ID`, `AWS_REGION`, `AWS_KMS_PREVIOUS_KEY_IDS`, `ALLOW_LOCAL_KEK`; `pnpm kek:rewrap`
-  (batched, idempotent, resumable, `--dry-run`, `--tenant`).
+- **Key management**: `pnpm kek:rewrap` (batched, idempotent, resumable, `--dry-run`, `--tenant`), kept for a future key provider.
 - **Shared rate limiting**: `RateLimitStore` port with in-memory and Redis adapters (`REDIS_URL`, `REDIS_KEY_PREFIX`,
   `REDIS_CONNECT_TIMEOUT_MS`, `REDIS_COMMAND_TIMEOUT_MS`), explicit fail-open/fail-closed policy per limiter, production
   warnings for a missing `REDIS_URL` and `TRUST_PROXY_HOPS=0`.
@@ -120,7 +134,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); ver
 - `HandlePagarmeWebhook`/`PagarmeGateway`: `ProviderOrder.charges[]` replaces `chargeStatuses`; `charge.refunded` is reconciled from the provider's canceled amounts; Pagar.me 4xx
   answers are `GatewayRejectedError` (still `gateway_error`, 502), 5xx and network errors stay plain `GatewayError`.
 - Rate limiting: `AdminRateLimitGuard`, `WebhookRateLimitGuard`.
-- Production refuses to start with the local KEK unless `ALLOW_LOCAL_KEK=true`.
 - The `KeyEncryptionKey` port receives the structured context (`tenantId`, `purpose`) instead of a pre-joined string; the stored
   format and the local KEK's authenticated data are unchanged, so existing ciphertexts still decrypt.
 - Rate limiters are asynchronous and namespaced by name (counters are shared per limiter, not per module).
@@ -133,6 +146,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); ver
 
 ### Removed
 
+- **AWS KMS support** (`KEK_PROVIDER`, `AWS_KMS_KEY_ID`, `AWS_KMS_PREVIOUS_KEY_IDS`, `AWS_REGION`, `ALLOW_LOCAL_KEK` and the `@aws-sdk/client-kms` dependency): `MASTER_KEY` is the only key-encryption key and is required in production without an acknowledgement variable. If the old variables are still set, the API reports them as deprecated at boot and keeps starting.
 - **`APP_VERSION` and `GIT_SHA`**: the release shown in logs, Sentry and the MCP server info is now the `version` of `package.json` (bump it per release; the MCP server info used to default to `1.0.0`). If still set, the API logs one deprecation warning each at boot and ignores them.
 - **`BILLING_PLANS`, `BILLING_TRIAL_DAYS`** (plans and trials live in the database now; use `pnpm run billing:import-plans` once to load an old `BILLING_PLANS` value) and **`PLATFORM_ADMIN_USER_IDS`** (set `publicMetadata.role = "admin"` on the
   Clerk user instead). If still set, the API logs one deprecation warning each at boot, ignores them and never fails to start.

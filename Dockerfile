@@ -20,6 +20,9 @@ FROM base AS build
 RUN --mount=type=cache,id=pnpm-store,target=/pnpm/store pnpm install --frozen-lockfile
 COPY tsconfig.json tsconfig.build.json nest-cli.json ./
 COPY src ./src
+# Supabase's CA (public): Node does not trust it by default, and the database URLs use sslmode=require (verified)
+COPY certs ./certs
+ENV NODE_EXTRA_CA_CERTS=/app/certs/supabase-ca.crt
 RUN pnpm build
 
 FROM base AS prod-deps
@@ -32,7 +35,9 @@ ENV PORT=3001
 WORKDIR /app
 COPY --from=prod-deps --chown=node:node /app/node_modules ./node_modules
 COPY --from=build --chown=node:node /app/dist ./dist
+COPY --chown=node:node certs ./certs
 COPY --chown=node:node package.json ./
+ENV NODE_EXTRA_CA_CERTS=/app/certs/supabase-ca.crt
 USER node
 EXPOSE 3001
 # Liveness only (the process answers); readiness (/health/ready) is for the orchestrator's traffic routing.

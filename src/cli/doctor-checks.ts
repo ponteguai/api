@@ -3,6 +3,7 @@ import { loadEnv, resolveStorageProvider, type Env } from '../shared/infrastruct
 import { buildSmtpConfigs, type SmtpConfig } from '../shared/infrastructure/email/provider-config';
 import type { VaultSetup } from '../shared/infrastructure/crypto/kek-factory';
 import { OpenAiCompatibleProvider } from '../modules/assistant/infrastructure/openai-provider';
+import { LIMIT_KEYS, type PlanLimits } from '../modules/billing/domain/plans';
 import { clerkFrontendApiUrl, parseMcpResourceUrl } from '../modules/mcp/domain/resource';
 import type { Check, CheckOutcome } from './doctor-report';
 
@@ -26,7 +27,7 @@ export interface DoctorDeps {
   redisPing(url: string, timeouts: { connectMs: number; commandMs: number }): Promise<string>;
   smtpVerify(config: SmtpConfig): Promise<void>;
   stripe(secretKey: string): StripeProbe;
-  clerkProbe(secretKey: string, apiUrl?: string): Promise<void>;
+  clerkProbe(secretKey: string): Promise<void>;
   vault(env: Env): VaultSetup;
   resolveHost(hostname: string): Promise<string[]>;
   migrationFiles(): string[];
@@ -49,7 +50,7 @@ interface PlanRow extends Record<string, unknown> {
   key: string;
   name: string;
   fee_bps: number;
-  limits: { stores: number | null; members: number | null };
+  limits: PlanLimits;
   is_default: boolean;
   status: string;
 }
@@ -70,7 +71,6 @@ async function subscriberRows(connection: DbSession): Promise<{ plan_key: string
 function enabledIntegrations(env: Env): string[] {
   const smtp = buildSmtpConfigs(env).map((config) => config.name);
   return [
-    env.KEK_PROVIDER === 'aws-kms' ? 'aws-kms' : null,
     env.REDIS_URL ? 'redis' : null,
     env.STRIPE_SECRET_KEY ? 'stripe-billing' : null,
     env.CLERK_WEBHOOK_SECRET ? 'clerk-webhook' : null,
@@ -80,7 +80,6 @@ function enabledIntegrations(env: Env): string[] {
     env.LLM_API_KEY ? 'llm' : null,
     smtp.length > 0 ? `email(${smtp.join(',')})` : null,
     env.SENTRY_DSN ? 'sentry' : null,
-    env.METRICS_TOKEN ? 'metrics' : null,
     env.MCP_ENABLED === 'true' ? 'mcp' : null,
     resolveStorageProvider(env) !== 'none' ? `storage(${resolveStorageProvider(env)})` : null,
   ].filter((value): value is string => value !== null);
@@ -156,7 +155,7 @@ export function buildChecks(deps: DoctorDeps, options: DoctorOptions): { checks:
       try {
         applied = new Set((await connection.query<{ name: string }>('select name from migrations.applied')).map((row) => row.name));
       } catch (error) {
-        return fail(`cannot read migrations.applied (run pnpm db:migrate, or the runtime role lacks migration 0014): ${message(error)}`);
+        return fail(`cannot read migrations.applied (run pnpm db:migrate, or the runtime role cannot read it: the baseline migration grants that): ${message(error)}`);
       }
       const pending = expected.filter((name) => !applied.has(name));
       if (pending.length > 0) return fail(`${pending.length} pending: ${pending.join(', ')}. Run pnpm db:migrate.`);
@@ -181,7 +180,7 @@ export function buildChecks(deps: DoctorDeps, options: DoctorOptions): { checks:
         : pass(`enabled and forced on all ${tables.length} tenant tables`);
     }),
     withEnv('key encryption (KEK)', async (env) => {
-      const { vault, provider, warnings } = deps.vault(env);
+      const { vault, provider } = deps.vault(env);
       const context = { tenantId: randomUUID(), purpose: 'doctor:round-trip' };
       const probe = randomBytes(16).toString('hex');
       try {
@@ -196,7 +195,6 @@ export function buildChecks(deps: DoctorDeps, options: DoctorOptions): { checks:
       } catch (error) {
         return fail(`${provider} KEK round trip failed: ${message(error)}`);
       }
-      if (warnings.length > 0) return warn(`round trip ok with the ${provider} KEK (${vault.activeKeyId}), but the key lives in the environment (ALLOW_LOCAL_KEK=true): move to KEK_PROVIDER=aws-kms`);
       return pass(`${provider} KEK ${vault.activeKeyId}: encrypt/decrypt ok, bound to the tenant`);
     }),
     withEnv('redis', async (env) => {
@@ -232,14 +230,14 @@ export function buildChecks(deps: DoctorDeps, options: DoctorOptions): { checks:
     withDb('billing plans', async (connection, env) => {
       const plans = await connection.query<PlanRow>('select key, name, fee_bps, limits, is_default, status from billing_plans order by sort_order, key');
       const defaults = plans.filter((plan) => plan.is_default);
-      if (defaults.length !== 1) return fail(`${defaults.length} default plans in billing_plans: exactly one is required (migration 0025 seeds it)`);
+      if (defaults.length !== 1) return fail(`${defaults.length} default plans in billing_plans: exactly one is required (the baseline migration seeds it)`);
       const fallback = defaults[0]!;
 
       const prices = await connection.query<{ key: string }>(
         `select p.key from billing_plan_prices pr join billing_plans p on p.id = pr.plan_id where pr.status = 'current' and p.status = 'active'`,
       );
       const billingOff = env.STRIPE_SECRET_KEY ? '' : ' (billing is off, so no plan is enforced yet)';
-      if (fallback.fee_bps === 0 && fallback.limits.stores === null && fallback.limits.members === null) {
+      if (fallback.fee_bps === 0 && LIMIT_KEYS.every((key) => (fallback.limits[key] ?? null) === null)) {
         return warn(`default plan "${fallback.key}" still has fee 0 and unlimited limits: set its fee and limits with PATCH /v1/admin/billing/plans/:id${billingOff}`);
       }
       return pass(`${plans.length} plan(s), ${prices.length} on sale, default "${fallback.key}"${billingOff}`);
@@ -281,7 +279,7 @@ export function buildChecks(deps: DoctorDeps, options: DoctorOptions): { checks:
     }),
     withEnv('clerk: secret key', async (env) => {
       try {
-        await deps.clerkProbe(env.CLERK_SECRET_KEY, env.CLERK_API_URL);
+        await deps.clerkProbe(env.CLERK_SECRET_KEY);
         return pass('Clerk Backend API answered a harmless read (the platform admin check uses the same API: users.getUser)');
       } catch (error) {
         return fail(`Clerk rejected the secret key: ${message(error)}`);
@@ -320,7 +318,7 @@ export function buildChecks(deps: DoctorDeps, options: DoctorOptions): { checks:
       if (!env.VERCEL_API_TOKEN || !env.VERCEL_PROJECT_ID) {
         return skip(env.NODE_ENV === 'production' ? 'Vercel is not configured: custom domains are disabled in production (set VERCEL_API_TOKEN and VERCEL_PROJECT_ID)' : 'Vercel is not configured: custom domains use the development adapter (verify marks a domain active)');
       }
-      const base = (env.VERCEL_API_URL ?? 'https://api.vercel.com').replace(/\/+$/, '');
+      const base = 'https://api.vercel.com';
       const team = env.VERCEL_TEAM_ID ? `teamId=${encodeURIComponent(env.VERCEL_TEAM_ID)}` : '';
       const get = (path: string, extra?: string) => {
         const query = [extra, team].filter(Boolean).join('&');
@@ -329,13 +327,13 @@ export function buildChecks(deps: DoctorDeps, options: DoctorOptions): { checks:
       const project = encodeURIComponent(env.VERCEL_PROJECT_ID);
       try {
         const user = await get('/v2/user');
-        if (user.status === 401 || user.status === 403) return fail(`Vercel rejected the API token (HTTP ${user.status})`);
-        if (!user.ok) return fail(`unexpected answer from Vercel (HTTP ${user.status})`);
-        let plan = (((await user.json()) as { user?: { billing?: { plan?: string } } }).user?.billing?.plan ?? '').toLowerCase();
+        if (user.status === 401) return fail(`Vercel rejected the API token (HTTP ${user.status})`);
+        // A token scoped to one project cannot read the account or the team (403/404); the plan is then unknown, not an error.
+        if (!user.ok && user.status !== 403 && user.status !== 404) return fail(`unexpected answer from Vercel (HTTP ${user.status})`);
+        let plan = user.ok ? (((await user.json()) as { user?: { billing?: { plan?: string } } }).user?.billing?.plan ?? '').toLowerCase() : '';
 
         if (env.VERCEL_TEAM_ID) {
           const teamReply = await deps.fetch(`${base}/v2/teams/${encodeURIComponent(env.VERCEL_TEAM_ID)}`, { headers: { authorization: `Bearer ${env.VERCEL_API_TOKEN}` }, signal: AbortSignal.timeout(10_000) });
-          if (teamReply.status === 403 || teamReply.status === 404) return fail(`the token cannot access team ${env.VERCEL_TEAM_ID} (HTTP ${teamReply.status})`);
           if (teamReply.ok) plan = (((await teamReply.json()) as { billing?: { plan?: string } }).billing?.plan ?? plan).toLowerCase();
         }
 
@@ -359,8 +357,12 @@ export function buildChecks(deps: DoctorDeps, options: DoctorOptions): { checks:
     withEnv('evolution (WhatsApp)', async (env) => {
       if (!env.EVOLUTION_API_URL || !env.EVOLUTION_API_KEY) return skip('Evolution API is not configured: WhatsApp channels are disabled');
       try {
-        const response = await deps.fetch(`${env.EVOLUTION_API_URL.replace(/\/+$/, '')}/instance/fetchInstances`, { headers: { apikey: env.EVOLUTION_API_KEY }, signal: AbortSignal.timeout(10_000) });
-        if (response.ok) return pass('instances endpoint reachable');
+        const base = env.EVOLUTION_API_URL.replace(/\/+$/, '');
+        // Behind a gatekeeper the project key cannot list instances: asking for one that does not exist proves the key (404 = accepted)
+        const response = env.EVOLUTION_INSTANCE_PREFIX
+          ? await deps.fetch(`${base}/gatekeeper/instances/${env.EVOLUTION_INSTANCE_PREFIX}doctor-probe/connect`, { headers: { 'X-Project-Key': env.EVOLUTION_API_KEY }, signal: AbortSignal.timeout(10_000) })
+          : await deps.fetch(`${base}/instance/fetchInstances`, { headers: { apikey: env.EVOLUTION_API_KEY }, signal: AbortSignal.timeout(10_000) });
+        if (response.ok || (env.EVOLUTION_INSTANCE_PREFIX && response.status === 404)) return pass(env.EVOLUTION_INSTANCE_PREFIX ? `gatekeeper reachable, project key accepted (instances ${env.EVOLUTION_INSTANCE_PREFIX}*)` : 'instances endpoint reachable');
         return fail(response.status === 401 || response.status === 403 ? `the API key was rejected (HTTP ${response.status})` : `unexpected answer (HTTP ${response.status})`);
       } catch (error) {
         return fail(`cannot reach Evolution: ${message(error)}`);

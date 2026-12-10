@@ -12,10 +12,14 @@ import { createLogger } from '../../../shared/infrastructure/observability/logge
 import { MetricsService } from '../../../shared/infrastructure/observability/metrics';
 import { createSeedKit } from '../../../shared/infrastructure/persistence/testing/seed';
 import { DrizzleSubscriptionRepository } from '../../billing/infrastructure/drizzle-repositories';
+import { BILLING_GATEWAY } from '../../billing/application/ports';
+import { StripeBillingGateway } from '../../billing/infrastructure/stripe-gateway';
 import { FakeStripeServer } from '../../billing/infrastructure/testing/fake-stripe-server';
+import { limitsFixture } from '../../billing/infrastructure/testing/in-memory-plans';
 import { UpsertClerkUser } from '../../identity/application/account-use-cases';
-import { CLERK_USER_DIRECTORY, TOKEN_VERIFIER } from '../../identity/application/ports';
+import { CLERK_USER_DIRECTORY, PLATFORM_ADMIN_CHECKER, TOKEN_VERIFIER } from '../../identity/application/ports';
 import { DrizzleUserRepository } from '../../identity/infrastructure/drizzle-identity.repositories';
+import { ClerkPlatformAdminChecker } from '../../identity/infrastructure/clerk-adapters';
 import { FakeClerk } from '../../identity/infrastructure/testing/fake-clerk';
 
 const url = process.env.TEST_DATABASE_URL;
@@ -55,16 +59,14 @@ describe('platform admin (Clerk role) and subscription plans: the real applicati
   before(async () => {
     clerk.validSecret = CLERK_SECRET;
     const clerkUrl = await clerk.start();
-    const stripeUrl = await stripe.start();
+    const stripeUrl = new URL(await stripe.start());
     Object.assign(process.env, {
       NODE_ENV: 'test',
       DATABASE_URL: url,
       MASTER_KEY: randomBytes(32).toString('base64'),
       CLERK_SECRET_KEY: CLERK_SECRET,
-      CLERK_API_URL: clerkUrl,
       STRIPE_SECRET_KEY: 'sk_test_FAKE_STRIPE_KEY_0001',
       STRIPE_WEBHOOK_SECRET: 'whsec_fake_0001',
-      STRIPE_API_BASE_URL: stripeUrl,
       APP_URL: 'https://app.example.com',
       PLATFORM_DOMAIN: 'lojas.example.com',
       AI_WORKER_CONCURRENCY: '0',
@@ -77,6 +79,11 @@ describe('platform admin (Clerk role) and subscription plans: the real applicati
       .useValue({ verify: (token: string) => Promise.resolve({ clerkUserId: token }) })
       .overrideProvider(CLERK_USER_DIRECTORY)
       .useValue({ fetch: () => Promise.resolve(null) })
+      .overrideProvider(PLATFORM_ADMIN_CHECKER)
+      .useValue(new ClerkPlatformAdminChecker({ secretKey: CLERK_SECRET, apiUrl: clerkUrl }))
+      // Likewise the REAL Stripe gateway, pointed at the fake Stripe server
+      .overrideProvider(BILLING_GATEWAY)
+      .useValue(new StripeBillingGateway({ secretKey: 'sk_test_FAKE_STRIPE_KEY_0001', host: stripeUrl.hostname, port: Number(stripeUrl.port), protocol: 'http' }))
       .compile();
     app = moduleRef.createNestApplication<NestExpressApplication>({ logger: false, rawBody: true });
     app.setGlobalPrefix(API_PREFIX, { exclude: UNVERSIONED_ROUTES });
@@ -182,10 +189,11 @@ describe('platform admin (Clerk role) and subscription plans: the real applicati
     });
 
     it('lets only the admin create a paid plan; Stripe gets a product and a monthly BRL price; the call is idempotent', async () => {
-      const body = { key, name: 'Pro', description: 'Para crescer', feeBps: 150, limits: { stores: 3, members: 5 }, trialDays: 14, sortOrder: 5, monthlyPriceCents: 19_900 };
+      const body = { key, name: 'Pro', description: 'Para crescer', feeBps: 150, limits: limitsFixture({ stores: 3, members: 5, channels: 2, aiRepliesPerMonth: 1_000 }), trialDays: 14, sortOrder: 5, monthlyPriceCents: 19_900 };
       assert.equal((await call(await person('tenantuser'), 'POST', '/admin/billing/plans', { body })).status, 404);
       assert.equal((await call(null, 'POST', '/admin/billing/plans', { body })).status, 401);
       assert.equal((await asAdmin('POST', '/admin/billing/plans', { body: { ...body, key: 'Bad Key' } })).status, 400);
+      assert.equal((await asAdmin('POST', '/admin/billing/plans', { body: { ...body, limits: { stores: 3, members: 5 } } })).status, 400, 'every limit must be stated: an omission can never mean unlimited');
       assert.equal((await asAdmin('POST', '/admin/billing/plans', { body: { ...body, stripePriceId: 'price_x' } })).status, 400, 'a new price or an existing one, never both');
       assert.equal((await asAdmin('POST', '/admin/billing/plans', { body: { ...body, extra: 1 } })).status, 400);
 
@@ -256,9 +264,9 @@ describe('platform admin (Clerk role) and subscription plans: the real applicati
     });
 
     it('edits take effect at once in this instance; the key is immutable', async () => {
-      const edited = await asAdmin('PATCH', `/admin/billing/plans/${planId}`, { body: { feeBps: 200, limits: { stores: 1, members: null }, name: 'Pro+' } });
+      const edited = await asAdmin('PATCH', `/admin/billing/plans/${planId}`, { body: { feeBps: 200, limits: limitsFixture({ stores: 1 }), name: 'Pro+' } });
       assert.equal(edited.status, 200);
-      assert.deepEqual([edited.body.feeBps, edited.body.limits, edited.body.name], [200, { stores: 1, members: null }, 'Pro+']);
+      assert.deepEqual([edited.body.feeBps, edited.body.limits, edited.body.name], [200, limitsFixture({ stores: 1 }), 'Pro+']);
       const view = (await billingOf(owner)).plans.find((plan) => plan.key === key)!;
       assert.equal(view.feeBps, 200);
       assert.equal((await asAdmin('PATCH', `/admin/billing/plans/${planId}`, { body: { key: 'renamed' } })).status, 400);
@@ -294,12 +302,12 @@ describe('platform admin (Clerk role) and subscription plans: the real applicati
       const adopted = `price_adopt${suffix}`;
       stripe.addPrice({ id: adopted, amountCents: 4_900, product: 'prod_adopted' });
       stripe.addPrice({ id: `price_year${suffix}`, amountCents: 4_900, interval: 'year' });
-      const bad = await asAdmin('POST', '/admin/billing/plans', { body: { key: `year-${suffix}`, name: 'Anual', feeBps: 0, limits: { stores: null, members: null }, stripePriceId: `price_year${suffix}` } });
+      const bad = await asAdmin('POST', '/admin/billing/plans', { body: { key: `year-${suffix}`, name: 'Anual', feeBps: 0, limits: limitsFixture(), stripePriceId: `price_year${suffix}` } });
       assert.equal(bad.status, 400, 'a yearly price cannot back a monthly plan');
-      const created = await asAdmin('POST', '/admin/billing/plans', { body: { key: `adopt-${suffix}`, name: 'Adotado', feeBps: 0, limits: { stores: null, members: null }, stripePriceId: adopted } });
+      const created = await asAdmin('POST', '/admin/billing/plans', { body: { key: `adopt-${suffix}`, name: 'Adotado', feeBps: 0, limits: limitsFixture(), stripePriceId: adopted } });
       assert.equal(created.status, 201);
       assert.deepEqual([created.body.prices[0].amountCents, created.body.stripeProductId], [4_900, 'prod_adopted']);
-      assert.equal((await asAdmin('POST', '/admin/billing/plans', { body: { key: `adopt2-${suffix}`, name: 'Duplicado', feeBps: 0, limits: { stores: null, members: null }, stripePriceId: adopted } })).status, 409);
+      assert.equal((await asAdmin('POST', '/admin/billing/plans', { body: { key: `adopt2-${suffix}`, name: 'Duplicado', feeBps: 0, limits: limitsFixture(), stripePriceId: adopted } })).status, 409);
 
       stripe.portalConfigurationEnabled = false;
       const changed = await asAdmin('POST', `/admin/billing/plans/${created.body.id}/price`, { body: { monthlyPriceCents: 5_900 } });

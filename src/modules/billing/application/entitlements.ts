@@ -2,13 +2,23 @@ import type { EntitlementChecker } from '../../../shared/application/entitlement
 import type { TenantTransactionRunner } from '../../../shared/application/tenant-transaction-runner.port';
 import { PlanLimitError } from '../../../shared/domain/errors';
 import { effectivePlan } from '../domain/subscription';
+import { usageMonthStart } from '../domain/plans';
 import type { PlanCatalog, SubscriptionRepository, UsageRepository } from './ports';
 
 /** Used when billing is not enabled: no plan limits apply. */
 export class AllowAllEntitlements implements EntitlementChecker {
   async assertCanAddStore(): Promise<void> {}
   async assertCanAddMember(): Promise<void> {}
+  async assertCanAddChannel(): Promise<void> {}
+  async assertCanAddAgent(): Promise<void> {}
+  aiRepliesAvailable(): Promise<boolean> {
+    return Promise.resolve(true);
+  }
+  async assertCanRunDesign(): Promise<void> {}
+  async recordDesignRun(): Promise<void> {}
 }
+
+const plural = (count: number, singular: string, pluralForm = `${singular}s`) => `${count} ${count === 1 ? singular : pluralForm}`;
 
 /**
  * Enforces the limits of the tenant's current plan. Reached from inside the use case's transaction (the scope is
@@ -24,13 +34,17 @@ export class PlanEntitlements implements EntitlementChecker {
     private readonly now: () => Date = () => new Date(),
   ) {}
 
+  private async plan() {
+    return effectivePlan(await this.subscriptions.find(), await this.catalog.list());
+  }
+
   assertCanAddStore(tenantId: string): Promise<void> {
     return this.runner.run(tenantId, async () => {
       await this.usage.lockTenant();
-      const plan = effectivePlan(await this.subscriptions.find(), await this.catalog.list());
+      const plan = await this.plan();
       const limit = plan.limits.stores;
       if (limit !== null && (await this.usage.countStores()) >= limit) {
-        throw new PlanLimitError(`the ${plan.name} plan allows ${limit} store${limit === 1 ? '' : 's'}: upgrade to add more`);
+        throw new PlanLimitError(`the ${plan.name} plan allows ${plural(limit, 'store')}: upgrade to add more`);
       }
     });
   }
@@ -38,14 +52,58 @@ export class PlanEntitlements implements EntitlementChecker {
   assertCanAddMember(tenantId: string): Promise<void> {
     return this.runner.run(tenantId, async () => {
       await this.usage.lockTenant();
-      const plan = effectivePlan(await this.subscriptions.find(), await this.catalog.list());
+      const plan = await this.plan();
       const limit = plan.limits.members;
       if (limit === null) return;
       // Pending invitations hold a seat, otherwise a plan could be exceeded by inviting before anyone accepts
       const used = (await this.usage.countMembers()) + (await this.usage.countPendingInvitations(this.now()));
       if (used >= limit) {
-        throw new PlanLimitError(`the ${plan.name} plan allows ${limit} team member${limit === 1 ? '' : 's'}: upgrade to add more`);
+        throw new PlanLimitError(`the ${plan.name} plan allows ${plural(limit, 'team member')}: upgrade to add more`);
       }
     });
+  }
+
+  assertCanAddChannel(tenantId: string): Promise<void> {
+    return this.runner.run(tenantId, async () => {
+      await this.usage.lockTenant();
+      const plan = await this.plan();
+      const limit = plan.limits.channels;
+      if (limit !== null && (await this.usage.countChannels()) >= limit) {
+        throw new PlanLimitError(`the ${plan.name} plan allows ${plural(limit, 'WhatsApp number')}: upgrade to connect more`);
+      }
+    });
+  }
+
+  assertCanAddAgent(tenantId: string): Promise<void> {
+    return this.runner.run(tenantId, async () => {
+      await this.usage.lockTenant();
+      const plan = await this.plan();
+      const limit = plan.limits.agents;
+      if (limit !== null && (await this.usage.countAgents()) >= limit) {
+        throw new PlanLimitError(`the ${plan.name} plan allows ${plural(limit, 'AI agent')}: upgrade to add more`);
+      }
+    });
+  }
+
+  aiRepliesAvailable(tenantId: string): Promise<boolean> {
+    return this.runner.run(tenantId, async () => {
+      const limit = (await this.plan()).limits.aiRepliesPerMonth;
+      if (limit === null) return true;
+      return (await this.usage.countAgentReplies(usageMonthStart(this.now()))) < limit;
+    });
+  }
+
+  assertCanRunDesign(tenantId: string): Promise<void> {
+    return this.runner.run(tenantId, async () => {
+      const plan = await this.plan();
+      const limit = plan.limits.designRunsPerMonth;
+      if (limit !== null && (await this.usage.countDesignRuns(usageMonthStart(this.now()))) >= limit) {
+        throw new PlanLimitError(`the ${plan.name} plan allows ${plural(limit, 'AI design run')} per month: upgrade or wait for next month`);
+      }
+    });
+  }
+
+  recordDesignRun(tenantId: string, storeId: string): Promise<void> {
+    return this.runner.run(tenantId, () => this.usage.recordDesignRun(tenantId, storeId, this.now()));
   }
 }

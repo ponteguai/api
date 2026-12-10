@@ -3,7 +3,22 @@ import { describe, it } from 'node:test';
 import { ValidationError } from '../../../shared/domain/errors';
 import { priceFixture, planFixture } from '../infrastructure/testing/in-memory-plans';
 import { feeCents, feeDescription, feeWindow, percent } from './fees';
-import { changePriceSchema, createPlanSchema, currentPrice, defaultPlan, isPurchasable, legacyPlansSchema, paidPlanByKey, planByPriceId, priceOf, updatePlanSchema, type Plan } from './plans';
+import {
+  NO_LIMITS,
+  changePriceSchema,
+  createPlanSchema,
+  currentPrice,
+  defaultPlan,
+  isPurchasable,
+  legacyPlansSchema,
+  paidPlanByKey,
+  planByPriceId,
+  priceOf,
+  updatePlanSchema,
+  usageMonthEnd,
+  usageMonthStart,
+  type Plan,
+} from './plans';
 import { effectivePlan, isEntitled } from './subscription';
 
 const plans: Plan[] = [
@@ -77,8 +92,26 @@ describe('invoice line text', () => {
   });
 });
 
+describe('monthly usage window', () => {
+  it('is the calendar month in Brazil (UTC-3), which starts at 03:00 UTC', () => {
+    const window = (iso: string) => [usageMonthStart(new Date(iso)).toISOString(), usageMonthEnd(new Date(iso)).toISOString()];
+    assert.deepEqual(window('2026-07-20T12:00:00Z'), ['2026-07-01T03:00:00.000Z', '2026-08-01T03:00:00.000Z']);
+    // 00:59 UTC on August 1st is still July 31st at 21:59 in Brazil
+    assert.deepEqual(window('2026-08-01T00:59:00Z'), ['2026-07-01T03:00:00.000Z', '2026-08-01T03:00:00.000Z']);
+    assert.deepEqual(window('2026-08-01T03:00:00Z'), ['2026-08-01T03:00:00.000Z', '2026-09-01T03:00:00.000Z']);
+    // The year rolls over
+    assert.deepEqual(window('2026-12-31T23:00:00Z'), ['2026-12-01T03:00:00.000Z', '2027-01-01T03:00:00.000Z']);
+  });
+});
+
 describe('plan schemas', () => {
-  const valid = { key: 'pro', name: 'Pro', feeBps: 150, limits: { stores: 5, members: null }, monthlyPriceCents: 19_900 };
+  const valid = {
+    key: 'pro',
+    name: 'Pro',
+    feeBps: 150,
+    limits: { stores: 5, members: null, channels: 3, agents: 3, aiRepliesPerMonth: 2_000, designRunsPerMonth: 100 },
+    monthlyPriceCents: 19_900,
+  };
 
   it('accepts a plan with a new price or with an existing Stripe price, never both or neither', () => {
     assert.equal(createPlanSchema.safeParse(valid).success, true);
@@ -94,13 +127,15 @@ describe('plan schemas', () => {
       ['one-character key', { ...valid, key: 'p' }],
       ['32-character key', { ...valid, key: 'a'.repeat(32) }],
       ['fee above 100%', { ...valid, feeBps: 10_001 }],
-      ['negative limit', { ...valid, limits: { stores: -1, members: null } }],
-      ['unknown limit key', { ...valid, limits: { stores: 1, members: 1, domains: 3 } }],
+      ['negative limit', { ...valid, limits: { ...valid.limits, stores: -1 } }],
+      ['negative AI reply limit', { ...valid, limits: { ...valid.limits, aiRepliesPerMonth: -1 } }],
+      ['unknown limit key', { ...valid, limits: { ...valid.limits, domains: 3 } }],
       ['missing limit key', { ...valid, limits: { stores: 1 } }],
+      ['missing AI limit (an omission must never mean unlimited)', { ...valid, limits: { stores: 1, members: 1, channels: null, agents: null } }],
       ['trial above 90 days', { ...valid, trialDays: 91 }],
       ['price below R$ 1,00', { ...valid, monthlyPriceCents: 99 }],
       ['fractional price', { ...valid, monthlyPriceCents: 19_900.5 }],
-      ['bad Stripe price id', { key: 'pro', name: 'Pro', feeBps: 0, limits: { stores: null, members: null }, stripePriceId: 'prod_123' }],
+      ['bad Stripe price id', { key: 'pro', name: 'Pro', feeBps: 0, limits: NO_LIMITS, stripePriceId: 'prod_123' }],
       ['unknown field', { ...valid, isDefault: true }],
     ];
     for (const [label, input] of bad) assert.equal(createPlanSchema.safeParse(input).success, false, label);
@@ -123,6 +158,8 @@ describe('plan schemas', () => {
       { key: 'pro', name: 'Pro', monthlyPriceCents: 19_900, stripePriceId: 'price_pro123', feeBps: 150, limits: { stores: 5, members: 10 } },
     ];
     assert.equal(legacyPlansSchema.safeParse(legacy).success, true);
+    // The old variable only knew stores and members: the new limits start unlimited
+    assert.deepEqual(legacyPlansSchema.parse(legacy)[1]!.limits, { ...NO_LIMITS, stores: 5, members: 10 });
     assert.equal(legacyPlansSchema.safeParse([]).success, false);
     assert.equal(legacyPlansSchema.safeParse([{ ...legacy[1], limits: { stores: 1 } }]).success, false);
   });

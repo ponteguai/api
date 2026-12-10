@@ -7,13 +7,13 @@ import { PG_POOL } from '../persistence/persistence.module';
 import { REDIS_CLIENT } from '../redis/redis.module';
 import { ERROR_REPORTER, NoopErrorReporter, type ErrorReporter } from './error-reporter';
 import { databaseProbe, listMigrationFiles, migrationsProbe, ReadinessService, redisProbe, type HealthProbe } from './health';
-import { HealthController, MetricsController } from './observability.controllers';
+import { HealthController } from './observability.controllers';
 import { MetricsService } from './metrics';
 import { SentryErrorReporter } from './sentry';
 
 @Global()
 @Module({
-  controllers: [HealthController, MetricsController],
+  controllers: [HealthController],
   providers: [
     { provide: MetricsService, useFactory: () => new MetricsService() },
     {

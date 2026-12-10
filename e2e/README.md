@@ -77,33 +77,34 @@ Scripts, in each repository: `e2e` (run), `e2e:typecheck`, `e2e:lint`; in the AP
 | Port | Process | Notes |
 | --- | --- | --- |
 | 54330 | Postgres (embedded) | or your own via `E2E_DATABASE_ADMIN_URL` |
-| 3301 | `ponteguai-api` (`tsx src/main.ts`) | `TRUST_PROXY_HOPS=1`; no Vercel settings (the `development` domain provider); `FRONTEND_TRUST_TOKEN`; `CLERK_API_URL` = the fake Clerk (3312); users arrive through a signed Clerk webhook, sessions are RS256 JWTs minted with a key pair generated per run (`CLERK_JWT_KEY`, header `cat: cl_B7d4PD111AAA`) |
+| 3301 | `ponteguai-api` (`tsx src/main.ts`) | `TRUST_PROXY_HOPS=1`; no Vercel settings (the `development` domain provider); `FRONTEND_TRUST_TOKEN`; calls to `api.clerk.com` go to the fake Clerk (3312); users arrive through a signed Clerk webhook, sessions are RS256 JWTs minted with a key pair generated per run (`CLERK_JWT_KEY`, header `cat: cl_B7d4PD111AAA`) |
 | 3302 | `ponteguai-storefront` (`next dev`) | **started by the storefront's Playwright config, not by the stack.** Path mode: `http://localhost:3302/<slug>`; no `PLATFORM_DOMAIN`; same `FRONTEND_TRUST_TOKEN` as the APIs (read from the state file; its server-side calls send `X-Frontend-Token`; dev has no trustworthy client address, so no `X-Client-Ip`). `<slug>.localhost:3302` is an unknown host (404). A custom domain is served when the request carries it as `Host` |
 | 3303 | `ponteguai-dashboard` (`next dev`) | **started by the dashboard's Playwright config**, only when the Clerk variables are set |
 | 3304 | fake OpenAI-compatible model | answers 1-3 valid designs; `GET /__requests` shows what the API sent |
 | 3305 | fake Pagar.me | payment links + a hosted payment page; `GET /__requests` |
 | 3306 | e2e edge proxy | in front of the API for the storefront (server and browser), see below |
-| 3307 | second API instance with the real Clerk keys | only with `E2E_WITH_CLERK=1`; the dashboard talks to this one; no `CLERK_API_URL`, so its platform-admin lookup asks the real Clerk |
+| 3307 | second API instance with the real Clerk keys | only with `E2E_WITH_CLERK=1`; the dashboard talks to this one; its calls to `api.clerk.com` are not redirected, so its platform-admin lookup asks the real Clerk |
 | 3308 / 3309 | fake SMTP server / its HTTP inbox | the API sends all e-mail here (`EMAIL_PROVIDERS=smtp`, with authentication); `GET /__messages?to=<address>` returns decoded messages |
-| 3310 | fake Vercel (project domains API) | `POST/GET/DELETE /v9|v10/projects/:project/domains…`, `/v6/domains/:host/config`, `/v2/user`; the platform API reaches it through `VERCEL_API_URL`. Steered by specs: `POST /__dns {hostname, configured}`, `/__foreign {hostname}` (held on another account: TXT challenge), `/__txt {hostname}`, `/__script {method, hostname, pathIncludes?, responses}` (canned answers such as 429 or 500), `GET /__requests?hostname=&method=`, `GET /__domains`, `POST /__reset` |
-| 3311 | second API instance with a platform domain | same database as 3301, started with `PLATFORM_DOMAIN=plataforma.e2e-ponteguai.com`, `VERCEL_API_TOKEN` / `VERCEL_PROJECT_ID` / `VERCEL_API_URL` (the fake above) and the same `FRONTEND_TRUST_TOKEN`; see below |
-| 3312 | fake Clerk Backend API | the API's own `FakeClerk` (`src/modules/identity/infrastructure/testing`) as a process (`stack/fake-clerk.ts`): `GET /v1/users/:id` answers `publicMetadata.role = "admin"` for `user_e2e_platform_admin` only; the API reads it through `CLERK_API_URL` |
+| 3310 | fake Vercel (project domains API) | `POST/GET/DELETE /v9|v10/projects/:project/domains…`, `/v6/domains/:host/config`, `/v2/user`; the platform API reaches it because its calls to `api.vercel.com` are redirected. Steered by specs: `POST /__dns {hostname, configured}`, `/__foreign {hostname}` (held on another account: TXT challenge), `/__txt {hostname}`, `/__script {method, hostname, pathIncludes?, responses}` (canned answers such as 429 or 500), `GET /__requests?hostname=&method=`, `GET /__domains`, `POST /__reset` |
+| 3311 | second API instance with a platform domain | same database as 3301, started with `PLATFORM_DOMAIN=plataforma.e2e-ponteguai.com`, `VERCEL_API_TOKEN` / `VERCEL_PROJECT_ID` (calls to the fake above) and the same `FRONTEND_TRUST_TOKEN`; see below |
+| 3312 | fake Clerk Backend API | the API's own `FakeClerk` (`src/modules/identity/infrastructure/testing`) as a process (`stack/fake-clerk.ts`): `GET /v1/users/:id` answers `publicMetadata.role = "admin"` for `user_e2e_platform_admin` only; the API reads it from there (calls to `api.clerk.com` are redirected) |
 
 Decisions worth knowing:
 
 - **Seed through the API.** A demo tenant (store `demo`, 30 products = 2 catalog pages) and a second store `catalogo-grande` (101 products = 5
   pages, for the numbered pager) are created over HTTP (no SQL). They are read-only for the specs that use them; every other test creates its own
   user, tenant, store, products and orders with `provision(...)`.
-- **Uploads.** The API runs with `STORAGE_PROVIDER=local` (files under `.stack/uploads`) and `STORAGE_PUBLIC_BASE_URL=https://media.e2e.test`:
-  the storefront only renders https images and the local adapter would publish `http://localhost`. Nothing listens on that origin, so the specs
-  map it back to the API (`mediaToApi` for Node, `serveMedia(page)` for the browser, including PUT and the CORS preflight).
+- **Uploads.** The API runs with `STORAGE_PROVIDER=local` (files under `.stack/uploads`) and `PUBLIC_API_URL=https://media.e2e.test`, so the local
+  adapter publishes images at `https://media.e2e.test/v1/dev-uploads/<key>` (the storefront only renders https images; the adapter would otherwise
+  publish `http://localhost`). Nothing listens on that origin, so the specs map it back to the API (`mediaToApi` for Node, `serveMedia(page)` for
+  the browser, including PUT and the CORS preflight).
 - **E-mail.** Buyer e-mails (order confirmation, shipment "enviado" / "entregue" / "problema") are asserted against the fake SMTP inbox;
   specs filter by their own unique buyer address.
-- **Pagar.me.** The API's adapter has no base-URL setting (`new PagarmeGateway()`; `sk_test_*` goes to `sdx-api.pagar.me`). The stack
-  therefore loads `stack/preload/redirect-fetch.mjs` into the API process (`node --import`), which sends calls for `api.pagar.me` /
-  `sdx-api.pagar.me` to the fake. Checkout therefore runs end to end: payment link created, buyer redirected to the (fake) payment page.
-  No API file is touched; if the API gains a base-URL setting the preload becomes unnecessary. (Vercel needs no such redirect: its adapter
-  honours `VERCEL_API_URL`.)
+- **Pagar.me, Clerk and Vercel.** None of their adapters has a base-URL setting (`new PagarmeGateway()`; `sk_test_*` goes to `sdx-api.pagar.me`). The stack
+  therefore loads `stack/preload/redirect-fetch.mjs` into the API processes (`node --import`), which sends calls for `api.pagar.me` /
+  `sdx-api.pagar.me` (`E2E_PAGARME_FAKE_URL`), `api.clerk.com` (`E2E_CLERK_FAKE_URL`, unset for the instance with real Clerk keys) and
+  `api.vercel.com` (`E2E_VERCEL_FAKE_URL`, only the platform instance) to the fakes. Checkout therefore runs end to end: payment link created,
+  buyer redirected to the (fake) payment page. No API file is touched.
 - **Store test mode and the two fake keys.** A Pagar.me key starting with `sk_test_` puts a store in test mode: its public-checkout orders are
   test orders (`isTest`), excluded from revenue and the fee base, the storefront shows banners and is `noindex`. `e2e:up` therefore
   generates two keys in `e2e/.stack/state.json`: `pagarme.secretKey` is **live-shaped** (`sk_live_e2e_not_a_real_key`, the default of every
@@ -130,8 +131,8 @@ Decisions worth knowing:
   `PLATFORM_DOMAIN` (the storefront's dev mode serves `localhost` in path mode; with a platform domain set it would treat `localhost` as a custom
   domain), so everything that exists only with a platform domain runs against a **second API instance** (port 3311, same database): resolve
   of names under the platform domain, "platform domain cannot be a custom domain" and CORS per origin (`tests/api/domains.api.spec.ts`). Custom
-  domains are managed through Vercel's project-domains API: that instance runs the API's **real Vercel adapter** with `VERCEL_API_TOKEN`,
-  `VERCEL_PROJECT_ID` and `VERCEL_API_URL` pointing at `stack/fake-vercel.ts` (adapted from the fake in the API repo's adapter tests; no cross-repo
+  domains are managed through Vercel's project-domains API: that instance runs the API's **real Vercel adapter** with `VERCEL_API_TOKEN` and
+  `VERCEL_PROJECT_ID`, its calls to `api.vercel.com` redirected to `stack/fake-vercel.ts` (adapted from the fake in the API repo's adapter tests; no cross-repo
   import), while the main API has no `VERCEL_*` settings and so uses the **`development` provider** (add = pending, verify = active, nothing
   registered anywhere; one spec covers it). The spec flow: add (pending, `dnsInstructions` CNAME for a subdomain, A for an apex, a TXT
   `_vercel.<apex>` challenge first when the fake says the hostname is held on another account) -> verify while the fake's DNS is not configured
@@ -144,7 +145,7 @@ Decisions worth knowing:
   host under `PLATFORM_DOMAIN`" short-circuit (no API lookup) needs a storefront started with a platform domain; in dev the equivalent is
   `<slug>.localhost`, which the storefront classifies as invalid, and that is covered.
 - **Platform admin.** The API decides who is a platform admin by asking Clerk's Backend API for the user's `publicMetadata.role`
-  (`"admin"`; `PLATFORM_ADMIN_USER_IDS` is gone). The locally keyed API instances therefore run with `CLERK_API_URL` pointing at the fake Clerk
+  (`"admin"`; `PLATFORM_ADMIN_USER_IDS` is gone). The locally keyed API instances therefore have their calls to `api.clerk.com` redirected to the fake Clerk
   (`stack/fake-clerk.ts`, the API's own `FakeClerk`), which marks only `user_e2e_platform_admin` as admin. `e2e:up` creates that user through the
   signed webhook and the specs mint its token with the run's key (`userFor(state, ADMIN_CLERK_USER_ID)`). Everybody else gets **404** on
   `/v1/admin/*` (the admin API's existence is not revealed); admin calls must not send `x-tenant-id` (400). "Stuck" refunds are aged with

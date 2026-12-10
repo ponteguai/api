@@ -22,7 +22,15 @@ const toPlan = (row: typeof schema.billingPlans.$inferSelect, prices: PlanPrice[
   name: row.name,
   description: row.description,
   feeBps: row.feeBps,
-  limits: { stores: row.limits.stores, members: row.limits.members },
+  limits: {
+    stores: row.limits.stores,
+    members: row.limits.members,
+    // A plan row without the newer limit keys stays unlimited in them (old data)
+    channels: row.limits.channels ?? null,
+    agents: row.limits.agents ?? null,
+    aiRepliesPerMonth: row.limits.aiRepliesPerMonth ?? null,
+    designRunsPerMonth: row.limits.designRunsPerMonth ?? null,
+  },
   trialDays: row.trialDays,
   isDefault: row.isDefault,
   status: row.status as PlanStatus,

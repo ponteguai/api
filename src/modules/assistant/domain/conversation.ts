@@ -39,6 +39,8 @@ export interface Channel {
   status: ChannelStatus;
   phoneNumber: string | null;
   webhookSecretHash: string;
+  /** The instance's own credential, sealed by the vault; only with a shared Evolution behind a gatekeeper. */
+  instanceTokenCiphertext: string | null;
   agentId: string | null;
   createdAt: Date;
   updatedAt: Date;

@@ -24,7 +24,6 @@ import { bindRequestIdentity } from './request-context';
 const TENANT = '3f2c1d0e-8a7b-4c6d-9e5f-0a1b2c3d4e5f';
 const USER = '9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d';
 const ORDER_TOKEN = 'Zm9vYmFyYmF6cXV4MTIzNDU2Nzg5MGFiY2RlZmdoaWo';
-const METRICS_TOKEN = 'm'.repeat(40);
 const DB_PASSWORD = 'SuperSecretPw123';
 
 class RecordingReporter implements ErrorReporter {
@@ -80,8 +79,8 @@ describe('request observability over HTTP', () => {
   let apps: NestExpressApplication[] = [];
   let closedPortPool: Pool;
 
-  async function boot(options: { metricsToken?: string; pool?: Pool } = {}) {
-    const env = { NODE_ENV: 'test', METRICS_TOKEN: options.metricsToken, HEALTH_CHECK_TIMEOUT_MS: 800 } as Env;
+  async function boot(options: { pool?: Pool } = {}) {
+    const env = { NODE_ENV: 'test', HEALTH_CHECK_TIMEOUT_MS: 800 } as Env;
     @Global()
     @Module({
       providers: [
@@ -108,13 +107,12 @@ describe('request observability over HTTP', () => {
   }
 
   let base: string;
-  let withMetrics: { app: NestExpressApplication; base: string };
+  let app: NestExpressApplication;
 
   before(async () => {
     // Nothing listens on port 1: the database is "down"
     closedPortPool = new Pool({ connectionString: `postgres://platform_app:${DB_PASSWORD}@127.0.0.1:1/platform`, connectionTimeoutMillis: 500 });
-    ({ base } = await boot());
-    withMetrics = await boot({ metricsToken: METRICS_TOKEN });
+    ({ base, app } = await boot());
   });
 
   after(async () => {
@@ -247,26 +245,11 @@ describe('request observability over HTTP', () => {
     });
   });
 
-  describe('GET /metrics', () => {
-    it('answers 404 when no METRICS_TOKEN is configured, so the endpoint is not even discoverable', async () => {
-      assert.equal((await fetch(`${base}/metrics`)).status, 404);
-      assert.equal((await fetch(`${base}/metrics`, { headers: { authorization: `Bearer ${METRICS_TOKEN}` } })).status, 404);
-    });
-
-    it('rejects missing or wrong tokens', async () => {
-      assert.equal((await fetch(`${withMetrics.base}/metrics`)).status, 401);
-      assert.equal((await fetch(`${withMetrics.base}/metrics`, { headers: { authorization: `Bearer ${'x'.repeat(40)}` } })).status, 401);
-      assert.equal((await fetch(`${withMetrics.base}/metrics`, { headers: { authorization: `Bearer ${METRICS_TOKEN.slice(0, -1)}` } })).status, 401);
-      assert.equal((await fetch(`${withMetrics.base}/metrics`, { headers: { authorization: METRICS_TOKEN } })).status, 401);
-    });
-
-    it('serves Prometheus text with bounded labels once authorized', async () => {
-      await fetch(`${withMetrics.base}/v1/orders/${USER}`);
-      await fetch(`${withMetrics.base}/v1/missing`);
-      const response = await fetch(`${withMetrics.base}/metrics`, { headers: { authorization: `Bearer ${METRICS_TOKEN}` } });
-      assert.equal(response.status, 200);
-      assert.match(response.headers.get('content-type') ?? '', /^text\/plain/);
-      const text = await response.text();
+  describe('metrics', () => {
+    it('records requests with bounded labels', async () => {
+      await fetch(`${base}/v1/orders/${USER}`);
+      await fetch(`${base}/v1/missing`);
+      const text = await app.get(MetricsService).render();
       assert.match(text, /ponteguai_http_request_duration_seconds_bucket\{[^}]*method="GET"[^}]*route="\/v1\/orders\/:id"[^}]*status_class="2xx"/);
       assert.match(text, /route="\/v1\/missing"[^}]*status_class="4xx"/);
       assert.ok(!text.includes(USER), 'ids from URLs never become label values');
@@ -274,8 +257,12 @@ describe('request observability over HTTP', () => {
       assert.match(text, /ponteguai_process_cpu_user_seconds_total/);
     });
 
+    it('is not exposed over HTTP', async () => {
+      assert.equal((await fetch(`${base}/metrics`)).status, 404);
+    });
+
     it('counts and times provider calls through the instrumented fetch (success, error status, failure)', async () => {
-      const metrics = withMetrics.app.get(MetricsService);
+      const metrics = app.get(MetricsService);
       const upstream: Server = createServer((request, response) => {
         response.statusCode = request.url === '/bad' ? 502 : 200;
         response.end('{}');

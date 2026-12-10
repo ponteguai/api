@@ -1,5 +1,6 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import type { TenantTransactionRunner } from '../../../shared/application/tenant-transaction-runner.port';
+import type { EntitlementChecker } from '../../../shared/application/entitlements.port';
 import { BusinessRuleError, NotFoundError, ValidationError } from '../../../shared/domain/errors';
 import type { Page } from '../../../shared/domain/pagination';
 import { assertCents, assertUuid, optionalText, requireText } from '../../../shared/domain/validation';
@@ -28,6 +29,7 @@ import type {
   MessagingGateway,
   OrderRequestRepository,
 } from './ports';
+import { NO_INSTANCE_TOKENS, type InstanceTokens } from './instance-tokens';
 
 interface Clock {
   newId: () => string;
@@ -44,11 +46,13 @@ export class CreateAgent {
     private readonly agents: AgentRepository,
     private readonly clock: Clock = defaultClock,
     private readonly audit: AuditLogger = NO_AUDIT,
+    private readonly entitlements: EntitlementChecker | null = null,
   ) {}
 
   async execute(tenantId: string, input: AgentInput): Promise<Agent> {
     const agent = newAgent({ ...input, id: this.clock.newId(), tenantId }, this.clock.now());
     await this.runner.run(tenantId, async () => {
+      await this.entitlements?.assertCanAddAgent(tenantId);
       await this.agents.insert(agent);
       await this.audit.record({
         tenantId,
@@ -131,9 +135,9 @@ export class DeleteAgent {
 
 // ---------------------------------------------------------------- channels
 
-export type ChannelView = Omit<Channel, 'webhookSecretHash'>;
+export type ChannelView = Omit<Channel, 'webhookSecretHash' | 'instanceTokenCiphertext'>;
 
-export const toChannelView = ({ webhookSecretHash: _hidden, ...channel }: Channel): ChannelView => channel;
+export const toChannelView = ({ webhookSecretHash: _hidden, instanceTokenCiphertext: _token, ...channel }: Channel): ChannelView => channel;
 
 export function hashWebhookSecret(secret: string): string {
   return createHash('sha256').update(secret).digest('hex');
@@ -155,6 +159,10 @@ export class CreateChannel {
     private readonly publicApiUrl: string | null,
     private readonly clock: Clock = defaultClock,
     private readonly audit: AuditLogger = NO_AUDIT,
+    private readonly entitlements: EntitlementChecker | null = null,
+    private readonly tokens: InstanceTokens = NO_INSTANCE_TOKENS,
+    /** Set when Evolution is shared behind a gatekeeper: every instance name must start with it. */
+    private readonly instancePrefix: string | null = null,
   ) {}
 
   async execute(
@@ -182,38 +190,48 @@ export class CreateChannel {
       name: requireText(input.name, 'name', 1, 100),
       provider: 'evolution',
       integration,
-      instanceName: `ch-${id.replace(/-/g, '').slice(0, 24)}`,
+      instanceName: `${this.instancePrefix ?? 'ch-'}${id.replace(/-/g, '').slice(0, 24)}`,
       status: 'created',
       phoneNumber: null,
       webhookSecretHash: hashWebhookSecret(secret),
+      instanceTokenCiphertext: null,
       agentId: (input.agentId) ?? null,
       createdAt: now,
       updatedAt: now,
     };
 
     // If the gateway rejects the instance the whole transaction rolls back and nothing is stored
-    const qr = await this.runner.run(tenantId, async () => {
+    const { stored, ...qr } = await this.runner.run(tenantId, async () => {
+      await this.entitlements?.assertCanAddChannel(tenantId);
       await this.channels.insert(channel);
-      const created = await this.gateway.createInstance({
+      const { instanceToken, ...created } = await this.gateway.createInstance({
         instanceName: channel.instanceName,
         integration,
         webhookUrl: `${this.publicApiUrl}/webhooks/evolution/${channel.id}`,
         webhookSecret: secret,
         cloud: input.cloud,
       });
-      // No tokens, secrets or instance names: only what the channel is
-      await this.audit.record({
-        tenantId,
-        storeId: channel.storeId,
-        action: AUDIT_ACTIONS.channelCreated,
-        entityType: 'channel',
-        entityId: channel.id,
-        summary: `Channel "${channel.name}" created (${integration})`,
-        changes: createdFields(channel, ['name', 'provider', 'integration', 'agentId', 'storeId', 'status']),
-      });
-      return created;
+      try {
+        const stored: Channel = { ...channel, instanceTokenCiphertext: await this.tokens.seal(tenantId, channel.id, instanceToken ?? null) };
+        if (stored.instanceTokenCiphertext) await this.channels.update(stored);
+        // No tokens, secrets or instance names: only what the channel is
+        await this.audit.record({
+          tenantId,
+          storeId: channel.storeId,
+          action: AUDIT_ACTIONS.channelCreated,
+          entityType: 'channel',
+          entityId: channel.id,
+          summary: `Channel "${channel.name}" created (${integration})`,
+          changes: createdFields(channel, ['name', 'provider', 'integration', 'agentId', 'storeId', 'status']),
+        });
+        return { ...created, stored };
+      } catch (error) {
+        // The transaction rolls back, so the instance would be left behind without a channel
+        await this.gateway.deleteInstance(channel.instanceName).catch(() => undefined);
+        throw error;
+      }
     });
-    return { channel: toChannelView(channel), ...qr };
+    return { channel: toChannelView(stored), ...qr };
   }
 }
 
@@ -275,6 +293,7 @@ export class ConnectChannel {
     private readonly channels: ChannelRepository,
     private readonly gateway: MessagingGateway,
     private readonly clock: Clock = defaultClock,
+    private readonly tokens: InstanceTokens = NO_INSTANCE_TOKENS,
   ) {}
 
   /** Returns a fresh QR code / pairing code and the current connection state. */
@@ -283,8 +302,9 @@ export class ConnectChannel {
     const channel = await this.runner.run(tenantId, () => this.channels.findById(channelId));
     if (!channel) throw new NotFoundError('Channel', channelId);
 
-    const state = await this.gateway.getState(channel.instanceName);
-    const qr = state === 'open' ? { qrBase64: null, pairingCode: null } : await this.gateway.connect(channel.instanceName);
+    const token = await this.tokens.open(channel);
+    const state = await this.gateway.getState(channel.instanceName, token);
+    const qr = state === 'open' ? { qrBase64: null, pairingCode: null } : await this.gateway.connect(channel.instanceName, token);
     const status = STATUS_BY_STATE[state];
     await this.runner.run(tenantId, () => this.channels.update({ ...channel, status, updatedAt: this.clock.now() }));
     return { status, ...qr };
@@ -367,6 +387,7 @@ export class SendStaffMessage {
     private readonly gateway: MessagingGateway,
     private readonly clock: Clock = defaultClock,
     private readonly audit: AuditLogger = NO_AUDIT,
+    private readonly tokens: InstanceTokens = NO_INSTANCE_TOKENS,
   ) {}
 
   /** A person answering takes the conversation over: the agent stops replying until it is resumed. */
@@ -380,7 +401,7 @@ export class SendStaffMessage {
       if (!channel) throw new NotFoundError('Channel', conversation.channelId);
 
       await this.conversations.setStatus(conversation.id, 'human');
-      const sent = await this.gateway.sendText(channel.instanceName, conversation.contactPhone, text);
+      const sent = await this.gateway.sendText(channel.instanceName, conversation.contactPhone, text, await this.tokens.open(channel));
       const message: ChatMessage = {
         id: this.clock.newId(),
         tenantId,

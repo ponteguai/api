@@ -26,7 +26,6 @@ export function createStorage(env: Env, metrics?: Pick<MetricsService, 'instrume
       supabaseUrl: env.SUPABASE_URL!,
       serviceRoleKey: env.SUPABASE_SERVICE_ROLE_KEY!,
       bucket: env.STORAGE_BUCKET,
-      ...(env.STORAGE_PUBLIC_BASE_URL ? { publicBaseUrl: env.STORAGE_PUBLIC_BASE_URL } : {}),
       ...(metrics ? { fetch: metrics.instrumentFetch('supabase_storage') } : {}),
     });
   }
@@ -35,7 +34,7 @@ export function createStorage(env: Env, metrics?: Pick<MetricsService, 'instrume
     logger.warn(`STORAGE_PROVIDER=local: images are written to ${env.STORAGE_LOCAL_DIR} (development only)`);
     return new LocalStorage({
       directory: env.STORAGE_LOCAL_DIR,
-      publicBaseUrl: env.STORAGE_PUBLIC_BASE_URL ?? `${apiBase}/v1/dev-uploads`,
+      publicBaseUrl: `${apiBase}/v1/dev-uploads`,
       // Derived from the master key, so upload links need no extra secret and cannot be used for anything else
       secret: createHmac('sha256', Buffer.from(env.MASTER_KEY, 'base64')).update('local-upload-v1').digest(),
     });

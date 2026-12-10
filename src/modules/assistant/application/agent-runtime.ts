@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { z } from 'zod';
 import type { TenantTransactionRunner } from '../../../shared/application/tenant-transaction-runner.port';
+import type { EntitlementChecker } from '../../../shared/application/entitlements.port';
 import type { StaffAlerts } from '../../../shared/application/staff-alerts.port';
 import { DomainError } from '../../../shared/domain/errors';
 import { isUuid } from '../../../shared/domain/validation';
@@ -23,6 +24,7 @@ import {
 import { buildSystemPrompt } from '../domain/prompt';
 import { isAgentTool, toolArguments, toolSpecs } from '../domain/tools';
 import { MEDIA_PLACEHOLDER } from './inbound-use-cases';
+import type { InstanceTokens } from './instance-tokens';
 import type {
   AgentRepository,
   ChannelRepository,
@@ -262,6 +264,10 @@ export interface RunAgentTurnDeps {
   gateway: MessagingGateway;
   toolbox: (ctx: ToolContext, enabled: readonly AgentTool[]) => AgentToolbox;
   alerts?: StaffAlerts;
+  /** Plan limit on the agent's replies per month. Absent: no limit. */
+  entitlements?: Pick<EntitlementChecker, 'aiRepliesAvailable'>;
+  /** Opens the channel's own WhatsApp credential (shared Evolution behind a gatekeeper). Absent: channels have none. */
+  tokens?: InstanceTokens;
   clock?: Clock;
   log: (message: string, error?: unknown) => void;
 }
@@ -289,6 +295,13 @@ export class RunAgentTurn {
     if (!loaded) return;
     if (loaded === 'rate_limited') {
       await this.reply(tenantId, conversationId, HANDOFF_REPLY, { handoff: 'Limite de respostas automáticas por hora atingido.' });
+      return;
+    }
+    // The plan's monthly allowance of AI replies is used up: a person takes over (and the staff is warned) instead of the model answering
+    if (this.deps.entitlements && !(await this.deps.entitlements.aiRepliesAvailable(tenantId))) {
+      await this.reply(tenantId, conversationId, HANDOFF_REPLY, {
+        handoff: 'O limite mensal de respostas automáticas do plano foi atingido. Faça upgrade do plano para reativar o agente.',
+      });
       return;
     }
 
@@ -382,7 +395,7 @@ export class RunAgentTurn {
       if (!channel) return;
 
       const body = text.trim().slice(0, MAX_REPLY_LENGTH);
-      const sent = await this.deps.gateway.sendText(channel.instanceName, conversation.contactPhone, body);
+      const sent = await this.deps.gateway.sendText(channel.instanceName, conversation.contactPhone, body, await this.deps.tokens?.open(channel));
       const now = this.clock.now();
       await this.deps.conversations.insertMessage({
         id: this.clock.newId(),

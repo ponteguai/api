@@ -98,7 +98,14 @@ export class DrizzleChannelRepository implements ChannelRepository {
     try {
       await this.db.tx
         .update(schema.channels)
-        .set({ name: channel.name, status: channel.status, phoneNumber: channel.phoneNumber, agentId: channel.agentId, updatedAt: channel.updatedAt })
+        .set({
+          name: channel.name,
+          status: channel.status,
+          phoneNumber: channel.phoneNumber,
+          agentId: channel.agentId,
+          instanceTokenCiphertext: channel.instanceTokenCiphertext,
+          updatedAt: channel.updatedAt,
+        })
         .where(eq(schema.channels.id, channel.id));
     } catch (error) {
       if (isForeignKeyViolation(error)) throw new NotFoundError('Agent', channel.agentId ?? undefined);

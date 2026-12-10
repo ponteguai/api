@@ -23,7 +23,7 @@ interface FakeDomain {
 
 /**
  * A small fake of the Vercel REST endpoints the API uses (add / get / verify / remove project domain, domain configuration,
- * user, project and project domains), for adapter tests and for pointing an e2e stack at it through VERCEL_API_URL.
+ * user, project and project domains), for adapter tests and for pointing an e2e stack at it (the adapter's `apiUrl` option, or the e2e fetch redirect).
  * Control it through `dnsConfigured`, `txtPublished`, `foreignHostnames` and `script`.
  */
 export class FakeVercel {

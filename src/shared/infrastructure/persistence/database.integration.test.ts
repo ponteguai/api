@@ -75,6 +75,7 @@ import {
 } from '../../../modules/storefront/infrastructure/drizzle-storefront.repositories';
 import { AgentToolbox, HANDOFF_REPLY, MEDIA_REPLY, RunAgentTurn } from '../../../modules/assistant/application/agent-runtime';
 import { HandleEvolutionWebhook } from '../../../modules/assistant/application/inbound-use-cases';
+import { VaultInstanceTokens } from '../../../modules/assistant/application/instance-tokens';
 import {
   ApproveOrderRequest,
   ConnectChannel,
@@ -142,6 +143,7 @@ import {
 import { GetBillingOverview, HandleStripeWebhook, StartCheckout } from '../../../modules/billing/application/billing-use-cases';
 import { PlanEntitlements } from '../../../modules/billing/application/entitlements';
 import type { BillingEvent, BillingGateway, StripeSubscriptionView } from '../../../modules/billing/application/ports';
+import { usageMonthStart } from '../../../modules/billing/domain/plans';
 import { planFixture, priceFixture, testCatalog } from '../../../modules/billing/infrastructure/testing/in-memory-plans';
 import {
   DrizzleFeePeriodRepository,
@@ -1239,6 +1241,36 @@ describe('database: RLS and repositories', { skip: url ? false : 'TEST_DATABASE_
       await assert.rejects(new CreateChannel(db, channels, ctx.whatsapp, 'https://x').execute(ctx.tenant.id, { storeId: randomUUID(), name: 'X', integration: 'baileys' }), NotFoundError);
     });
 
+    it('keeps the instance token of a gatekeeper sealed, bound to its channel, and uses it to connect', async () => {
+      const ctx = await setup();
+      const tokens = new VaultInstanceTokens(vault);
+      const channels = new DrizzleChannelRepository(db);
+      const seen: Array<string | null | undefined> = [];
+      const gateway: MessagingGateway = {
+        createInstance: async () => ({ qrBase64: null, pairingCode: null, instanceToken: 'inst-token-123' }),
+        connect: async (_name, token) => (seen.push(token), { qrBase64: 'QR', pairingCode: null }),
+        getState: async (_name, token) => (seen.push(token), 'connecting' as const),
+        sendText: async () => ({ providerMessageId: null }),
+        deleteInstance: async () => undefined,
+      };
+
+      const { channel } = await new CreateChannel(db, channels, gateway, 'https://api.example.com', undefined, undefined, null, tokens, 'ponteguai-').execute(ctx.tenant.id, {
+        storeId: ctx.store.id,
+        name: 'Compartilhado',
+        integration: 'baileys',
+      });
+
+      const row = await db.run(ctx.tenant.id, () => channels.findById(channel.id));
+      assert.match(row!.instanceName, /^ponteguai-[a-f0-9]{24}$/);
+      assert.match(row!.instanceTokenCiphertext ?? '', /^v1\./);
+      assert.ok(!row!.instanceTokenCiphertext!.includes('inst-token-123'));
+      assert.equal(await tokens.open(row!), 'inst-token-123');
+      await assert.rejects(tokens.open({ ...row!, id: randomUUID() }), 'the ciphertext is bound to its channel');
+
+      await new ConnectChannel(db, channels, gateway, undefined, tokens).execute(ctx.tenant.id, channel.id);
+      assert.deepEqual(seen, ['inst-token-123', 'inst-token-123']);
+    });
+
     it('authenticates webhooks per channel and ignores events that are not customer messages', async () => {
       const [a, b] = await Promise.all([setup(), setup()]);
       await assert.rejects(a.deliver(a.inbound(PHONE, 'oi'), 'wrong-secret'), UnauthenticatedError);
@@ -2072,7 +2104,7 @@ describe('database: RLS and repositories', { skip: url ? false : 'TEST_DATABASE_
   describe('billing (Stripe subscriptions and the revenue fee)', () => {
     const at = (iso: string) => new Date(iso);
     const PLANS = testCatalog([
-      planFixture('free', { isDefault: true, name: 'Free', feeBps: 300, limits: { stores: 1, members: 2 } }),
+      planFixture('free', { isDefault: true, name: 'Free', feeBps: 300, limits: { stores: 1, members: 2, agents: 1, aiRepliesPerMonth: 2, designRunsPerMonth: 2 } }),
       planFixture('pro', { name: 'Pro', feeBps: 100, limits: { stores: 5, members: 10 }, prices: [priceFixture('price_pro', 19_900)] }),
     ]).catalog;
     const subscriptions = () => new DrizzleSubscriptionRepository(db);
@@ -2382,6 +2414,63 @@ describe('database: RLS and repositories', { skip: url ? false : 'TEST_DATABASE_
         new CreateStore(db, new DrizzleStoreRepository(db), undefined, undefined, entitlements()).execute(tenantId, { name: 'Loja', slug: `l-${randomUUID().slice(0, 8)}` });
       const invite = (actor: Actor, email: string) => new InviteMember(db, memberships(), invitations(), undefined, undefined, entitlements()).execute(actor, { email, role: 'operator' });
 
+      it('counts the AI usage from the database: agents, this month\'s AI replies and design runs', async () => {
+        const tenant = await createTenant('AI limits');
+        const store = await addStore(tenant.id);
+        const usage = new DrizzleUsageRepository(db);
+        const createAgent = (name: string) => new CreateAgent(db, new DrizzleAgentRepository(db), undefined, undefined, entitlements()).execute(tenant.id, { name });
+
+        const agent = await createAgent('Sofia');
+        await assert.rejects(createAgent('Bia'), (error: unknown) => error instanceof PlanLimitError && /Free plan allows 1 AI agent/.test(error.message));
+
+        // A channel with a conversation: the agent's outgoing messages are the AI replies (customer and staff messages are not)
+        const lastMonth = new Date(Date.now() - 40 * 24 * 60 * 60_000);
+        await db.run(tenant.id, async () => {
+          const [channel] = await db.tx
+            .insert(schema.channels)
+            .values({ tenantId: tenant.id, storeId: store.id, name: 'Vendas', provider: 'evolution', integration: 'baileys', instanceName: `ch-${randomUUID().slice(0, 12)}`, webhookSecretHash: 'x', agentId: agent.id })
+            .returning();
+          const [conversation] = await db.tx.insert(schema.conversations).values({ tenantId: tenant.id, channelId: channel!.id, contactPhone: '5511999990000' }).returning();
+          const message = (direction: 'in' | 'out', sender: 'contact' | 'agent' | 'staff', createdAt = new Date()) =>
+            ({ tenantId: tenant.id, conversationId: conversation!.id, direction, sender, body: 'oi', createdAt });
+          await db.tx.insert(schema.messages).values([message('in', 'contact'), message('out', 'agent'), message('out', 'staff'), message('out', 'agent', lastMonth)]);
+          await db.tx.insert(schema.designRuns).values({ tenantId: tenant.id, storeId: store.id, createdAt: lastMonth });
+        });
+
+        const monthStart = usageMonthStart(new Date());
+        assert.deepEqual(await db.run(tenant.id, async () => [await usage.countChannels(), await usage.countAgents(), await usage.countAgentReplies(monthStart), await usage.countDesignRuns(monthStart)]), [1, 1, 1, 0]);
+        assert.equal(await entitlements().aiRepliesAvailable(tenant.id), true, '1 of 2 used');
+
+        await entitlements().recordDesignRun(tenant.id, store.id);
+        await entitlements().assertCanRunDesign(tenant.id);
+        await entitlements().recordDesignRun(tenant.id, store.id);
+        await assert.rejects(entitlements().assertCanRunDesign(tenant.id), PlanLimitError);
+
+        await db.run(tenant.id, async () => {
+          const [conversation] = await db.tx.select().from(schema.conversations);
+          await db.tx.insert(schema.messages).values({ tenantId: tenant.id, conversationId: conversation!.id, direction: 'out', sender: 'agent', body: 'de novo' });
+        });
+        assert.equal(await entitlements().aiRepliesAvailable(tenant.id), false, '2 of 2 used');
+
+        const overview = await new GetBillingOverview(true, db, subscriptions(), fees(), new DrizzleRevenueRepository(db), usage, PLANS).execute(tenant.id);
+        assert.deepEqual(overview.usage, { stores: 1, members: 1, channels: 1, agents: 1, aiReplies: 2, designRuns: 2 });
+      });
+
+      it('keeps one tenant\'s AI usage out of another\'s counts (row level security)', async () => {
+        const a = await createTenant('AI usage A');
+        const b = await createTenant('AI usage B');
+        const store = await addStore(a.id);
+        await entitlements().recordDesignRun(a.id, store.id);
+        const usage = new DrizzleUsageRepository(db);
+        const since = usageMonthStart(new Date());
+        assert.equal(await db.run(a.id, () => usage.countDesignRuns(since)), 1);
+        assert.equal(await db.run(b.id, () => usage.countDesignRuns(since)), 0);
+        await assert.rejects(
+          db.run(b.id, () => usage.recordDesignRun(b.id, store.id, new Date())),
+          'a tenant cannot record a design run against another tenant\'s store (composite foreign key)',
+        );
+      });
+
       it('lets a tenant without a subscription create only what the default plan allows, even concurrently', async () => {
         const tenant = await createTenant('Free tenant');
         const attempts = await Promise.allSettled(Array.from({ length: 4 }, () => addStore(tenant.id)));
@@ -2439,7 +2528,7 @@ describe('database: RLS and repositories', { skip: url ? false : 'TEST_DATABASE_
 
       const overview = await new GetBillingOverview(true, db, subscriptions(), fees(), new DrizzleRevenueRepository(db), new DrizzleUsageRepository(db), PLANS).execute(tenant.id);
       assert.equal(overview.currentPlan.key, 'free');
-      assert.deepEqual(overview.usage, { stores: 0, members: 1 });
+      assert.deepEqual(overview.usage, { stores: 0, members: 1, channels: 0, agents: 0, aiReplies: 0, designRuns: 0 });
       assert.equal(overview.upcomingFee, null);
     });
   });

@@ -57,7 +57,7 @@ const CLERK_USER_ID = /^[A-Za-z0-9_-]{1,100}$/;
 
 export interface ClerkPlatformAdminCheckerOptions {
   secretKey: string;
-  /** Clerk Backend API base URL (CLERK_API_URL); Clerk's own when absent. */
+  /** Clerk Backend API base URL (tests point it at a fake); Clerk's own when absent. */
   apiUrl?: string | undefined;
   ttlMs?: number;
   timeoutMs?: number;

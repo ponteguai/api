@@ -39,28 +39,26 @@ describe('loadEnv', () => {
   });
 
   it('requires authorized parties in production', () => {
-    const production = { ...base, NODE_ENV: 'production', ALLOW_LOCAL_KEK: 'true' };
+    const production = { ...base, NODE_ENV: 'production' };
     assert.throws(() => loadEnv(production), /CLERK_AUTHORIZED_PARTIES/);
     loadEnv({ ...production, CLERK_AUTHORIZED_PARTIES: 'https://app.example.com' });
   });
 
-  it('refuses to boot in production with the local KEK unless it is explicitly allowed', () => {
-    const production = { ...base, NODE_ENV: 'production', CLERK_AUTHORIZED_PARTIES: 'https://app.example.com' };
-    assert.throws(() => loadEnv(production), /KEK_PROVIDER.*aws-kms/);
-    assert.throws(() => loadEnv({ ...production, ALLOW_LOCAL_KEK: 'false' }), /KEK_PROVIDER/);
-    assert.equal(loadEnv({ ...production, ALLOW_LOCAL_KEK: 'true' }).KEK_PROVIDER, 'local');
-    assert.equal(loadEnv({ ...production, KEK_PROVIDER: 'aws-kms', AWS_KMS_KEY_ID: 'alias/ponteguai', AWS_REGION: 'sa-east-1' }).KEK_PROVIDER, 'aws-kms');
-    assert.equal(loadEnv({ ...base }).KEK_PROVIDER, 'local');
+  it('boots in production with MASTER_KEY alone (no key-provider variables exist)', () => {
+    const env = loadEnv({ ...base, NODE_ENV: 'production', CLERK_AUTHORIZED_PARTIES: 'https://app.example.com' });
+    assert.equal(env.MASTER_KEY_ID, 'local-1');
+    for (const removed of ['KEK_PROVIDER', 'AWS_KMS_KEY_ID', 'AWS_KMS_PREVIOUS_KEY_IDS', 'AWS_REGION', 'ALLOW_LOCAL_KEK']) {
+      assert.equal(removed in env, false, removed);
+    }
   });
 
-  it('validates the KMS settings', () => {
-    const kms = { ...base, KEK_PROVIDER: 'aws-kms' };
-    assert.throws(() => loadEnv(kms), /AWS_KMS_KEY_ID is required.*AWS_REGION is required/);
-    assert.throws(() => loadEnv({ ...kms, AWS_KMS_KEY_ID: 'alias/x', AWS_REGION: 'moon' }), /AWS_REGION/);
-    assert.throws(() => loadEnv({ ...kms, AWS_KMS_KEY_ID: 'bad key id', AWS_REGION: 'us-east-1' }), /AWS_KMS_KEY_ID/);
-    const env = loadEnv({ ...kms, AWS_KMS_KEY_ID: 'alias/x', AWS_REGION: 'us-east-1', AWS_KMS_PREVIOUS_KEY_IDS: 'alias/old, arn:aws:kms:us-east-1:1:key/2 ,' });
-    assert.deepEqual(env.AWS_KMS_PREVIOUS_KEY_IDS, ['alias/old', 'arn:aws:kms:us-east-1:1:key/2']);
-    assert.deepEqual(loadEnv({ ...base }).AWS_KMS_PREVIOUS_KEY_IDS, []);
+  it('keeps accepting the removed AWS KMS variables but reports them once, never failing a boot', () => {
+    const old = { KEK_PROVIDER: 'aws-kms', AWS_KMS_KEY_ID: 'alias/ponteguai', AWS_REGION: 'sa-east-1', ALLOW_LOCAL_KEK: 'true' };
+    loadEnv({ ...base, ...old });
+    assert.deepEqual(deprecatedEnvWarnings({ ...base, KEK_PROVIDER: '' }), [], 'empty means not set');
+    const [warning, ...rest] = deprecatedEnvWarnings({ ...base, ...old });
+    assert.equal(rest.length, 0);
+    assert.match(warning!, /^KEK_PROVIDER, AWS_KMS_KEY_ID, AWS_REGION, ALLOW_LOCAL_KEK ignored: AWS KMS is not supported.*MASTER_KEY/);
   });
 
   it('keeps e-mail optional, but a configured provider needs a sender address', () => {
@@ -104,13 +102,14 @@ describe('loadEnv', () => {
     assert.equal('PLATFORM_ADMIN_USER_IDS' in loadEnv({ ...base, PLATFORM_ADMIN_USER_IDS: 'user_abc12345' }), false);
   });
 
-  it('takes an optional CLERK_API_URL for the Backend API (a fake in tests), without a trailing slash and over https in production', () => {
-    assert.equal(loadEnv({ ...base }).CLERK_API_URL, undefined);
-    assert.equal(loadEnv({ ...base, CLERK_API_URL: 'http://127.0.0.1:4010/' }).CLERK_API_URL, 'http://127.0.0.1:4010');
-    assert.throws(() => loadEnv({ ...base, CLERK_API_URL: 'not a url' }), /CLERK_API_URL/);
-    const production = { ...base, NODE_ENV: 'production', ALLOW_LOCAL_KEK: 'true', CLERK_AUTHORIZED_PARTIES: 'https://app.example.com' };
-    assert.throws(() => loadEnv({ ...production, CLERK_API_URL: 'http://clerk.internal' }), /CLERK_API_URL must use https/);
-    assert.equal(loadEnv({ ...production, CLERK_API_URL: 'https://clerk-proxy.example.com' }).CLERK_API_URL, 'https://clerk-proxy.example.com');
+  it('warns that the Clerk, Vercel and Stripe address overrides, the CDN base URL and the metrics token are gone', () => {
+    const warnings = deprecatedEnvWarnings({ CLERK_API_URL: 'http://127.0.0.1:4010', VERCEL_API_URL: 'http://127.0.0.1:4011', STRIPE_API_BASE_URL: 'http://127.0.0.1:4012', STORAGE_PUBLIC_BASE_URL: 'https://img.loja.com', METRICS_TOKEN: 'm'.repeat(40) });
+    assert.equal(warnings.length, 3);
+    assert.match(warnings[0]!, /^VERCEL_API_URL, CLERK_API_URL, STRIPE_API_BASE_URL ignored/);
+    assert.match(warnings[1]!, /^STORAGE_PUBLIC_BASE_URL ignored/);
+    assert.match(warnings[2]!, /^METRICS_TOKEN ignored/);
+    assert.doesNotThrow(() => loadEnv({ ...base, CLERK_API_URL: 'not a url', VERCEL_API_URL: 'nope', METRICS_TOKEN: 'short' }));
+    assert.deepEqual(deprecatedEnvWarnings({}), []);
   });
 
   it('warns that APP_VERSION and GIT_SHA no longer set the release (it is the version of package.json)', () => {
@@ -135,8 +134,16 @@ describe('loadEnv', () => {
   });
 
   it('treats empty values as unset, so a copied .env.example works', () => {
-    const env = loadEnv({ ...base, STRIPE_SECRET_KEY: '', EVOLUTION_API_URL: '', EVOLUTION_API_KEY: '', APP_URL: '' });
+    const env = loadEnv({ ...base, STRIPE_SECRET_KEY: '', EVOLUTION_API_URL: '', EVOLUTION_API_KEY: '', EVOLUTION_INSTANCE_PREFIX: '', APP_URL: '' });
     assert.equal(env.STRIPE_SECRET_KEY, undefined);
+    assert.equal(env.EVOLUTION_INSTANCE_PREFIX, undefined);
+  });
+
+  it('takes the shared Evolution instance prefix only with the Evolution URL and key', () => {
+    const evolution = { ...base, EVOLUTION_API_URL: 'https://wa.example.com', EVOLUTION_API_KEY: 'project-key' };
+    assert.equal(loadEnv({ ...evolution, EVOLUTION_INSTANCE_PREFIX: 'ponteguai-' }).EVOLUTION_INSTANCE_PREFIX, 'ponteguai-');
+    assert.throws(() => loadEnv({ ...evolution, EVOLUTION_INSTANCE_PREFIX: 'ponteguai' }), /EVOLUTION_INSTANCE_PREFIX/);
+    assert.throws(() => loadEnv({ ...base, EVOLUTION_INSTANCE_PREFIX: 'ponteguai-' }), /EVOLUTION_INSTANCE_PREFIX needs/);
   });
 
   it('requires the webhook secret and the app URL once Stripe is enabled (plans live in the database)', () => {
@@ -162,15 +169,14 @@ describe('loadEnv', () => {
     assert.deepEqual([defaults.STORAGE_BUCKET, defaults.UPLOAD_MAX_BYTES, defaults.UPLOADS_PER_STORE_PER_MINUTE, defaults.STORAGE_LOCAL_DIR], ['ponteguai-public', 5 * 1024 * 1024, 30, '.uploads']);
 
     const supabase = { SUPABASE_URL: 'https://abc.supabase.co/', SUPABASE_SERVICE_ROLE_KEY: 'sb_secret_0123456789abcdef' };
-    const configured = loadEnv({ ...base, ...supabase, STORAGE_PUBLIC_BASE_URL: 'https://img.loja.com/' });
+    const configured = loadEnv({ ...base, ...supabase });
     assert.equal(resolveStorageProvider(configured), 'supabase');
     assert.equal(configured.SUPABASE_URL, 'https://abc.supabase.co', 'trailing slash removed');
-    assert.equal(configured.STORAGE_PUBLIC_BASE_URL, 'https://img.loja.com');
 
     assert.throws(() => loadEnv({ ...base, STORAGE_PROVIDER: 'supabase' }), /SUPABASE_URL is required.*SUPABASE_SERVICE_ROLE_KEY is required|SUPABASE_URL/);
     assert.equal(resolveStorageProvider(loadEnv({ ...base, ...supabase, STORAGE_PROVIDER: 'none' })), 'none', 'explicit wins');
     assert.equal(resolveStorageProvider(loadEnv({ ...base, STORAGE_PROVIDER: 'local' })), 'local');
-    assert.throws(() => loadEnv({ ...base, STORAGE_PROVIDER: 'local', NODE_ENV: 'production', ALLOW_LOCAL_KEK: 'true', CLERK_AUTHORIZED_PARTIES: 'https://app.example.com' }), /STORAGE_PROVIDER=local is for development only/);
+    assert.throws(() => loadEnv({ ...base, STORAGE_PROVIDER: 'local', NODE_ENV: 'production', CLERK_AUTHORIZED_PARTIES: 'https://app.example.com' }), /STORAGE_PROVIDER=local is for development only/);
     assert.throws(() => loadEnv({ ...base, STORAGE_PROVIDER: 'ftp' }), /STORAGE_PROVIDER/);
     assert.throws(() => loadEnv({ ...base, SUPABASE_URL: 'not a url' }), /SUPABASE_URL/);
     assert.throws(() => loadEnv({ ...base, STORAGE_BUCKET: 'Bad Bucket!' }), /STORAGE_BUCKET/);
@@ -184,7 +190,7 @@ describe('loadEnv', () => {
 
   it('serves the dashboard OpenAPI by default outside production only, unless told otherwise', () => {
     assert.equal(adminOpenApiEnabled(loadEnv({ ...base })), true);
-    const production = { ...base, NODE_ENV: 'production', ALLOW_LOCAL_KEK: 'true', CLERK_AUTHORIZED_PARTIES: 'https://app.example.com' };
+    const production = { ...base, NODE_ENV: 'production', CLERK_AUTHORIZED_PARTIES: 'https://app.example.com' };
     assert.equal(adminOpenApiEnabled(loadEnv(production)), false);
     assert.equal(adminOpenApiEnabled(loadEnv({ ...production, ENABLE_ADMIN_OPENAPI: 'true' })), true);
     assert.equal(adminOpenApiEnabled(loadEnv({ ...base, ENABLE_ADMIN_OPENAPI: 'false' })), false);
@@ -193,14 +199,12 @@ describe('loadEnv', () => {
 
   it('configures Vercel custom domains all-or-nothing, and the trusted frontend token needs 32 characters', () => {
     const vercel = { VERCEL_API_TOKEN: 'tok_123', VERCEL_PROJECT_ID: 'prj_store' };
-    const env = loadEnv({ ...base, ...vercel, VERCEL_TEAM_ID: 'team_1', VERCEL_API_URL: 'http://127.0.0.1:4010/' });
-    assert.deepEqual([env.VERCEL_API_TOKEN, env.VERCEL_PROJECT_ID, env.VERCEL_TEAM_ID, env.VERCEL_API_URL], ['tok_123', 'prj_store', 'team_1', 'http://127.0.0.1:4010']);
+    const env = loadEnv({ ...base, ...vercel, VERCEL_TEAM_ID: 'team_1' });
+    assert.deepEqual([env.VERCEL_API_TOKEN, env.VERCEL_PROJECT_ID, env.VERCEL_TEAM_ID], ['tok_123', 'prj_store', 'team_1']);
     assert.equal(loadEnv({ ...base }).VERCEL_API_TOKEN, undefined);
     assert.throws(() => loadEnv({ ...base, VERCEL_API_TOKEN: 'tok_123' }), /VERCEL_API_TOKEN and VERCEL_PROJECT_ID must be set together/);
     assert.throws(() => loadEnv({ ...base, VERCEL_PROJECT_ID: 'prj_store' }), /must be set together/);
     assert.throws(() => loadEnv({ ...base, VERCEL_TEAM_ID: 'team_1' }), /VERCEL_TEAM_ID needs VERCEL_API_TOKEN/);
-    assert.throws(() => loadEnv({ ...base, ...vercel, VERCEL_API_URL: 'not a url' }), /VERCEL_API_URL/);
-
     assert.equal(loadEnv({ ...base }).FRONTEND_TRUST_TOKEN, undefined);
     assert.equal(loadEnv({ ...base }).FRONTEND_RATE_LIMIT_PER_MINUTE, 6000);
     assert.equal(loadEnv({ ...base, FRONTEND_RATE_LIMIT_PER_MINUTE: '12000' }).FRONTEND_RATE_LIMIT_PER_MINUTE, 12000);
@@ -212,7 +216,7 @@ describe('loadEnv', () => {
   describe('authenticated MCP server', () => {
     const publishableKey = `pk_test_${Buffer.from('lucky-owl-12.clerk.accounts.dev$').toString('base64')}`;
     const enabled = { ...base, MCP_ENABLED: 'true', MCP_RESOURCE_URL: 'https://api.example.com/mcp', CLERK_PUBLISHABLE_KEY: publishableKey };
-    const production = { ...enabled, NODE_ENV: 'production', ALLOW_LOCAL_KEK: 'true', CLERK_AUTHORIZED_PARTIES: 'https://app.example.com' };
+    const production = { ...enabled, NODE_ENV: 'production', CLERK_AUTHORIZED_PARTIES: 'https://app.example.com' };
 
     it('is off by default and needs no MCP settings while off (the kill switch)', () => {
       const env = loadEnv({ ...base });

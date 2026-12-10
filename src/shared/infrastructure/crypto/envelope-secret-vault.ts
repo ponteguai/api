@@ -20,7 +20,7 @@ export class DecryptionError extends Error {
  * so a ciphertext copied to another tenant or field fails to decrypt.
  *
  * Several KEKs can be configured at once: new secrets use the active one, old ones keep decrypting with the KEK whose
- * id they carry (rotation, and migration from the local KEK to KMS). See `pnpm kek:rewrap` to re-encrypt stored secrets.
+ * id they carry (key rotation). See `pnpm kek:rewrap` to re-encrypt stored secrets.
  *
  * Format: v1.<kekId>.<wrappedDataKey>.<iv|tag|ciphertext>  (base64url segments)
  */

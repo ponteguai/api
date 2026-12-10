@@ -9,6 +9,8 @@ import * as schema from '../../../shared/infrastructure/persistence/schema';
 import { causedBy, createSeedKit } from '../../../shared/infrastructure/persistence/testing/seed';
 import { DrizzleAuditLogger } from '../../audit/infrastructure/drizzle-audit';
 import { ArchiveAdminPlan, ChangeAdminPlanPrice, CreateAdminPlan, ListAdminPlans, UpdateAdminPlan } from '../application/plan-admin-use-cases';
+import { NO_LIMITS } from '../domain/plans';
+import { limitsFixture } from './testing/in-memory-plans';
 import { createDrizzlePlanCatalog, DrizzlePlanRepository } from './drizzle-plan-repository';
 import { DrizzleSubscriptionRepository } from './drizzle-repositories';
 import { FakeBillingGateway } from './testing/fake-billing-gateway';
@@ -57,7 +59,7 @@ describe('billing plans against a migrated database', { skip: url ? false : 'TES
       assert.equal(rows[0].key, 'default');
       assert.equal(rows[0].status, 'active');
       assert.equal(rows[0].trial_days, 0);
-      assert.deepEqual(rows[0].limits, { stores: null, members: null });
+      assert.deepEqual(rows[0].limits, NO_LIMITS);
     });
 
     it('keeps the default plan invariants: one default, never priced, never archived, no trial, key and flag fixed', async () => {
@@ -81,8 +83,11 @@ describe('billing plans against a migrated database', { skip: url ? false : 'TES
       const plan = (extra = '') => sql.raw(`insert into billing_plans (key, name${extra ? ', ' + extra.split('|')[0] : ''}) values ('${key}', 'P'${extra ? ', ' + extra.split('|')[1] : ''}) returning id`);
       await asSystem(() => assert.rejects(exec(sql`insert into billing_plans (key, name) values ('Bad Key', 'P')`), causedBy(/check constraint/)));
       await asSystem(() => assert.rejects(exec(plan('fee_bps|10001')), causedBy(/check constraint/)));
-      await asSystem(() => assert.rejects(exec(plan(`limits|'{"stores": 1, "members": 2, "seats": 3}'::jsonb`)), causedBy(/billing_plans_limits_shape/)));
-      await asSystem(() => assert.rejects(exec(plan(`limits|'{"stores": "many", "members": null}'::jsonb`)), causedBy(/billing_plans_limits_shape/)));
+      const allLimits = `"stores": 1, "members": 2, "channels": 1, "agents": 1, "aiRepliesPerMonth": 100, "designRunsPerMonth": 10`;
+      await asSystem(() => assert.rejects(exec(plan(`limits|'{${allLimits}, "seats": 3}'::jsonb`)), causedBy(/billing_plans_limits_shape/)));
+      await asSystem(() => assert.rejects(exec(plan(`limits|'{"stores": "many", "members": null, "channels": null, "agents": null, "aiRepliesPerMonth": null, "designRunsPerMonth": null}'::jsonb`)), causedBy(/billing_plans_limits_shape/)));
+      await asSystem(() => assert.rejects(exec(plan(`limits|'{"stores": 1, "members": 2}'::jsonb`)), causedBy(/billing_plans_limits_shape/)));
+      await asSystem(() => assert.rejects(exec(plan(`limits|'{"stores": 1, "members": 2, "channels": null, "agents": null, "aiRepliesPerMonth": "lots", "designRunsPerMonth": null}'::jsonb`)), causedBy(/billing_plans_limits_shape/)));
       await asSystem(() => assert.rejects(exec(plan('trial_days|91')), causedBy(/check constraint/)));
 
       await asSystem(async () => {
@@ -177,16 +182,17 @@ describe('billing plans against a migrated database', { skip: url ? false : 'TES
 
       await asSystem(async () => {
         const app = build(stripe);
-        const { plan } = await app.create.execute({ key, name: 'Pro', feeBps: 100, limits: { stores: 5, members: 10 }, trialDays: 14, stripePriceId: firstPrice });
+        const { plan } = await app.create.execute({ key, name: 'Pro', feeBps: 100, limits: limitsFixture({ stores: 5, members: 10 }), trialDays: 14, stripePriceId: firstPrice });
         assert.deepEqual([plan.status, plan.isDefault, plan.trialDays, plan.subscribers], ['active', false, 14, 1]);
         assert.equal(plan.prices[0]!.subscribers, 1);
-        await assert.rejects(app.create.execute({ key, name: 'Again', feeBps: 0, limits: { stores: null, members: null }, monthlyPriceCents: 5_000 }), ConflictError);
-        await assert.rejects(app.create.execute({ key: `${key}-2`, name: 'Same price', feeBps: 0, limits: { stores: null, members: null }, stripePriceId: firstPrice }), ConflictError);
+        await assert.rejects(app.create.execute({ key, name: 'Again', feeBps: 0, limits: NO_LIMITS, monthlyPriceCents: 5_000 }), ConflictError);
+        await assert.rejects(app.create.execute({ key: `${key}-2`, name: 'Same price', feeBps: 0, limits: NO_LIMITS, stripePriceId: firstPrice }), ConflictError);
 
         // The catalog sees the write at once (invalidated), whatever the TTL
         assert.equal((await app.catalog.getByKey(key))?.feeBps, 100);
-        await app.update.execute(plan.id, { feeBps: 250, limits: { stores: 2, members: 10 } });
+        await app.update.execute(plan.id, { feeBps: 250, limits: limitsFixture({ stores: 2, members: 10, aiRepliesPerMonth: 500 }) });
         assert.equal((await app.catalog.getByKey(key))?.feeBps, 250, 'fee edit visible immediately in this instance');
+        assert.equal((await app.catalog.getByKey(key))?.limits.aiRepliesPerMonth, 500, 'the new limits round-trip through the database');
 
         const changed = await app.price.execute(plan.id, { monthlyPriceCents: 24_900 });
         assert.equal(changed.subscribersOnRetiredPrices, 1);
@@ -210,7 +216,7 @@ describe('billing plans against a migrated database', { skip: url ? false : 'TES
         assert.deepEqual(rows.map((row) => row.action), ['admin.billing.plan.archived', 'admin.billing.plan.created', 'admin.billing.plan.price_changed', 'admin.billing.plan.updated']);
         assert.ok(rows.every((row) => row.actorType === 'platform_admin' && row.actorId === 'user_platform_admin' && row.tenantId === null && row.requestId === 'req-plans-0001'));
         const updated = rows.find((row) => row.action === 'admin.billing.plan.updated')!;
-        assert.deepEqual(updated.changes, { feeBps: { before: 100, after: 250 }, limitsStores: { before: 5, after: 2 } });
+        assert.deepEqual(updated.changes, { feeBps: { before: 100, after: 250 }, limitsStores: { before: 5, after: 2 }, limitsAiRepliesPerMonth: { before: null, after: 500 } });
       });
     });
 
@@ -230,7 +236,7 @@ describe('billing plans against a migrated database', { skip: url ? false : 'TES
       const key = `nostripe-${suffix()}`;
       await asSystem(async () => {
         const create = new CreateAdminPlan(db, plans, catalog, null, audit);
-        await assert.rejects(create.execute({ key, name: 'X', feeBps: 0, limits: { stores: null, members: null }, monthlyPriceCents: 5_000 }), { code: 'billing_not_configured' });
+        await assert.rejects(create.execute({ key, name: 'X', feeBps: 0, limits: NO_LIMITS, monthlyPriceCents: 5_000 }), { code: 'billing_not_configured' });
         assert.equal(await plans.findByKey(key), null);
       });
     });
@@ -243,8 +249,8 @@ describe('billing plans against a migrated database', { skip: url ? false : 'TES
       const stripe = new FakeBillingGateway();
       stripe.prices.set(proPrice, { id: proPrice, productId: 'prod_imp', active: true, currency: 'brl', amountCents: 19_900, interval: 'month', intervalCount: 1 });
       const legacy = [
-        { key: 'free', name: 'Free', monthlyPriceCents: 0, stripePriceId: null, feeBps: 300, limits: { stores: 1, members: 2 } },
-        { key: pro, name: 'Pro', monthlyPriceCents: 19_900, stripePriceId: proPrice, feeBps: 100, limits: { stores: 5, members: null } },
+        { key: 'free', name: 'Free', monthlyPriceCents: 0, stripePriceId: null, feeBps: 300, limits: limitsFixture({ stores: 1, members: 2 }) },
+        { key: pro, name: 'Pro', monthlyPriceCents: 19_900, stripePriceId: proPrice, feeBps: 100, limits: limitsFixture({ stores: 5 }) },
       ];
 
       await asSystem(async () => {
@@ -256,7 +262,7 @@ describe('billing plans against a migrated database', { skip: url ? false : 'TES
         assert.deepEqual([first.created, first.updated], [[pro], ['default (from "free")']]);
         const imported = (await plans.findByKey(pro))!;
         assert.deepEqual([imported.trialDays, imported.feeBps, imported.prices.map((price) => [price.stripePriceId, price.amountCents, price.status])], [14, 100, [[proPrice, 19_900, 'current']]]);
-        assert.deepEqual([(await plans.findByKey('default'))!.feeBps, (await plans.findByKey('default'))!.limits], [300, { stores: 1, members: 2 }]);
+        assert.deepEqual([(await plans.findByKey('default'))!.feeBps, (await plans.findByKey('default'))!.limits], [300, limitsFixture({ stores: 1, members: 2 })]);
 
         const second = await importBillingPlans(db, plans, stripe.gateway, audit, legacy, { dryRun: false, trialDays: 14 });
         assert.deepEqual([second.created, second.updated], [[], []], 'idempotent by plan key');
@@ -276,8 +282,8 @@ describe('billing plans against a migrated database', { skip: url ? false : 'TES
       const stripe = new FakeBillingGateway();
       const key = `imp-${suffix()}`;
       const legacy = (priceId: string) => [
-        { key: 'free', name: 'Free', monthlyPriceCents: 0, stripePriceId: null, feeBps: 0, limits: { stores: null, members: null } },
-        { key, name: 'Pro', monthlyPriceCents: 1_000, stripePriceId: priceId, feeBps: 0, limits: { stores: null, members: null } },
+        { key: 'free', name: 'Free', monthlyPriceCents: 0, stripePriceId: null, feeBps: 0, limits: NO_LIMITS },
+        { key, name: 'Pro', monthlyPriceCents: 1_000, stripePriceId: priceId, feeBps: 0, limits: NO_LIMITS },
       ];
       await asSystem(() => assert.rejects(importBillingPlans(db, plans, stripe.gateway, audit, legacy('price_unknown123'), { dryRun: false, trialDays: 0 }), /Stripe has no price/));
       const taken = `price_taken${suffix()}`;

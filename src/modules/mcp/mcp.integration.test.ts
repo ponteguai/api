@@ -637,7 +637,7 @@ describe('authenticated MCP server: the real application, the real database, the
     });
   });
 
-  describe('database rules of migration 0022', () => {
+  describe('database rules of the MCP AI access', () => {
     it('stores the opt-in per company, off by default, and lets the runtime role change nothing else about a tenant', async () => {
       const fresh = await kit.tenant('Nova Empresa');
       const row = await kit.db.run(fresh.tenant.id, () => kit.db.tx.select().from(schema.tenants).where(eq(schema.tenants.id, fresh.tenant.id)));

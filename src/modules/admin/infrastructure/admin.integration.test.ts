@@ -226,7 +226,14 @@ describe('platform admin against a migrated database', { skip: url ? false : 'TE
 
       const detail = (await asAdmin(() => new GetAdminTenant(db, reader, logs, audit, CATALOG).execute(tenant.id)));
       assert.deepEqual([detail.plan.key, detail.subscription?.status, detail.subscription?.cancelAtPeriodEnd], ['pro', 'active', true]);
-      assert.deepEqual(detail.usage, { stores: { used: 1, limit: 5 }, members: { used: 1, limit: 10 } });
+      assert.deepEqual(detail.usage, {
+        stores: { used: 1, limit: 5 },
+        members: { used: 1, limit: 10 },
+        channels: { used: 0, limit: null },
+        agents: { used: 0, limit: null },
+        aiReplies: { used: 0, limit: null },
+        designRuns: { used: 0, limit: null },
+      });
       const thisMonth = detail.gmvByMonth.at(-1)!;
       assert.equal(detail.gmvByMonth.length, 6);
       assert.deepEqual([thisMonth.gmvCents, thisMonth.orders], [27_500, 2], '10000-2500 + 20000; the fully refunded and the cancelled orders are out');

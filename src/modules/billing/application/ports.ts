@@ -141,6 +141,13 @@ export interface UsageRepository {
   lockTenant(): Promise<void>;
   countStores(): Promise<number>;
   countMembers(): Promise<number>;
+  /** Messages the AI agents sent since `since`. */
+  countAgentReplies(since: Date): Promise<number>;
+  countChannels(): Promise<number>;
+  countAgents(): Promise<number>;
+  /** AI design runs since `since`. */
+  countDesignRuns(since: Date): Promise<number>;
+  recordDesignRun(tenantId: string, storeId: string, now: Date): Promise<void>;
   countPendingInvitations(now: Date): Promise<number>;
 }
 

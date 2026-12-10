@@ -30,8 +30,8 @@ function fakeFetch(respond: (call: Call) => Response | Promise<Response>) {
 }
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
-const storage = (fetchImpl: typeof fetch, extra: { publicBaseUrl?: string } = {}) =>
-  new SupabaseStorage({ supabaseUrl: 'https://abc.supabase.co/', serviceRoleKey: SERVICE_KEY, bucket: 'ponteguai-public', fetch: fetchImpl, now: () => new Date('2026-01-01T00:00:00Z'), ...extra });
+const storage = (fetchImpl: typeof fetch) =>
+  new SupabaseStorage({ supabaseUrl: 'https://abc.supabase.co/', serviceRoleKey: SERVICE_KEY, bucket: 'ponteguai-public', fetch: fetchImpl, now: () => new Date('2026-01-01T00:00:00Z') });
 
 describe('SupabaseStorage', () => {
   it('asks Supabase for a signed upload URL with the service key and returns the PUT ticket', async () => {
@@ -52,15 +52,11 @@ describe('SupabaseStorage', () => {
     assert.ok(!JSON.stringify(ticket).includes(SERVICE_KEY), 'the service key never reaches the browser');
   });
 
-  it('builds public URLs under the bucket (or under a CDN base) and recognizes them again', () => {
+  it('builds public URLs under the bucket and recognizes them again', () => {
     const own = storage(fakeFetch(() => json({})).fetchImpl);
     assert.equal(own.publicUrl(KEY), `https://abc.supabase.co/storage/v1/object/public/ponteguai-public/${KEY}`);
     assert.equal(own.keyFromPublicUrl(own.publicUrl(KEY)), KEY);
     assert.equal(own.keyFromPublicUrl('https://abc.supabase.co/storage/v1/object/public/another-bucket/x.png'), null);
-
-    const cdn = storage(fakeFetch(() => json({})).fetchImpl, { publicBaseUrl: 'https://img.loja.com/' });
-    assert.equal(cdn.publicUrl(KEY), `https://img.loja.com/${KEY}`);
-    assert.equal(cdn.keyFromPublicUrl(`https://img.loja.com/${KEY}`), KEY);
   });
 
   it('maps provider failures to a GatewayError that carries no secrets or provider text', async () => {

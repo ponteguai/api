@@ -21,7 +21,7 @@ import { CarrierWebhookController } from '../../orders/infrastructure/carrier-we
 import { LocalUploadsController } from '../../storage/infrastructure/storage.controllers';
 import { McpController } from '../../mcp/infrastructure/mcp.controller';
 import { PublicStorefrontApiController } from '../../storefront/infrastructure/storefront.controllers';
-import { HealthController, MetricsController } from '../../../shared/infrastructure/observability/observability.controllers';
+import { HealthController } from '../../../shared/infrastructure/observability/observability.controllers';
 
 type Operation = {
   operationId: string;
@@ -45,7 +45,6 @@ const NOT_DASHBOARD: Record<string, ControllerClass> = {
   'Evolution webhook': EvolutionWebhookController,
   'Carrier webhooks': CarrierWebhookController,
   'health checks': HealthController,
-  'Prometheus metrics': MetricsController,
   'development-only upload target': LocalUploadsController,
   'authenticated MCP endpoint and its OAuth metadata (outside /v1, bearer token of an AI client; documented in the README)': McpController,
   'this document': AdminOpenApiController,

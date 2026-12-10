@@ -1,5 +1,5 @@
 import { ApiClient, ApiError } from '../../lib/api.js';
-import { MEDIA_ORIGIN, mediaToApi } from '../../lib/config.js';
+import { MEDIA_BASE, mediaToApi } from '../../lib/config.js';
 import { solidPng } from '../../lib/png.js';
 import { createUser, type Product } from '../../lib/platform.js';
 import { putToTicket, requestUploadTicket, uploadImage } from '../../lib/uploads.js';
@@ -17,7 +17,7 @@ test.describe('image uploads (local storage adapter)', () => {
     expect(ticket.maxBytes).toBe(5 * 1024 * 1024);
     expect(Date.parse(ticket.expiresAt)).toBeGreaterThan(Date.now());
     // <tenant>/<store>/<purpose>/<uuid>.<ext>: random, one prefix per tenant
-    expect(ticket.publicUrl).toMatch(new RegExp(`^${MEDIA_ORIGIN}/${shop.tenantId}/${shop.store.id}/product/[0-9a-f-]{36}\\.png$`));
+    expect(ticket.publicUrl).toMatch(new RegExp(`^${MEDIA_BASE}/${shop.tenantId}/${shop.store.id}/product/[0-9a-f-]{36}\\.png$`));
     expect(ticket.uploadUrl.startsWith(ticket.publicUrl)).toBe(true);
   });
 
@@ -94,10 +94,10 @@ test.describe('image uploads (local storage adapter)', () => {
     await expect(mine.api.post('/products', { sku: `STEAL-${Date.now()}`, name: 'Roubado', retailPriceCents: 100, imageUrls: [theirImage.publicUrl] })).rejects.toMatchObject({ status: 400 });
 
     // Right shape and own prefix, but never uploaded
-    const ghost = `${MEDIA_ORIGIN}/${mine.tenantId}/${mine.store.id}/product/00000000-0000-4000-8000-000000000000.png`;
+    const ghost = `${MEDIA_BASE}/${mine.tenantId}/${mine.store.id}/product/00000000-0000-4000-8000-000000000000.png`;
     await expect(mine.api.post('/products', { sku: `GHOST-${Date.now()}`, name: 'Fantasma', retailPriceCents: 100, imageUrls: [ghost] })).rejects.toMatchObject({ status: 400 });
     // Path tricks on our storage are refused too
-    const traversal = `${MEDIA_ORIGIN}/${mine.tenantId}/../${theirs.tenantId}/x.png`;
+    const traversal = `${MEDIA_BASE}/${mine.tenantId}/../${theirs.tenantId}/x.png`;
     await expect(mine.api.post('/products', { sku: `TRAV-${Date.now()}`, name: 'Truque', retailPriceCents: 100, imageUrls: [traversal] })).rejects.toBeInstanceOf(ApiError);
 
     // Any other https image is still accepted as before

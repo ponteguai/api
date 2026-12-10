@@ -1,6 +1,7 @@
 import { createHmac } from 'node:crypto';
 import { Logger, Module } from '@nestjs/common';
 import { RATE_LIMIT_STORE, type RateLimitStore } from '../../shared/application/rate-limit-store.port';
+import { ENTITLEMENT_CHECKER, type EntitlementChecker } from '../../shared/application/entitlements.port';
 import { TENANT_TRANSACTION_RUNNER, type TenantTransactionRunner } from '../../shared/application/tenant-transaction-runner.port';
 import { ENV, type Env } from '../../shared/infrastructure/config/env';
 import { MetricsService } from '../../shared/infrastructure/observability/metrics';
@@ -86,9 +87,16 @@ const logger = new Logger('Design');
     },
     {
       provide: SuggestStoreDesign,
-      inject: [TENANT_TRANSACTION_RUNNER, THEME_REPOSITORY, DESIGN_MODEL, REFERENCE_READER, PREVIEW_SECRET, DESIGN_LIMITER],
-      useFactory: (runner: Runner, themes: ThemeRepository, model: DesignModel | null, reader: ReferenceReader, secret: Buffer, limiter: RequestLimiter) =>
-        new SuggestStoreDesign(runner, themes, model, reader, secret, limiter),
+      inject: [TENANT_TRANSACTION_RUNNER, THEME_REPOSITORY, DESIGN_MODEL, REFERENCE_READER, PREVIEW_SECRET, DESIGN_LIMITER, ENTITLEMENT_CHECKER],
+      useFactory: (
+        runner: Runner,
+        themes: ThemeRepository,
+        model: DesignModel | null,
+        reader: ReferenceReader,
+        secret: Buffer,
+        limiter: RequestLimiter,
+        entitlements: EntitlementChecker,
+      ) => new SuggestStoreDesign(runner, themes, model, reader, secret, limiter, undefined, entitlements),
     },
   ],
   exports: [GetStoreTheme, SaveStoreTheme, CreateThemePreview],

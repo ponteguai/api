@@ -14,8 +14,8 @@ const tsxArgs = (script: string, ...args: string[]) => ['--import', 'tsx', join(
 
 /** Variables the API understands that must not leak in from the developer's shell. */
 const API_BLANKS = [
-  'STRIPE_SECRET_KEY', 'STRIPE_WEBHOOK_SECRET', 'STRIPE_API_BASE_URL', 'BILLING_PLANS', 'EVOLUTION_API_URL', 'EVOLUTION_API_KEY',
-  'VERCEL_API_TOKEN', 'VERCEL_PROJECT_ID', 'VERCEL_TEAM_ID', 'VERCEL_API_URL', 'FRONTEND_TRUST_TOKEN', 'FRONTEND_RATE_LIMIT_PER_MINUTE',
+  'STRIPE_SECRET_KEY', 'STRIPE_WEBHOOK_SECRET', 'BILLING_PLANS', 'EVOLUTION_API_URL', 'EVOLUTION_API_KEY',
+  'VERCEL_API_TOKEN', 'VERCEL_PROJECT_ID', 'VERCEL_TEAM_ID', 'FRONTEND_TRUST_TOKEN', 'FRONTEND_RATE_LIMIT_PER_MINUTE',
   'PLATFORM_DOMAIN', 'EMAIL_FROM',
   'BREVO_SMTP_USER', 'BREVO_SMTP_PASS', 'MAILJET_API_KEY', 'MAILJET_SECRET_KEY', 'RESEND_API_KEY', 'SENDPULSE_SMTP_USER',
   'SENDPULSE_SMTP_PASS', 'SMTP_HOST', 'SMTP_USER', 'SMTP_PASS', 'REDIS_URL', 'DESIGN_LLM_MODEL',
@@ -80,7 +80,9 @@ async function main(): Promise<void> {
       CLERK_JWT_KEY: auth.publicKeyPem.replace(/\r?\n/g, '\\n'),
       CLERK_AUTHORIZED_PARTIES: auth.authorizedParty,
       CLERK_WEBHOOK_SECRET: auth.webhookSecret,
-      PUBLIC_API_URL: urls.apiForStorefront,
+      // Published image URLs are `<PUBLIC_API_URL>/v1/dev-uploads/<key>`: the storefront only renders https images, so the API
+      // is told to be at this (unreachable) https origin and the specs map it back to the real one (`mediaToApi`)
+      PUBLIC_API_URL: MEDIA_ORIGIN,
       APP_URL: urls.dashboard,
       // One proxy hop (stack/edge-proxy.ts) sets the client address, as Caddy would in production
       TRUST_PROXY_HOPS: '1',
@@ -91,7 +93,8 @@ async function main(): Promise<void> {
       E2E_PAGARME_FAKE_URL: urls.pagarme,
       FRONTEND_TRUST_TOKEN: frontendTrustToken,
       // Platform admin = `publicMetadata.role === "admin"` of the Clerk user, read from the Backend API: the fake serves it
-      CLERK_API_URL: urls.clerk,
+      // (calls to api.clerk.com are redirected by stack/preload/redirect-fetch.mjs)
+      E2E_CLERK_FAKE_URL: urls.clerk,
       // E-mail goes to the fake SMTP server (every provider but `smtp` is unconfigured)
       EMAIL_PROVIDERS: 'smtp',
       EMAIL_FROM: SMTP.from,
@@ -100,10 +103,9 @@ async function main(): Promise<void> {
       SMTP_SECURE: 'false',
       SMTP_USER: SMTP.user,
       SMTP_PASS: SMTP.pass,
-      // Image uploads: files go to a folder of this repo and are published under an https origin the specs map back to the API
+      // Image uploads: files go to a folder of this repo (published under MEDIA_ORIGIN, see PUBLIC_API_URL above)
       STORAGE_PROVIDER: 'local',
       STORAGE_LOCAL_DIR: join(STACK_DIR, 'uploads'),
-      STORAGE_PUBLIC_BASE_URL: MEDIA_ORIGIN,
       UPLOADS_PER_STORE_PER_MINUTE: '1000',
     };
     const preload = pathToFileURL(join(ROOT, 'stack', 'preload', 'redirect-fetch.mjs')).href;
@@ -116,7 +118,7 @@ async function main(): Promise<void> {
       PLATFORM_DOMAIN: platform.domain,
       VERCEL_API_TOKEN: VERCEL.token,
       VERCEL_PROJECT_ID: VERCEL.projectId,
-      VERCEL_API_URL: urls.vercel,
+      E2E_VERCEL_FAKE_URL: urls.vercel,
     };
     track('api-platform', startDetached('api-platform', process.execPath, ['--import', 'tsx', '--import', preload, 'src/main.ts'], { cwd: REPOS.api, env: platformApiEnv }));
     await waitForHttp(`${urls.api}/v1/public/openapi.json`, 180_000, (status) => status === 200);
@@ -165,7 +167,7 @@ async function startClerkApi(track: (name: string, pid: number | null) => void, 
   console.log('> API for the dashboard (real Clerk keys)');
   // The dashboard's test user is a platform admin when its Clerk publicMetadata has role "admin" (set it in the Clerk dashboard):
   // this instance talks to the real Clerk, not to the fake one the other instances use.
-  const { CLERK_API_URL: _fakeClerk, ...realClerkEnv } = apiEnv;
+  const { E2E_CLERK_FAKE_URL: _fakeClerk, ...realClerkEnv } = apiEnv;
   const clerkApiEnv = {
     ...realClerkEnv,
     PORT: String(PORTS.apiClerk),

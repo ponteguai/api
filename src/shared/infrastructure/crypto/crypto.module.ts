@@ -10,10 +10,8 @@ import { createSecretVault } from './kek-factory';
       provide: SECRET_VAULT,
       inject: [ENV],
       useFactory: (env: Env) => {
-        const { vault, provider, warnings } = createSecretVault(env);
-        const logger = new Logger('Crypto');
-        for (const warning of warnings) logger.warn(warning);
-        logger.log(`Secrets are wrapped with the ${provider} key encryption key (${vault.activeKeyId})`);
+        const { vault, provider } = createSecretVault(env);
+        new Logger('Crypto').log(`Secrets are wrapped with the ${provider} key encryption key (${vault.activeKeyId})`);
         return vault;
       },
     },

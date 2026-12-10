@@ -27,11 +27,12 @@ export interface CreateInstanceRequest {
 export type ConnectionState = 'open' | 'connecting' | 'close';
 
 export interface MessagingGateway {
-  createInstance(request: CreateInstanceRequest): Promise<{ qrBase64: string | null; pairingCode: string | null }>;
-  /** Requests a fresh QR code / pairing code for an instance that is not connected yet. */
-  connect(instanceName: string): Promise<{ qrBase64: string | null; pairingCode: string | null }>;
-  getState(instanceName: string): Promise<ConnectionState>;
-  sendText(instanceName: string, phone: string, text: string): Promise<{ providerMessageId: string | null }>;
+  /** `instanceToken` is the instance's own credential, returned only by a gatekeeper (shared Evolution). */
+  createInstance(request: CreateInstanceRequest): Promise<{ qrBase64: string | null; pairingCode: string | null; instanceToken?: string | null }>;
+  /** Requests a fresh QR code / pairing code for an instance that is not connected yet. `token` is the instance's own credential, when it has one. */
+  connect(instanceName: string, token?: string | null): Promise<{ qrBase64: string | null; pairingCode: string | null }>;
+  getState(instanceName: string, token?: string | null): Promise<ConnectionState>;
+  sendText(instanceName: string, phone: string, text: string, token?: string | null): Promise<{ providerMessageId: string | null }>;
   deleteInstance(instanceName: string): Promise<void>;
 }
 

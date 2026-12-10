@@ -1,5 +1,6 @@
 // Typed mirror of the SQL migrations (the migrations are the source of truth for constraints, RLS and FKs).
 import { bigint, boolean, date, integer, jsonb, numeric, pgTable, text, timestamp, uuid } from 'drizzle-orm/pg-core';
+import type { PlanLimits } from '../../../modules/billing/domain/plans';
 import type { ShippingAddress } from '../../../modules/orders/domain/shipping-address';
 
 const cents = (name: string) => bigint(name, { mode: 'number' });
@@ -9,12 +10,12 @@ const updatedAt = () => timestamp('updated_at', { withTimezone: true, mode: 'dat
 export const tenants = pgTable('tenants', {
   id: uuid('id').primaryKey().defaultRandom(),
   name: text('name').notNull(),
-  // Suspension is set by platform admins only (system scope, enforced by a trigger); see migration 0021
+  // Suspension is set by platform admins only (system scope, enforced by a trigger)
   status: text('status').notNull().default('active'),
   suspendedReason: text('suspended_reason'),
   suspendedAt: timestamp('suspended_at', { withTimezone: true, mode: 'date' }),
   suspendedBy: text('suspended_by'),
-  // Opt-in of the company to AI clients (authenticated MCP server); only the owner changes it. Migration 0022
+  // Opt-in of the company to AI clients (authenticated MCP server); only the owner changes it.
   aiAccessEnabled: boolean('ai_access_enabled').notNull().default(false),
   aiAccessUpdatedAt: timestamp('ai_access_updated_at', { withTimezone: true, mode: 'date' }),
   createdAt: createdAt(),
@@ -216,6 +217,7 @@ export const channels = pgTable('channels', {
   status: text('status').notNull().default('created'),
   phoneNumber: text('phone_number'),
   webhookSecretHash: text('webhook_secret_hash').notNull(),
+  instanceTokenCiphertext: text('instance_token_ciphertext'),
   agentId: uuid('agent_id'),
   createdAt: createdAt(),
   updatedAt: updatedAt(),
@@ -283,7 +285,7 @@ export const billingPlans = pgTable('billing_plans', {
   name: text('name').notNull(),
   description: text('description'),
   feeBps: integer('fee_bps').notNull().default(0),
-  limits: jsonb('limits').$type<{ stores: number | null; members: number | null }>().notNull(),
+  limits: jsonb('limits').$type<PlanLimits>().notNull(),
   trialDays: integer('trial_days').notNull().default(0),
   isDefault: boolean('is_default').notNull().default(false),
   status: text('status').notNull().default('active'),
@@ -423,6 +425,14 @@ export const notificationLedger = pgTable('notification_ledger', {
   outcome: text('outcome').notNull().default('pending'),
   createdAt: createdAt(),
   updatedAt: updatedAt(),
+});
+
+// One row per successful AI design generation, to count them per month for the plan limit. Constraints and RLS live in the migration.
+export const designRuns = pgTable('design_runs', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull(),
+  storeId: uuid('store_id').notNull(),
+  createdAt: createdAt(),
 });
 
 // Append-only audit trail (UPDATE/DELETE are refused by the database). Constraints, RLS and the trigger live in the migration.

@@ -1,9 +1,35 @@
 import { z } from 'zod';
 
 export interface PlanLimits {
-  /** null = unlimited */
+  /** Every limit: null = unlimited. */
   stores: number | null;
   members: number | null;
+  /** WhatsApp numbers (channels). */
+  channels: number | null;
+  /** AI agents. */
+  agents: number | null;
+  /** Messages the AI agents send per calendar month. At the limit the agent hands the conversation to a person. */
+  aiRepliesPerMonth: number | null;
+  /** Successful AI design generations per calendar month. */
+  designRunsPerMonth: number | null;
+}
+
+export const LIMIT_KEYS = ['stores', 'members', 'channels', 'agents', 'aiRepliesPerMonth', 'designRunsPerMonth'] as const;
+export const NO_LIMITS: PlanLimits = { stores: null, members: null, channels: null, agents: null, aiRepliesPerMonth: null, designRunsPerMonth: null };
+
+/**
+ * The start of the calendar month `now` falls in, in Brazil (UTC-3, no daylight saving): the window the monthly limits
+ * are counted in.
+ */
+export function usageMonthStart(now: Date): Date {
+  const local = new Date(now.getTime() - 3 * 60 * 60_000);
+  return new Date(Date.UTC(local.getUTCFullYear(), local.getUTCMonth(), 1, 3));
+}
+
+/** When the monthly counters start over. */
+export function usageMonthEnd(now: Date): Date {
+  const start = usageMonthStart(now);
+  return new Date(Date.UTC(start.getUTCFullYear(), start.getUTCMonth() + 1, 1, 3));
 }
 
 export type PlanStatus = 'active' | 'archived';
@@ -52,8 +78,15 @@ export const paidPlanByKey = (plans: readonly Plan[], key: string): Plan | undef
 export const planByPriceId = (plans: readonly Plan[], priceId: string): Plan | undefined => plans.find((plan) => priceOf(plan, priceId) !== undefined);
 
 const limit = z.number().int().min(0).max(1_000_000).nullable();
-/** Unknown keys are rejected on purpose: a typo must not silently become "unlimited". */
-export const limitsSchema = z.strictObject({ stores: limit, members: limit });
+/** Unknown keys are rejected on purpose: a typo must not silently become "unlimited". Every limit must be stated (null = unlimited). */
+export const limitsSchema = z.strictObject({
+  stores: limit,
+  members: limit,
+  channels: limit,
+  agents: limit,
+  aiRepliesPerMonth: limit,
+  designRunsPerMonth: limit,
+});
 
 export const PLAN_KEY_PATTERN = /^[a-z0-9][a-z0-9_-]{1,30}$/;
 export const planKeySchema = z.string().regex(PLAN_KEY_PATTERN, 'key must be 2-31 characters: a-z, 0-9, _ and -');
@@ -101,7 +134,7 @@ export type UpdatePlanInput = z.infer<typeof updatePlanSchema>;
 
 export const changePriceSchema = z.strictObject({ monthlyPriceCents: priceAmount });
 
-/** The shape of the retired BILLING_PLANS variable, accepted by `billing:import-plans`. */
+/** The shape of the retired BILLING_PLANS variable, accepted by `billing:import-plans`. It only knew stores and members. */
 export const legacyPlansSchema = z
   .array(
     z.object({
@@ -110,7 +143,7 @@ export const legacyPlansSchema = z
       monthlyPriceCents: z.number().int().min(0),
       stripePriceId: stripePriceIdSchema.nullable(),
       feeBps: planFields.feeBps,
-      limits: limitsSchema,
+      limits: z.strictObject({ stores: limit, members: limit }).transform((legacy): PlanLimits => ({ ...NO_LIMITS, ...legacy })),
     }),
   )
   .min(1);
@@ -123,7 +156,7 @@ export const UNLIMITED_PLAN: Plan = {
   name: 'Padrão',
   description: null,
   feeBps: 0,
-  limits: { stores: null, members: null },
+  limits: NO_LIMITS,
   trialDays: 0,
   isDefault: true,
   status: 'active',

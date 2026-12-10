@@ -28,7 +28,6 @@ function buildProvisioner(env: Env, metrics: MetricsService): DomainProvisioner 
       apiToken: env.VERCEL_API_TOKEN,
       projectId: env.VERCEL_PROJECT_ID,
       teamId: env.VERCEL_TEAM_ID,
-      apiUrl: env.VERCEL_API_URL,
       fetch: metrics.instrumentFetch('vercel'),
     });
   }

@@ -142,8 +142,4 @@ export class MetricsService {
   render(): Promise<string> {
     return this.registry.metrics();
   }
-
-  get contentType(): string {
-    return this.registry.contentType;
-  }
 }

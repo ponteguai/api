@@ -1,4 +1,4 @@
-/** Identifies what a data key protects. Implementations must bind the wrapped key to it (AAD / KMS EncryptionContext). */
+/** Identifies what a data key protects. Implementations must bind the wrapped key to it (as AAD or an equivalent). */
 export interface KekContext {
   tenantId: string;
   purpose: string;

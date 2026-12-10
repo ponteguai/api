@@ -22,7 +22,7 @@ interface FakePrice {
 
 /**
  * A fake of the Stripe REST endpoints the platform's plan management and checkout use, for pointing the API at through
- * STRIPE_API_BASE_URL (tests and e2e): customers, products, prices (idempotent by `Idempotency-Key`), checkout sessions,
+ * pointing a test at it (`new StripeBillingGateway({ host, port, protocol })`): customers, products, prices (idempotent by `Idempotency-Key`), checkout sessions,
  * billing portal sessions and the default portal configuration. It does not simulate subscriptions or invoices.
  */
 export class FakeStripeServer {

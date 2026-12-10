@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { generateKeyPairSync, randomBytes } from 'node:crypto';
 import { describe, it } from 'node:test';
+import { NO_LIMITS, type PlanLimits } from '../modules/billing/domain/plans';
 import { createSecretVault } from '../shared/infrastructure/crypto/kek-factory';
 import { EnvelopeSecretVault } from '../shared/infrastructure/crypto/envelope-secret-vault';
 import { KeyManagementError } from '../shared/infrastructure/crypto/key-encryption-key';
@@ -35,7 +36,7 @@ interface Scenario {
   role?: { rolsuper: boolean; rolbypassrls: boolean };
   applied?: string[];
   rls?: Array<{ relname: string; relrowsecurity: boolean; relforcerowsecurity: boolean }>;
-  plans?: Array<{ key: string; name: string; fee_bps: number; limits: { stores: number | null; members: number | null }; is_default: boolean; status: string }>;
+  plans?: Array<{ key: string; name: string; fee_bps: number; limits: PlanLimits; is_default: boolean; status: string }>;
   currentPrices?: Array<{ key: string; stripe_price_id: string; amount_cents: number }>;
   retiredPrices?: Array<{ key: string; stripe_price_id: string }>;
   archivedPlans?: Array<{ key: string }>;
@@ -57,8 +58,8 @@ const goodStripe = (): StripeProbe => ({
   price: () => Promise.resolve({ active: true, currency: 'brl', unit_amount: 19_900, recurring: { interval: 'month', interval_count: 1 } }),
 });
 
-const FREE = { key: 'free', name: 'Free', fee_bps: 300, limits: { stores: 1, members: 2 }, is_default: true, status: 'active' };
-const PRO = { key: 'pro', name: 'Pro', fee_bps: 100, limits: { stores: 5, members: 10 }, is_default: false, status: 'active' };
+const FREE = { key: 'free', name: 'Free', fee_bps: 300, limits: { ...NO_LIMITS, stores: 1, members: 2 }, is_default: true, status: 'active' };
+const PRO = { key: 'pro', name: 'Pro', fee_bps: 100, limits: { ...NO_LIMITS, stores: 5, members: 10 }, is_default: false, status: 'active' };
 
 function deps(scenario: Scenario = {}) {
   const calls = { connect: 0, fetch: [] as string[], closed: 0, queries: [] as string[] };
@@ -197,19 +198,19 @@ describe('doctor', () => {
   });
 
   describe('key encryption', () => {
-    it('proves the KEK can encrypt and decrypt, and warns about the local key in production', async () => {
+    it('proves the KEK can encrypt and decrypt, in development and in production alike', async () => {
       const ok = await diagnose();
       assert.match(ok.byName('key encryption (KEK)').detail, /local KEK local-1: encrypt\/decrypt ok, bound to the tenant/);
-      const production = await diagnose({ env: { ...baseEnv(), NODE_ENV: 'production', ALLOW_LOCAL_KEK: 'true' } });
-      assert.equal(production.byName('key encryption (KEK)').status, 'WARN');
+      const production = await diagnose({ env: { ...baseEnv(), NODE_ENV: 'production' } });
+      assert.equal(production.byName('key encryption (KEK)').status, 'PASS');
     });
 
     it('fails when the key service is unavailable, with the cause', async () => {
       const failingVault: DoctorDeps['vault'] = (env) => {
         const real = createSecretVault(env);
         const broken = Object.create(real.vault) as EnvelopeSecretVault;
-        broken.encrypt = () => Promise.reject(new KeyManagementError('unavailable', 'KMS encrypt failed (AccessDeniedException)'));
-        return { ...real, provider: 'aws-kms', vault: broken };
+        broken.encrypt = () => Promise.reject(new KeyManagementError('unavailable', 'key service encrypt failed (AccessDeniedException)'));
+        return { ...real, vault: broken };
       };
       const { byName } = await diagnose({ vault: failingVault });
       assert.equal(byName('key encryption (KEK)').status, 'FAIL');
@@ -238,7 +239,7 @@ describe('doctor', () => {
       const down = await diagnose({ env, redisPing: () => Promise.reject(new Error(`connect ETIMEDOUT rediss://default:${REDIS_PASSWORD}@cache.example.com:6380`)) });
       assert.equal(down.byName('redis').status, 'FAIL');
       assert.ok(!down.text.includes(REDIS_PASSWORD));
-      const none = await diagnose({ env: { ...baseEnv(), NODE_ENV: 'production', ALLOW_LOCAL_KEK: 'true' } });
+      const none = await diagnose({ env: { ...baseEnv(), NODE_ENV: 'production' } });
       assert.equal(none.byName('redis').status, 'WARN');
     });
 
@@ -303,9 +304,12 @@ describe('doctor', () => {
         assert.equal(none.byName('billing plans').status, 'FAIL');
         assert.match(none.byName('billing plans').detail, /0 default plans/);
 
-        const untouched = await diagnose({ env, plans: [{ ...FREE, fee_bps: 0, limits: { stores: null, members: null } }, PRO] });
+        const untouched = await diagnose({ env, plans: [{ ...FREE, fee_bps: 0, limits: NO_LIMITS }, PRO] });
         assert.equal(untouched.byName('billing plans').status, 'WARN');
         assert.match(untouched.byName('billing plans').detail, /default plan "free" still has fee 0 and unlimited/);
+        // Any limit set (here only an AI one) counts as configured
+        const onlyAi = await diagnose({ env, plans: [{ ...FREE, fee_bps: 0, limits: { ...NO_LIMITS, aiRepliesPerMonth: 100 } }, PRO] });
+        assert.equal(onlyAi.byName('billing plans').status, 'PASS');
 
         const twoDefaults = await diagnose({ env, plans: [FREE, { ...PRO, is_default: true }] });
         assert.match(twoDefaults.byName('billing plans').detail, /2 default plans/);
@@ -322,10 +326,10 @@ describe('doctor', () => {
     });
 
     describe('clerk', () => {
-      it('explains the platform admin role (no secrets) and probes the Backend API the role check uses, honoring CLERK_API_URL', async () => {
-        const probed: (string | undefined)[] = [];
-        const result = await diagnose({ env: { ...baseEnv(), CLERK_API_URL: 'http://127.0.0.1:4010' }, clerkProbe: (_key, apiUrl) => (probed.push(apiUrl), Promise.resolve()) });
-        assert.deepEqual(probed, ['http://127.0.0.1:4010']);
+      it('explains the platform admin role (no secrets) and probes the Backend API the role check uses', async () => {
+        const probed: string[] = [];
+        const result = await diagnose({ clerkProbe: (key) => (probed.push(key), Promise.resolve()) });
+        assert.equal(probed.length, 1);
         const check = result.byName('platform admin (clerk role)');
         assert.equal(check.status, 'PASS');
         assert.match(check.detail, /publicMetadata\.role = "admin"/);
@@ -365,23 +369,23 @@ describe('doctor', () => {
     it('vercel: validates the token and the project, counts domains, warns on Hobby, and skips when not configured', async () => {
       const token = 'vercel_token_value_123456';
       const env = { ...baseEnv(), VERCEL_API_TOKEN: token, VERCEL_PROJECT_ID: 'prj_store' };
-      const vercel = (options: { userStatus?: number; plan?: string; projectStatus?: number; domainsStatus?: number; next?: number | null; seen?: { url: string; auth: string }[] } = {}) =>
+      const vercel = (options: { userStatus?: number; teamStatus?: number; plan?: string; projectStatus?: number; domainsStatus?: number; next?: number | null; seen?: { url: string; auth: string }[] } = {}) =>
         ((url: string, init: RequestInit) => {
           const path = new URL(String(url)).pathname;
           options.seen?.push({ url: String(url), auth: String((init.headers as Record<string, string>).authorization) });
           const json = (status: number, body: unknown) => Promise.resolve(new Response(JSON.stringify(body), { status }));
           if (path === '/v2/user') return json(options.userStatus ?? 200, { user: { billing: { plan: options.plan ?? 'pro' } } });
-          if (path.startsWith('/v2/teams/')) return json(200, { billing: { plan: options.plan ?? 'pro' } });
+          if (path.startsWith('/v2/teams/')) return json(options.teamStatus ?? 200, { billing: { plan: options.plan ?? 'pro' } });
           if (path.endsWith('/domains')) return json(options.domainsStatus ?? 200, { domains: [{ name: 'a.com' }, { name: 'b.com' }], pagination: { next: options.next ?? null } });
           return json(options.projectStatus ?? 200, { id: 'prj_store' });
         }) as typeof fetch;
 
       const seen: { url: string; auth: string }[] = [];
-      const ok = await diagnose({ env: { ...env, VERCEL_TEAM_ID: 'team_1', VERCEL_API_URL: 'https://vercel.fake.test' }, fetch: vercel({ seen }) });
+      const ok = await diagnose({ env: { ...env, VERCEL_TEAM_ID: 'team_1' }, fetch: vercel({ seen }) });
       assert.equal(ok.byName('vercel (custom domains)').status, 'PASS', ok.byName('vercel (custom domains)').detail);
       assert.match(ok.byName('vercel (custom domains)').detail, /2 domain\(s\) configured \(plan: pro\)/);
       assert.match(ok.byName('environment').detail, /vercel-domains/);
-      assert.ok(seen.every((call) => call.url.startsWith('https://vercel.fake.test/') && call.auth === `Bearer ${token}`));
+      assert.ok(seen.every((call) => call.url.startsWith('https://api.vercel.com/') && call.auth === `Bearer ${token}`));
       assert.ok(seen.some((call) => call.url.includes('teamId=team_1')));
       assert.ok(!ok.text.includes(token));
 
@@ -389,7 +393,10 @@ describe('doctor', () => {
       const hobby = await diagnose({ env, fetch: vercel({ plan: 'hobby' }) });
       assert.equal(hobby.byName('vercel (custom domains)').status, 'WARN');
       assert.match(hobby.byName('vercel (custom domains)').detail, /Hobby/);
-      assert.match((await diagnose({ env, fetch: vercel({ userStatus: 403 }) })).byName('vercel (custom domains)').detail, /rejected the API token/);
+      assert.match((await diagnose({ env, fetch: vercel({ userStatus: 401 }) })).byName('vercel (custom domains)').detail, /rejected the API token/);
+      const scoped = await diagnose({ env: { ...env, VERCEL_TEAM_ID: 'team_1' }, fetch: vercel({ userStatus: 404, teamStatus: 403 }) });
+      assert.equal(scoped.byName('vercel (custom domains)').status, 'PASS', scoped.byName('vercel (custom domains)').detail);
+      assert.match(scoped.byName('vercel (custom domains)').detail, /2 domain\(s\) configured$/);
       assert.match((await diagnose({ env, fetch: vercel({ projectStatus: 404 }) })).byName('vercel (custom domains)').detail, /prj_store was not found/);
       assert.equal((await diagnose({ env, fetch: vercel({ domainsStatus: 500 }) })).byName('vercel (custom domains)').status, 'FAIL');
       const unreachable = await diagnose({ env, fetch: (() => Promise.reject(new Error(`getaddrinfo ENOTFOUND api.vercel.com (Bearer ${token})`))) });
@@ -437,6 +444,16 @@ describe('doctor', () => {
       assert.deepEqual(seen, ['https://evolution.example.com/instance/fetchInstances']);
     });
 
+    it('evolution behind a gatekeeper: the project key is proven with an instance that does not exist', async () => {
+      const env = { ...baseEnv(), EVOLUTION_API_URL: 'https://evolution.example.com/', EVOLUTION_API_KEY: 'project-key-123456', EVOLUTION_INSTANCE_PREFIX: 'ponteguai-' };
+      const status = (code: number) => (() => Promise.resolve(new Response('{}', { status: code }))) as typeof fetch;
+      assert.equal((await diagnose({ env, fetch: status(404) })).byName('evolution (WhatsApp)').status, 'PASS');
+      assert.match((await diagnose({ env, fetch: status(401) })).byName('evolution (WhatsApp)').detail, /API key was rejected/);
+      const seen: Array<[string, unknown]> = [];
+      await diagnose({ env, fetch: ((url: string, init: RequestInit) => (seen.push([String(url), init.headers]), Promise.resolve(new Response('{}', { status: 404 })))) as typeof fetch });
+      assert.deepEqual(seen, [['https://evolution.example.com/gatekeeper/instances/ponteguai-doctor-probe/connect', { 'X-Project-Key': 'project-key-123456' }]]);
+    });
+
     it('e-mail: verifies every configured provider, warns on partial failure, fails when none works', async () => {
       const env = { ...baseEnv(), EMAIL_FROM: 'loja@example.com', BREVO_SMTP_USER: 'brevo-user', BREVO_SMTP_PASS: SMTP_PASS, RESEND_API_KEY: 're_resendKey123456' };
       assert.match((await diagnose({ env })).byName('e-mail providers').detail, /verified: brevo, resend/);
@@ -471,7 +488,7 @@ describe('doctor', () => {
 
   describe('public urls', () => {
     it('fails in production for http, trailing slashes, URLs in domain settings and names that do not resolve', async () => {
-      const production: NodeJS.ProcessEnv = { ...baseEnv(), NODE_ENV: 'production', ALLOW_LOCAL_KEK: 'true', REDIS_URL: 'redis://cache:6379' };
+      const production: NodeJS.ProcessEnv = { ...baseEnv(), NODE_ENV: 'production', REDIS_URL: 'redis://cache:6379' };
       assert.equal((await diagnose({ env: production })).byName('public urls').status, 'PASS');
 
       const http = await diagnose({ env: { ...production, PUBLIC_API_URL: 'http://api.example.com' } });

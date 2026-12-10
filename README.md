@@ -27,10 +27,10 @@ Each project in this workspace has its own `.npmrc` pointing at the public regis
 | `pnpm test:coverage` | Same tests with Node's built-in coverage: text table on the console and `coverage/lcov.info` (git-ignored). Minimum percentages are enforced only when `COVERAGE_MIN_LINES` / `COVERAGE_MIN_BRANCHES` / `COVERAGE_MIN_FUNCTIONS` are set (CI does). |
 | `pnpm typecheck` / `pnpm build` | Type check / compile (also copies the SQL migrations next to the compiled code). |
 | `pnpm lint` / `pnpm lint:fix` | ESLint 9 (flat config, type-aware typescript-eslint). |
-| `pnpm db:migrate` | Applies `src/shared/infrastructure/persistence/migrations/*.sql` in order. |
-| `pnpm kek:rewrap` | Re-encrypts stored secrets with the current KEK (see [Key management](#key-management-kms)). |
-| `pnpm run credentials:backfill-mode` (+ `:prod`) | Sets the test/live mode of stored Pagar.me credentials from their keys (run once after migration `0024`; `--dry-run`). See [Store test mode](#store-test-mode). |
-| `pnpm run billing:import-plans -- --file plans.json` (+ `:prod`) | One-off load of an old `BILLING_PLANS` value into the plans tables (migration `0025`); never creates Stripe objects; `--dry-run`, `--trial-days=N`. See [Billing](#billing-stripe-plans-in-the-database-subscription--revenue-fee). |
+| `pnpm db:migrate` | Applies `src/shared/infrastructure/persistence/migrations/*.sql` in order, each in one transaction, recorded in `migrations.applied`. Today that is **one baseline file, `0001_init.sql`** (the schema as of the first deployment, squashed from the migrations written during development); every later change is a new numbered file (`0002_...`) that is never edited afterwards. |
+| `pnpm kek:rewrap` | Re-encrypts stored secrets with the current KEK (see [Key management](#key-management); kept for a future key provider). |
+| `pnpm run credentials:backfill-mode` (+ `:prod`) | Repair tool: sets the test/live mode of stored Pagar.me credentials from their keys (the mode is normally set when a key is saved; `--dry-run`). See [Store test mode](#store-test-mode). |
+| `pnpm run billing:import-plans -- --file plans.json` (+ `:prod`) | One-off load of an old `BILLING_PLANS` value into the plans tables (only for a deployment that ran before plans moved to the database); never creates Stripe objects; `--dry-run`, `--trial-days=N`. See [Billing](#billing-stripe-plans-in-the-database-subscription--revenue-fee). |
 | `pnpm run doctor` | Read-only diagnostics of a deployment (see [Doctor](#doctor)). Note: `pnpm doctor` without `run` is pnpm's own built-in command and does not run ours. |
 | `pnpm db:migrate:prod` / `pnpm kek:rewrap:prod` / `pnpm doctor:prod` | Same jobs from the compiled code (`node dist/...`): no `tsx` needed. The runtime image has no pnpm: call the `node dist/...` command directly (see [Docker](#docker)). |
 | `pnpm openapi:export` / `pnpm openapi:check` | Writes `openapi/dashboard.json` and `openapi/public.json` / fails when the committed files are out of date (CI runs the check). |
@@ -67,8 +67,8 @@ docker build -t ponteguai-api .
 docker run --rm -p 3001:3001 --env-file .env ponteguai-api                              # the API (+ AI worker)
 docker run --rm --env-file .env ponteguai-api node dist/shared/infrastructure/persistence/migrate.js   # migrations (DATABASE_MIGRATION_URL)
 docker run --rm --env-file .env ponteguai-api node dist/cli/doctor.js                   # diagnostics
-docker run --rm --env-file .env ponteguai-api node dist/cli/kek-rewrap.js --dry-run     # KEK rotation
-docker run --rm --env-file .env ponteguai-api node dist/cli/credentials-backfill-mode.js --dry-run   # test/live mode of stored gateway keys (once after migration 0024)
+docker run --rm --env-file .env ponteguai-api node dist/cli/kek-rewrap.js --dry-run     # KEK rewrap (future key provider)
+docker run --rm --env-file .env ponteguai-api node dist/cli/credentials-backfill-mode.js --dry-run   # test/live mode of stored gateway keys (repair tool)
 docker run --rm --env-file .env ponteguai-api node dist/cli/audit-purge.js --dry-run   # audit log retention (owner role: DATABASE_MIGRATION_URL)
 docker build --target build -t ponteguai-api-tools .                                    # + tsx and sources: `pnpm db:migrate`, `pnpm run doctor`
 ```
@@ -79,7 +79,7 @@ starting the new version. The `build` stage is a supported target (the infra com
 
 The machine this project was written on has no Docker daemon, so the image itself was **not built here**: the Dockerfile
 was validated statically and by reproducing its steps (frozen production install in a clean copy, compiled code boots and
-serves `/health/live`, `/health/ready`, `/metrics`). The real `docker build` runs in CI.
+serves `/health/live`, `/health/ready`). The real `docker build` runs in CI.
 
 ## Architecture
 
@@ -172,72 +172,29 @@ text scrubbed, at most 300 characters), so admins must write it as a message to 
 ### Secrets
 
 Gateway secret keys use envelope encryption (AES-256-GCM): a random data key per secret, wrapped by a KEK, both bound to
-`tenantId + purpose` as AAD. `KeyEncryptionKey` is a port with two adapters selected by `KEK_PROVIDER`:
-`local` (`LocalKeyEncryptionKey`, the key comes from `MASTER_KEY`; development) and `aws-kms` (`AwsKmsKeyEncryptionKey`).
+`tenantId + purpose` as AAD. `KeyEncryptionKey` is a port; its only adapter is `LocalKeyEncryptionKey`, whose key comes from
+`MASTER_KEY`. A KMS-backed key provider is not implemented; the port allows adding one later.
 Webhook passwords and tokens are stored only as hashes. Checkout idempotency tokens use the same vault.
 
-#### Key management (KMS)
+#### Key management
 
-- `KEK_PROVIDER=aws-kms`, `AWS_KMS_KEY_ID` (key id, key ARN, `alias/...` or alias ARN) and `AWS_REGION`. Credentials come
-  from the default AWS chain (task/instance role, IRSA, SSO...): nothing is configured in code or `.env`.
-- Each data key is wrapped with KMS `Encrypt`/`Decrypt`, passing the secret's `tenant`, `purpose` and the canonical `aad`
-  string as the KMS **EncryptionContext**: KMS itself refuses to unwrap a key for another tenant or purpose, and the context
-  shows up in CloudTrail (alias/ARN, tenant and purpose of every call). Calls time out after 5 s.
-- Ciphertexts record the id of the KEK that wrapped them (`v1.<kekId>....`; for KMS it is `kms-` plus a hash of the
-  configured key string). Decryption is routed by that id, so **ciphertexts from other KEKs keep working**: the local
-  `MASTER_KEY` stays registered as a decrypt-only KEK while KMS is active, and `AWS_KMS_PREVIOUS_KEY_IDS` lists former KMS
-  keys (written exactly as they were configured). `MASTER_KEY` therefore remains required: it also derives the theme
-  preview signing key.
-- Failures: a wrong tenant/purpose or a corrupted blob is a `DecryptionError`; throttling, permission or network problems are
-  `KeyManagementError` (503 `key_service_unavailable`, reported to Sentry). Neither carries key material, ARNs or provider
-  messages.
-- **Production refuses to boot with the local KEK** unless `ALLOW_LOCAL_KEK=true` is set (a loud warning is then logged at
-  every start and `pnpm run doctor` warns).
-
-IAM policy for the task/instance role (least privilege: only the data-key wrap operations, only on this key; the policy
-also pins the encryption context keys the API sends):
-
-```json
-{
-  "Version": "2012-10-17",
-  "Statement": [{
-    "Sid": "PonteguaiWrapDataKeys",
-    "Effect": "Allow",
-    "Action": ["kms:Encrypt", "kms:Decrypt", "kms:GenerateDataKey"],
-    "Resource": "arn:aws:kms:<region>:<account>:key/<key-id>",
-    "Condition": { "ForAllValues:StringEquals": { "kms:EncryptionContextKeys": ["tenant", "purpose", "aad"] } }
-  }]
-}
-```
-
-`GenerateDataKey` is not called by this version (data keys are generated locally and wrapped with `Encrypt`); it is listed so
-a later switch to KMS-generated data keys needs no policy change. Use a symmetric (`SYMMETRIC_DEFAULT`) key with automatic
-rotation enabled; the key policy must allow the role (not the whole account) to use the key.
-
-**Rotation runbook**
-
-1. *Rotating the KMS key material* (annual, automatic): nothing to do. KMS keeps the old backing keys, ids and ciphertexts
-   stay valid.
-2. *Moving to a different KMS key* (or from the local KEK to KMS the first time):
-   1. Create the new key and grant the role access. Deploy with `KEK_PROVIDER=aws-kms`, `AWS_KMS_KEY_ID=<new>`,
-      `AWS_KMS_PREVIOUS_KEY_IDS=<old>` (omit it when coming from the local KEK; keep `MASTER_KEY`). New secrets use the new key,
-      old ones still decrypt.
-   2. Rehearse: `pnpm kek:rewrap --dry-run` decrypts everything that would move (proving it can be read) and writes nothing.
-      Try one tenant first: `pnpm kek:rewrap --tenant=<uuid>`.
-   3. Run `pnpm kek:rewrap`. It re-encrypts `payment_credentials` and `checkout_requests` secrets with the current KEK, one
-      tenant-scoped transaction per batch (`--batch-size`, default 100), as the runtime role. It is **idempotent** (rows already
-      on the current KEK are skipped), **resumable** (`--after=<last tenant id printed>`), never overwrites a row that changed
-      meanwhile (reported as a conflict: run again) and prints counts and row ids only. It exits 1 if any secret could not be
-      read (e.g. its old KEK is not configured).
-   4. Verify with a second `--dry-run` (0 left) and `pnpm run doctor`. Only then remove `AWS_KMS_PREVIOUS_KEY_IDS` (and, when
-      coming from the local KEK, rotate `MASTER_KEY`, which then only affects 30-minute preview links) and disable the old key.
-3. *Emergency* (key suspected compromised): create a new key, deploy as in step 1, run the rewrap, then disable the old key.
-   Gateway keys themselves must also be rotated at the provider if the secrets may have been exposed.
+- `MASTER_KEY` (32 bytes, base64) is the only key-encryption key and is **required in every environment, production
+  included**; `MASTER_KEY_ID` (default `local-1`) names it. It also derives the theme preview signing key.
+- Ciphertexts record the id of the KEK that wrapped them (`v1.<kekId>....`). Decryption is routed by that id.
+- **The key lives in the process environment.** Anyone who can read both the API's environment and the database can decrypt
+  every tenant's gateway keys and webhook secrets. Protect the host and its `.env`, and keep a backup of `MASTER_KEY` apart
+  from the database backups: losing it means losing every stored gateway key and webhook secret, and changing it without a
+  migration makes the existing secrets unreadable.
+- Failures: a wrong tenant/purpose or a corrupted blob is a `DecryptionError`; a key provider failure is a
+  `KeyManagementError` (503 `key_service_unavailable`, reported to Sentry). Neither carries key material.
+- The removed variables `KEK_PROVIDER`, `AWS_KMS_KEY_ID`, `AWS_KMS_PREVIOUS_KEY_IDS`, `AWS_REGION` and `ALLOW_LOCAL_KEK` are
+  no longer read; if still set, the API reports them as deprecated at boot and keeps starting.
+- `pnpm kek:rewrap` is kept for a future key provider: with a single key there is nothing to rewrap to.
 
 ### Versioning
 
 Dashboard and public endpoints live under **`/v1`** (`API_PREFIX`; all paths in this README are relative to it). Operational
-URLs configured elsewhere stay unversioned: `GET /health`, `/health/live`, `/health/ready`, `/metrics`, `/webhooks/*` (Clerk,
+URLs configured elsewhere stay unversioned: `GET /health`, `/health/live`, `/health/ready`, `/webhooks/*` (Clerk,
 Pagar.me, Evolution, Stripe), and so do `/mcp` and `/.well-known/oauth-protected-resource/mcp`
 (their URLs are fixed by the OAuth discovery standard; see [Authenticated MCP](#authenticated-mcp-oauth-via-clerk)); they are listed once in `UNVERSIONED_ROUTES`. Breaking changes will ship under a new prefix.
 
@@ -301,7 +258,7 @@ A store whose Pagar.me credentials are a **sandbox key** is in *test mode*: its 
 or toward the platform fee, and everything visible says so. Tenants only use production, so this is how they rehearse a purchase.
 
 - **Credential mode.** When gateway credentials are saved (`PUT /stores/:id/payment-credentials/pagarme`) a non-secret `mode` is
-  derived from the key and stored next to the encrypted secret (`payment_credentials.mode`, migration `0024`): **`test` when the
+  derived from the key and stored next to the encrypted secret (`payment_credentials.mode`): **`test` when the
   trimmed key starts with the lowercase `sk_test_`** (exactly what the Pagar.me adapter sends to the sandbox host), **`live` for
   anything else** (other letter cases, odd prefixes and unknown shapes are live). Saving again recomputes it. `GET`/`PUT` of the credentials
   return `mode` (`null` while not configured); the key is never returned. The audit entry `gateway_credentials.saved` records
@@ -369,7 +326,7 @@ architecture is ready for real carrier integrations without touching a use case.
   Rapidão Cometa, Jamef, Mercado Envios, DHL, FedEx, UPS and `outro`. Each entry has a tracking-link template, a landing page,
   a tracking-code regular expression and whether the code is upper-cased. `GET /v1/carriers` lists them for the UI
   (`code`, `displayName`, `trackingUrlTemplate`, `landingPageUrl`, `codePattern`, `codeExample`, `capabilities`).
-- **`carrierCode`** (optional, migration `0018`) next to the free-text `carrier`. Sending a `carrierCode` fills the name when none is
+- **`carrierCode`** (optional) next to the free-text `carrier`. Sending a `carrierCode` fills the name when none is
   typed. A free-text name that exactly matches a known carrier (accent/case-insensitive, e.g. "Sedex") is treated as that carrier.
 - **Tracking code rules**: on write, the code is normalized (spaces removed, upper-cased where the carrier uses capitals) and checked
   against the carrier's format. A wrong format is a `400` that shows an example; `"force": true` saves it anyway (formats vary).
@@ -450,12 +407,12 @@ to `uploadUrl`** with exactly those `headers` (file bytes never pass through thi
     signed upload URL (valid 2 hours; raw `PUT` with `Content-Type` and a one-year `Cache-Control`), objects are checked/deleted with `HEAD`/`DELETE /object/<bucket>/<key>`. Create the bucket
     (`STORAGE_BUCKET`, default `ponteguai-public`) as **public** with `allowed_mime_types` = the four image types and `file_size_limit` = `UPLOAD_MAX_BYTES`:
     a signed upload URL fixes the object path but not its type or size, so the bucket is what enforces them (`pnpm run doctor` checks it).
-    `STORAGE_PUBLIC_BASE_URL` puts a CDN in front of the bucket (public URLs are then built on it). Allow the storage host in the storefront's
+    Allow the storage host in the storefront's
     image configuration (`IMAGE_OPTIMIZE_HOSTS` / `next.config` `images.remotePatterns`).
   - `local` (development only, refused when `NODE_ENV=production`): files are written to `STORAGE_LOCAL_DIR` (`./.uploads`, git-ignored) and the
     upload target and the public file route are `PUT|GET /v1/dev-uploads/<key>`, with an HMAC-signed, 10-minute grant bound to key, type and size; the
     bytes must match the declared image type; files are served with `nosniff` and a locked-down CSP. Those routes answer 404 when another provider is active.
-- No per-plan storage quota: the `EntitlementChecker` only counts rows (stores, members), and storage usage is not tracked per tenant yet
+- No per-plan storage quota: the `EntitlementChecker` counts rows and monthly AI usage (see [Billing](#billing-stripe-plans-in-the-database-subscription--revenue-fee)), but storage usage is not tracked per tenant yet
   (that needs an object inventory). The per-store ticket rate limit and the size cap are the guards for now.
 
 #### Shipment e-mails to buyers
@@ -535,12 +492,11 @@ issues and renews the certificates once the tenant has set their DNS.
 | `VERCEL_API_TOKEN` | Vercel access token with access to the project (sent as `Authorization: Bearer`; never logged or returned) |
 | `VERCEL_PROJECT_ID` | The storefront project (id or name) that holds the tenant domains |
 | `VERCEL_TEAM_ID` | Optional: the team that owns the project (`teamId` query parameter) |
-| `VERCEL_API_URL` | Optional, tests and fakes only (default `https://api.vercel.com`) |
 
-`VERCEL_API_TOKEN` and `VERCEL_PROJECT_ID` are set together or not at all (the API refuses to boot otherwise; `VERCEL_TEAM_ID` /
-`VERCEL_API_URL` need them). Without them **outside production** the `development` adapter is used (nothing is registered anywhere:
+`VERCEL_API_TOKEN` and `VERCEL_PROJECT_ID` are set together or not at all (the API refuses to boot otherwise; `VERCEL_TEAM_ID`
+needs them). Without them **outside production** the `development` adapter is used (nothing is registered anywhere:
 adding leaves the domain `pending` and the next `verify` marks it `active`, which is also how a test or an e2e stack activates a
-domain; point `VERCEL_API_URL` at a fake Vercel server to exercise the real adapter instead, `modules/domains/infrastructure/testing/fake-vercel.ts` is one).
+domain; the e2e stack redirects `api.vercel.com` to a fake Vercel server to exercise the real adapter instead, `modules/domains/infrastructure/testing/fake-vercel.ts` is one).
 In production without them custom domains answer `422` ("not enabled on this deployment").
 
 **Domain response** (`GET /stores/:storeId/domains`, `POST /stores/:storeId/domains` -> 201, `POST .../domains/:domainId/verify`):
@@ -591,7 +547,9 @@ fields, values outside the allowed lists and markup in texts are rejected, and t
   `GET /public/stores/:slug`. An outdated stored theme is ignored on read.
 - `POST /stores/:id/theme/suggest` asks the model for up to 3 designs from a description, up to 3 images (data URLs, sniffed
   and size-limited) and/or a reference URL. Nothing is saved until the owner applies one. Needs `stores:manage`, is
-  limited per tenant per hour (`DESIGN_AI_PER_HOUR`) and does not hold a database transaction while the model works.
+  limited per tenant per hour (`DESIGN_AI_PER_HOUR`, a platform-wide cost guard) and per **plan** per calendar month
+  (`designRunsPerMonth`; only a run that returned suggestions counts, `402 plan_limit_reached` when used up) and does not hold a
+  database transaction while the model works.
 - The reference URL reader is hardened against SSRF: https only, default port, no credentials, DNS answers must all be
   public addresses (the connection uses the address that was checked), every redirect hop is re-validated, strict timeouts
   and size caps. Page text is passed to the model as untrusted data. Instagram/Facebook usually block automatic reading:
@@ -608,7 +566,12 @@ fields, values outside the allowed lists and markup in texts are rejected, and t
 ### WhatsApp agents
 
 Channels run on an Evolution API deployment (Baileys or the official Cloud API); the API creates the instance and
-registers its own webhook with a per-channel secret. Agents have a custom prompt, a model, a temperature and a list of
+registers its own webhook with a per-channel secret. With Evolution's own global key (`EVOLUTION_API_KEY`) instances are
+named `ch-<id>`. On a **shared Evolution behind a gatekeeper** (project keys), set `EVOLUTION_INSTANCE_PREFIX` (e.g.
+`ponteguai-`) and use the project key as `EVOLUTION_API_KEY`: instances are created, connected and deleted through
+`<EVOLUTION_API_URL>/gatekeeper` and named `<prefix><id>`; the instance's own token (returned at creation, never exposed) is
+stored encrypted in `channels.instance_token_ciphertext`) and used to set the webhook, read the state and
+send messages. `doctor` proves the project key with an instance that does not exist. Agents have a custom prompt, a model, a temperature and a list of
 enabled tools (`search_catalog`, `quote_cart`, `create_order`, `get_order_status`, `request_custom_order`,
 `handoff_to_human`).
 
@@ -618,7 +581,7 @@ enabled tools (`search_catalog`, `quote_cart`, `create_order`, `get_order_status
   requests**; staff price and approve them (`POST /order-requests/:id/approve`), which creates the real order.
 - A person answering (`POST /conversations/:id/messages`) takes the conversation over; `PATCH /conversations/:id`
   hands it back. Limits: 30 agent replies per conversation per hour, then it is handed to a person.
-- Replies are produced asynchronously by a **durable Postgres queue** (`ai_jobs`, migration `0013`). The inbound webhook stores
+- Replies are produced asynchronously by a **durable Postgres queue** (`ai_jobs`). The inbound webhook stores
   the message and enqueues the turn **in the same transaction**, so a restart can never lose it. At most one job is queued per
   conversation (partial unique index); every further message pushes its `run_after` forward by `AI_DEBOUNCE_MS` (debounce,
   capped at 2 minutes after the first message). A worker started with the API (`AI_WORKER_CONCURRENCY`, `AI_WORKER_POLL_MS`
@@ -635,21 +598,37 @@ enabled tools (`search_catalog`, `quote_cart`, `create_order`, `get_order_status
 ### Billing (Stripe): plans in the database, subscription + revenue fee
 
 Tenants pay the platform through Stripe (`billing` module, off unless `STRIPE_SECRET_KEY` + `STRIPE_WEBHOOK_SECRET` + `APP_URL` are set). **The plans live in the
-database** (tables `billing_plans` and `billing_plan_prices`, migration `0025`) and are managed by the **platform admin** through `/v1/admin/billing/plans` (see
+database** (tables `billing_plans` and `billing_plan_prices`) and are managed by the **platform admin** through `/v1/admin/billing/plans` (see
 [Platform admin](#platform-admin-back-office-api)); the former `BILLING_PLANS` and `BILLING_TRIAL_DAYS` variables are gone (if still set, the API logs one warning at boot and
-ignores them). A plan has a `key` (immutable slug, also what `subscriptions.plan_key` stores), name, description, the **fee** (`feeBps`), **limits** (`stores`, `members`; `null` =
+ignores them). A plan has a `key` (immutable slug, also what `subscriptions.plan_key` stores), name, description, the **fee** (`feeBps`), six **limits** (see below; `null` =
 unlimited), **trial days** (the trial of a tenant's *first* subscription), `sortOrder`, a status (`active | archived`) and its **prices**. Exactly one plan is the **default**
 (seeded by the migration as `default` / "Padrão": fee 0, unlimited, trial 0): it applies to every tenant without an entitled subscription, never has a price and can be edited but
-never created, archived or deleted. Tenants' subscriptions themselves stay in Stripe (Checkout and the Billing Portal). This is separate from the tenants' own Pagar.me keys: the
+never created, archived or deleted. The fee is added to the renewal invoice of a **subscription**, so a tenant on the default plan (no subscription, no invoice) is never charged
+it: give the default plan restrictive limits instead (it is what a tenant falls back to after a trial or a cancellation). Tenants' subscriptions themselves stay in Stripe (Checkout and the Billing Portal). This is separate from the tenants' own Pagar.me keys: the
 platform never touches its tenants' sales money. Without Stripe configured nothing changes: no limits are enforced and every tenant behaves as on an unlimited plan.
+
+- **The six limits** (every key must be sent on create and update, so an omission can never mean "unlimited"):
+
+  | Key | Counts | Enforced when |
+  |---|---|---|
+  | `stores`, `members` | rows that exist (members include pending invitations) | creating a store, inviting a member |
+  | `channels` | WhatsApp numbers (channels) that exist | creating a channel |
+  | `agents` | AI agents that exist | creating an agent |
+  | `aiRepliesPerMonth` | messages the AI agents sent (outgoing `agent` messages) in the calendar month | before each AI turn |
+  | `designRunsPerMonth` | AI design generations that returned suggestions (`design_runs`) in the calendar month | before each design suggestion |
+
+  The monthly ones count the **calendar month in Brazil (UTC-3)**: they start over at 00:00 on the 1st, whatever the subscription's renewal day. When a tenant is out of
+  `aiRepliesPerMonth`, the agent does not call the model: it tells the customer a person will continue, **hands the conversation to a human** (`status = human`) and the staff gets
+  the usual "atendimento humano necessário" e-mail with the reason; a person can still answer from the dashboard. Staff can put the conversation back to `ai`, but until the
+  next month (or a plan with more replies) it will hand off again.
 
 - **Prices and grandfathering.** Stripe prices are immutable, so a price change creates a **new Stripe price** on the plan's product and **retires** the old one (`billing_plan_prices.status =
   retired`, also deactivated in Stripe). A plan has at most one `current` price; the retired ones stay attached to it. **Subscribers keep the price they have** (grandfathered) and still
-  resolve to their plan through it (the subscription remembers its `stripe_price_id`; rows that predate migration `0025` count at the plan's oldest price until their next Stripe
+  resolve to their plan through it (the subscription remembers its `stripe_price_id`; rows that predate the plans tables count at the plan's oldest price until their next Stripe
   sync). New checkouts always use the current price. The estimated MRR in the admin overview uses the price each subscriber actually pays.
 - **When an edit applies.** `feeBps` is read from the plan **when the renewal invoice is created** (`invoice.created`, or at the final settlement), so an edit applies from the **next
   renewal invoice of every subscriber** (the change is not retroactive: revenue already earned is billed at the rate in force when the invoice is created). **Limits** apply at once to
-  *new additions* and nothing is ever deleted: a plan lowered below current usage only blocks new stores/members. `trialDays` applies to first subscriptions started after the edit.
+  *new additions* and nothing is ever deleted: a plan lowered below current usage only blocks new stores, members, channels and agents (and further AI use this month). `trialDays` applies to first subscriptions started after the edit.
   **Archiving** hides a plan from new subscribers and refuses it at checkout, but its existing subscribers keep it (fee, limits, price). Plans are never hard-deleted.
 - **Cache.** Plans are read through a `PlanCatalog` with a **30 s in-memory cache** that is invalidated by every write made *on the same instance*. With several API instances another
   instance can serve a stale plan for up to 30 s (it matters only for limits and the list shown to tenants: the fee is always re-read from the database when an invoice is created, and
@@ -677,8 +656,9 @@ platform never touches its tenants' sales money. Without Stripe configured nothi
 - Webhooks (`POST /webhooks/stripe`) are verified with the signing secret, and state is always re-read from Stripe, so
   late or out-of-order events cannot move a subscription backwards. Processing is transactional: a failure rolls
   back and Stripe retries.
-- **Limits** are enforced when creating stores and inviting members (HTTP 402 `plan_limit_reached`); pending
-  invitations hold a seat. `past_due` keeps the paid plan while Stripe retries the card; after cancellation the tenant
+- **Limits** are enforced when creating stores, WhatsApp channels and AI agents, inviting members and running the design studio
+  (HTTP 402 `plan_limit_reached`; pending invitations hold a seat), and before each AI reply (see *The six limits*). `GET /billing` returns
+  `usage` (`stores`, `members`, `channels`, `agents`, `aiReplies`, `designRuns`) and `monthlyPeriod` (`start`, `end`: the month the monthly counters belong to). `past_due` keeps the paid plan while Stripe retries the card; after cancellation the tenant
   falls back to the default plan, and nothing is deleted: only new additions are blocked.
 - **Stripe setup**: a webhook endpoint with the events listed in `.env.example`, and the Billing Portal enabled (plan switching, cancellation). You do **not** create prices by hand
   any more: `POST /v1/admin/billing/plans` with `monthlyPriceCents` creates the Stripe Product and a monthly BRL Price itself (idempotency keys derived from the plan id and the
@@ -720,7 +700,7 @@ the same application use cases as the dashboard, inside the same TenantTransacti
 2. **Clerk Dashboard**: *Agents → MCP servers* → add the **full MCP URL** (`MCP_RESOURCE_URL`); turn **"Include Audience"** on (tokens then carry `aud` = that URL: the API rejects any token that does not); clients send the `resource`
    parameter (RFC 8707; current MCP clients do); set the OAuth **refresh-token grace period to 30 s**. Cloud connectors and the Dashboard checks call the URL from the internet, so it must be a **public HTTPS** address.
 3. **Infra**: route `/mcp` and `/.well-known/oauth-protected-resource/mcp` of the API host **unmodified** (same path, `Host` header preserved, no extra auth layer, no response buffering that breaks JSON); set `TRUST_PROXY_HOPS`.
-4. **Each company opts in**: `tenants.ai_access_enabled` (migration `0022`) is **false** by default. The **owner** turns it on in the dashboard (`GET/PATCH /v1/tenants/:id/ai-access`, permission `ai_access:manage`, owner only, audited
+4. **Each company opts in**: `tenants.ai_access_enabled` is **false** by default. The **owner** turns it on in the dashboard (`GET/PATCH /v1/tenants/:id/ai-access`, permission `ai_access:manage`, owner only, audited
    `tenant.ai_access_changed`). While it is off every tool except `whoami` / `list_tenants` answers `ai_access_disabled` ("AI access is disabled for this company; the owner can enable it in the dashboard").
 
 Why not `@clerk/mcp-tools`: it is ESM-only (this app compiles to CommonJS with `moduleResolution: node10`, so its types do not resolve and `require(esm)` needs Node >= 22.12), reads `CLERK_PUBLISHABLE_KEY` from `process.env` for its metadata
@@ -795,7 +775,7 @@ the configured one → `421` (DNS rebinding). The metadata (`GET /.well-known/oa
 CORS on both routes: any origin, **no credentials** (bearer only, never cookies), `Access-Control-Expose-Headers: WWW-Authenticate, Mcp-Session-Id`, requested headers (`Mcp-Method`, `Mcp-Name`, ...) are reflected when they are a plain header list.
 These routes are outside `/v1` and outside the OpenAPI/audit drift tests on purpose (`UNVERSIONED_ROUTES`, `NOT_DASHBOARD` and `OUTSIDE_V1` in the tests state why): this section is their documentation.
 
-**Audit and observability**: every change goes through the use cases' own audit path with `actor_type = mcp` (migration `0022` widens the check), `actor_id` = the Clerk user id, `actor_label` = `<masked e-mail or user id> via <client id>` and the tool in the summary
+**Audit and observability**: every change goes through the use cases' own audit path with `actor_type = mcp` (the audit check allows it), `actor_id` = the Clerk user id, `actor_label` = `<masked e-mail or user id> via <client id>` and the tool in the summary
 (`... [MCP tool: update_product]`). Logs: one `mcp tool call` line per call with tool, company, user, client id, duration and outcome (**never arguments or buyer text**). Metrics: `ponteguai_mcp_tool_calls_total{tool,outcome}` and
 `ponteguai_mcp_tool_duration_seconds{tool}` (bounded labels; unknown tool names are `unknown`).
 
@@ -833,7 +813,7 @@ CORS, Host check, kill switch, the official SDK client) and `mcp.integration.tes
 
 ## Audit log
 
-Every state change made through the dashboard API, by a provider webhook or by the platform's staff writes an entry to `audit_logs` (migration `0020`):
+Every state change made through the dashboard API, by a provider webhook or by the platform's staff writes an entry to `audit_logs`:
 `occurred_at`, `actor_type` (`user | platform_admin | system | webhook | mcp`), `actor_id`, `actor_label` (a snapshot: name or masked e-mail), `action` (dotted, e.g.
 `order.refund.requested`), `entity_type`/`entity_id`, `summary`, `changes`, `store_id`, `request_id`, `ip`, `user_agent` (truncated). `tenant_id` is NULL only for platform-level events.
 
@@ -869,7 +849,7 @@ or any request header. The API is always mounted; per request: no or invalid ses
 that sends **`x-tenant-id`** `400` (admins never act inside a tenant, there is **no impersonation by design**). The routes are rate limited per IP (120/min, fails closed), reading a specific
 tenant is audited (`admin.tenant.viewed`, in the tenant's own trail), and every write is audited with `actor_type = platform_admin`.
 
-- **How it checks.** After the normal Clerk JWT verification gives the user id, the API calls Clerk's Backend API, `GET {CLERK_API_URL or https://api.clerk.com}/v1/users/{userId}` with
+- **How it checks.** After the normal Clerk JWT verification gives the user id, the API calls Clerk's Backend API, `GET https://api.clerk.com/v1/users/{userId}` with
   `Authorization: Bearer <CLERK_SECRET_KEY>` (`@clerk/backend` `users.getUser`), and tests `publicMetadata.role === "admin"` with strict string equality (`"Admin"`, `["admin"]`,
   `{ "name": "admin" }`, numbers, other roles: not admins). Answers are **cached per user for 30 s, positive and negative** (bounded to 1000 users; concurrent requests share one lookup).
 - **Fail closed.** If Clerk cannot answer (HTTP error, `429`, a lookup slower than 3 s) the request is **denied with `503 service_unavailable`** (not a 404: the caller is already a verified
@@ -877,7 +857,7 @@ tenant is audited (`admin.tenant.viewed`, in the tenant's own trail), and every 
 - **Making someone an admin.** Clerk Dashboard > **Users** > the person > **Public metadata** > `{ "role": "admin" }` (**never** "Unsafe metadata"). No redeploy: it takes effect within
   30 s (cache), and removing it revokes access within 30 s. Anyone who can edit users in the Clerk Dashboard can create admins, so keep the Dashboard seats few, and use a **Clerk application
   dedicated to Ponteguai**: a Clerk instance shared with another product would share the `role` too.
-- `CLERK_API_URL` (optional, https in production) points the lookup at another Clerk Backend API; tests and e2e use a fake (`src/modules/identity/infrastructure/testing/fake-clerk.ts`). The
+- The adapter takes the Clerk Backend API address as a constructor option, so tests use a fake (`src/modules/identity/infrastructure/testing/fake-clerk.ts`); the e2e stack redirects `api.clerk.com` to it. The
   former `PLATFORM_ADMIN_USER_IDS` is removed (if still set, one warning at boot: ignored).
 
 | Route | What |
@@ -893,8 +873,8 @@ tenant is audited (`admin.tenant.viewed`, in the tenant's own trail), and every 
 | `GET /v1/admin/refunds?status` | refunds across tenants (default `pending`, oldest first, `X-Total-Count`; `resolvable` = pending for 15+ minutes) |
 | `POST /v1/admin/refunds/:id/resolve` | `{ "outcome": "succeeded" \| "failed", "note" }`: closes a refund stuck in `pending` (see [Refunds](#refunds-pagarme-with-the-tenants-own-key)); audited `admin.refund.resolved` |
 | `GET /v1/admin/billing/plans`, `GET .../plans/:id` | every plan (archived included) with `prices` (current first, then retired) and `subscribers` per plan and per price (entitled subscriptions; `null` for the default plan); `X-Total-Count` |
-| `POST /v1/admin/billing/plans` | `{ key, name, description?, feeBps, limits: { stores, members }, trialDays?, sortOrder?, monthlyPriceCents \| stripePriceId }` (exactly one of the last two; optional `Idempotency-Key`): `201` with the plan. `monthlyPriceCents` creates the Stripe Product and monthly BRL Price; `stripePriceId` adopts and validates an existing one. `409` duplicate key or price, `422 billing_not_configured` without Stripe. Audited `admin.billing.plan.created` |
-| `PATCH /v1/admin/billing/plans/:id` | `{ name?, description?, feeBps?, limits?, trialDays?, sortOrder? }` (the `key` is immutable; the default plan has no trial). Audited `admin.billing.plan.updated` |
+| `POST /v1/admin/billing/plans` | `{ key, name, description?, feeBps, limits: { stores, members, channels, agents, aiRepliesPerMonth, designRunsPerMonth }, trialDays?, sortOrder?, monthlyPriceCents \| stripePriceId }` (all six limits required, `null` = unlimited; exactly one of the last two; optional `Idempotency-Key`): `201` with the plan. `monthlyPriceCents` creates the Stripe Product and monthly BRL Price; `stripePriceId` adopts and validates an existing one. `409` duplicate key or price, `422 billing_not_configured` without Stripe. Audited `admin.billing.plan.created` |
+| `PATCH /v1/admin/billing/plans/:id` | `{ name?, description?, feeBps?, limits?, trialDays?, sortOrder? }` (`limits`, when sent, replaces all six: send every key; the `key` is immutable; the default plan has no trial). Audited `admin.billing.plan.updated` |
 | `POST /v1/admin/billing/plans/:id/price` | `{ monthlyPriceCents }`: new Stripe price, the old one retired but kept by its subscribers; answers `{ plan, subscribersOnRetiredPrices, portalSync: "done" \| "manual" }`. Audited `admin.billing.plan.price_changed` |
 | `POST /v1/admin/billing/plans/:id/archive` / `unarchive` | archived plans cannot be chosen by new subscribers but keep serving theirs; the default plan cannot be archived (`422`). Audited `admin.billing.plan.archived` / `unarchived`. There is no delete |
 
@@ -904,7 +884,7 @@ Plan writes call Stripe first (idempotent), then write the plan, its prices and 
 Gaps, on purpose: **Stripe webhook failures are not listed**, because the platform only records the events it processed (`webhook_events`), not the ones that failed. Fee periods have no
 `failed` status either, hence `overdue`.
 
-**Suspension** (`tenants.status`, migration `0021`): the dashboard API answers `403 tenant_suspended` (except `GET /billing`), the storefront, the order pages and the custom domains of its stores
+**Suspension** (`tenants.status`): the dashboard API answers `403 tenant_suspended` (except `GET /billing`), the storefront, the order pages and the custom domains of its stores
 answer 404 (resolution joins the tenant), checkout is blocked, the AI worker does not claim its jobs (they wait and run again when reinstated), buyer e-mails are skipped and nothing about
 Stripe billing changes. It is reversible and the reason is kept in the audit log. Database side: the runtime role may update only the four suspension columns, a trigger refuses to change them
 outside the system scope, and the admin queries read through narrow system-scope `SELECT` policies (`tenants`, `billing_fee_periods`, `refunds` were added; the rest existed): without the
@@ -928,12 +908,12 @@ system flag a session still sees nothing outside its own tenant (proved in the d
   uncaught exceptions are reported; validation and other domain errors (4xx), expected provider failures and HTTP exceptions are not.
   `beforeSend` drops bodies, cookies, query strings and personal data (keeps the user id) and scrubs every string; `sendDefaultPii`
   is off.
-- **Metrics** (`prom-client`): `GET /metrics`, protected by `Authorization: Bearer <METRICS_TOKEN>` (404 when the token is not
-  configured, 401 when wrong). `ponteguai_http_request_duration_seconds{method,route,status_class}`, Node process metrics,
+- **Metrics** (`prom-client`): collected in memory (and asserted by the tests) but **not exposed**: there is no `/metrics` endpoint and no token
+  variable (`METRICS_TOKEN` is ignored with a warning). Series: `ponteguai_http_request_duration_seconds{method,route,status_class}`, Node process metrics,
   `ponteguai_db_pool_connections{state}`, `ponteguai_ai_jobs{status}` and `ponteguai_ai_jobs_oldest_age_seconds{status}`,
   `ponteguai_ai_job_attempts_total{outcome}`, `ponteguai_mcp_tool_calls_total{tool,outcome}` and `ponteguai_mcp_tool_duration_seconds{tool}` (MCP tool calls), `ponteguai_provider_calls_total{provider,outcome}` and
   `ponteguai_provider_call_duration_seconds{provider}` for `llm`, `stripe`, `pagarme`, `evolution`, `vercel` and `email_<provider>`.
-  Labels are bounded (no tenant, user or order ids). Expose it to your scraper only, not publicly.
+  Labels are bounded (no tenant, user or order ids).
 - **Health**: `GET /health/live` (and the alias `GET /health`) says the process is up and touches nothing else. `GET /health/ready`
   checks the database (`select 1`, bounded by `HEALTH_CHECK_TIMEOUT_MS`), Redis when configured, and that every migration shipped with
   this build is applied; answers 200/503 with per-check `status`, `latencyMs` and a short `detail` (error code or class: never
@@ -982,10 +962,8 @@ registration, with the exact Clerk Dashboard steps printed as hints, no secrets)
    `{ "url": "/object/upload/sign/<bucket>/<key>?token=<jwt>" }` (valid 2 hours). It returns `uploadUrl = {SUPABASE_URL}/storage/v1` + that url and the headers the browser
    must send: `Content-Type: <mime>` and `Cache-Control: max-age=31536000` (keys are random and objects never change). The browser does `PUT uploadUrl` with the **raw
    file as the body**. The service key never leaves the API, and `x-upsert` is not sent, so an upload cannot overwrite an existing object.
-5. **CORS**: Supabase Storage answers any origin by default, so uploads from the dashboard work without configuration. If you put a CDN or proxy in front of the bucket
-   (`STORAGE_PUBLIC_BASE_URL` for reads, or a custom domain for the API), it must pass `PUT` and `OPTIONS` and allow the request headers `content-type` and `cache-control`
-   (add `x-upsert` only if you ever enable overwrites).
-6. **Reads, CDN and image transforms**: public URLs are `<STORAGE_PUBLIC_BASE_URL or {SUPABASE_URL}/storage/v1/object/public/<bucket>>/<key>`. Storefronts that use
+5. **CORS**: Supabase Storage answers any origin by default, so uploads from the dashboard work without configuration.
+6. **Reads and image transforms**: public URLs are `{SUPABASE_URL}/storage/v1/object/public/<bucket>/<key>`. Storefronts that use
    `next/image` must allow that host (`images.remotePatterns` / `IMAGE_OPTIMIZE_HOSTS`); Supabase image transformations (`/render/image/...`) are a paid feature and are
    not used by this API: either let Next optimize the images or serve them as they are.
 7. **Cleanup of orphans** (uploads that were never saved, or replaced): `pnpm storage:sweep` is a **dry run** by default: it lists the bucket (`POST /object/list/<bucket>`, folders
@@ -1011,8 +989,7 @@ registration, with the exact Clerk Dashboard steps printed as hints, no secrets)
 - LGPD data export and deletion endpoints for customers do not exist yet.
 - Delivery of AI turns is at-least-once (see the queue notes above): a crash between sending a WhatsApp reply and recording it
   can repeat that reply. Dead jobs need a person (the staff alert says so); there is no dashboard view of the queue yet.
-- Redis (rate limiting) and AWS KMS were verified against fakes (the Lua script runs on an in-process Redis implementation, the KMS
-  adapter on a fake that enforces the encryption context), not against live services: run `pnpm run doctor` against real ones before go-live.
+- Redis (rate limiting) was verified against a fake (the Lua script runs on an in-process Redis implementation), not against a live service: run `pnpm run doctor` against a real one before go-live.
 - E-mail links assume dashboard routes `/invite`, `/orders`, `/order-requests` and `/conversations` under `APP_URL`; adjust
   them in `email-notifiers.ts` / the notifiers when the dashboard is built. Pagar.me, Evolution and the SMTP
   providers' own APIs were not exercised against live accounts (SMTP delivery is tested against a local SMTP server).

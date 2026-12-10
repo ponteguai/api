@@ -2,6 +2,8 @@ import { Inject, Logger, Module, type BeforeApplicationShutdown, type OnApplicat
 import { randomBytes } from 'node:crypto';
 import { hostname } from 'node:os';
 import { STAFF_ALERTS, type StaffAlerts } from '../../shared/application/staff-alerts.port';
+import { SECRET_VAULT, type SecretVault } from '../../shared/application/secret-vault.port';
+import { ENTITLEMENT_CHECKER, type EntitlementChecker } from '../../shared/application/entitlements.port';
 import { TENANT_TRANSACTION_RUNNER, type TenantTransactionRunner } from '../../shared/application/tenant-transaction-runner.port';
 import { ENV, type Env } from '../../shared/infrastructure/config/env';
 import { MetricsService } from '../../shared/infrastructure/observability/metrics';
@@ -19,6 +21,7 @@ import { STORE_REPOSITORY, type StoreRepository } from '../tenancy/application/p
 import { TenancyModule } from '../tenancy/tenancy.module';
 import { AgentToolbox, RunAgentTurn } from './application/agent-runtime';
 import { AiJobWorker } from './application/ai-job-worker';
+import { VaultInstanceTokens, type InstanceTokens } from './application/instance-tokens';
 import { HandleEvolutionWebhook } from './application/inbound-use-cases';
 import {
   ApproveOrderRequest,
@@ -76,6 +79,7 @@ import { OpenAiCompatibleProvider } from './infrastructure/openai-provider';
 
 type Runner = TenantTransactionRunner;
 const AI_JOB_WORKER = Symbol('AiJobWorker');
+const INSTANCE_TOKENS = Symbol('InstanceTokens');
 const logger = new Logger('Assistant');
 // Never log message contents or phone numbers. Connection failures often have an empty message: keep the class and code.
 const describeError = (error: unknown): string => {
@@ -98,9 +102,15 @@ const log = (message: string, error?: unknown) => logger.error(error === undefin
       inject: [ENV, MetricsService],
       useFactory: (env: Env, metrics: MetricsService): MessagingGateway =>
         env.EVOLUTION_API_URL && env.EVOLUTION_API_KEY
-          ? new EvolutionGateway({ baseUrl: env.EVOLUTION_API_URL, apiKey: env.EVOLUTION_API_KEY, fetch: metrics.instrumentFetch('evolution') })
+          ? new EvolutionGateway({
+              baseUrl: env.EVOLUTION_API_URL,
+              apiKey: env.EVOLUTION_API_KEY,
+              instancePrefix: env.EVOLUTION_INSTANCE_PREFIX,
+              fetch: metrics.instrumentFetch('evolution'),
+            })
           : new UnavailableMessagingGateway(),
     },
+    { provide: INSTANCE_TOKENS, inject: [SECRET_VAULT], useFactory: (vault: SecretVault): InstanceTokens => new VaultInstanceTokens(vault) },
     {
       provide: LLM_PROVIDER,
       inject: [ENV, MetricsService],
@@ -120,6 +130,7 @@ const log = (message: string, error?: unknown) => logger.error(error === undefin
       inject: [
         TENANT_TRANSACTION_RUNNER, AGENT_REPOSITORY, CHANNEL_REPOSITORY, CONVERSATION_REPOSITORY, STORE_REPOSITORY,
         LLM_PROVIDER, MESSAGING_GATEWAY, STORE_CATALOG_REPOSITORY, StorefrontCheckout, CUSTOMER_REPOSITORY, ORDER_REPOSITORY, ORDER_REQUEST_REPOSITORY, STAFF_ALERTS,
+        ENTITLEMENT_CHECKER, INSTANCE_TOKENS,
       ],
       useFactory: (
         runner: Runner,
@@ -135,9 +146,11 @@ const log = (message: string, error?: unknown) => logger.error(error === undefin
         orders: OrderRepository,
         orderRequests: OrderRequestRepository,
         alerts: StaffAlerts,
+        entitlements: EntitlementChecker,
+        tokens: InstanceTokens,
       ) =>
         new RunAgentTurn({
-          runner, agents, channels, conversations, stores, llm, gateway, log, alerts,
+          runner, agents, channels, conversations, stores, llm, gateway, log, alerts, entitlements, tokens,
           toolbox: (ctx, enabled) =>
             new AgentToolbox({ runner, catalog, checkout, customers, orders, orderRequests, conversations, alerts, log }, ctx, enabled),
         }),
@@ -179,21 +192,22 @@ const log = (message: string, error?: unknown) => logger.error(error === undefin
       useFactory: (runner: Runner, channels: ChannelRepository, agents: AgentRepository, conversations: ConversationRepository, queue: AiJobQueue) =>
         new HandleEvolutionWebhook(runner, channels, agents, conversations, queue),
     },
-    { provide: CreateAgent, inject: [TENANT_TRANSACTION_RUNNER, AGENT_REPOSITORY, AUDIT_LOGGER], useFactory: (r: Runner, a: AgentRepository, audit: AuditLogger) => new CreateAgent(r, a, undefined, audit) },
+    { provide: CreateAgent, inject: [TENANT_TRANSACTION_RUNNER, AGENT_REPOSITORY, AUDIT_LOGGER, ENTITLEMENT_CHECKER], useFactory: (r: Runner, a: AgentRepository, audit: AuditLogger, entitlements: EntitlementChecker) => new CreateAgent(r, a, undefined, audit, entitlements) },
     { provide: UpdateAgent, inject: [TENANT_TRANSACTION_RUNNER, AGENT_REPOSITORY, AUDIT_LOGGER], useFactory: (r: Runner, a: AgentRepository, audit: AuditLogger) => new UpdateAgent(r, a, undefined, audit) },
     { provide: ListAgents, inject: [TENANT_TRANSACTION_RUNNER, AGENT_REPOSITORY], useFactory: (r: Runner, a: AgentRepository) => new ListAgents(r, a) },
     { provide: DeleteAgent, inject: [TENANT_TRANSACTION_RUNNER, AGENT_REPOSITORY, AUDIT_LOGGER], useFactory: (r: Runner, a: AgentRepository, audit: AuditLogger) => new DeleteAgent(r, a, audit) },
     {
       provide: CreateChannel,
-      inject: [TENANT_TRANSACTION_RUNNER, CHANNEL_REPOSITORY, MESSAGING_GATEWAY, ENV, AUDIT_LOGGER],
-      useFactory: (r: Runner, c: ChannelRepository, g: MessagingGateway, env: Env, audit: AuditLogger) => new CreateChannel(r, c, g, env.PUBLIC_API_URL ?? null, undefined, audit),
+      inject: [TENANT_TRANSACTION_RUNNER, CHANNEL_REPOSITORY, MESSAGING_GATEWAY, ENV, AUDIT_LOGGER, ENTITLEMENT_CHECKER, INSTANCE_TOKENS],
+      useFactory: (r: Runner, c: ChannelRepository, g: MessagingGateway, env: Env, audit: AuditLogger, entitlements: EntitlementChecker, tokens: InstanceTokens) =>
+        new CreateChannel(r, c, g, env.PUBLIC_API_URL ?? null, undefined, audit, entitlements, tokens, env.EVOLUTION_INSTANCE_PREFIX ?? null),
     },
     { provide: ListChannels, inject: [TENANT_TRANSACTION_RUNNER, CHANNEL_REPOSITORY], useFactory: (r: Runner, c: ChannelRepository) => new ListChannels(r, c) },
     { provide: UpdateChannel, inject: [TENANT_TRANSACTION_RUNNER, CHANNEL_REPOSITORY, AUDIT_LOGGER], useFactory: (r: Runner, c: ChannelRepository, audit: AuditLogger) => new UpdateChannel(r, c, undefined, audit) },
     {
       provide: ConnectChannel,
-      inject: [TENANT_TRANSACTION_RUNNER, CHANNEL_REPOSITORY, MESSAGING_GATEWAY],
-      useFactory: (r: Runner, c: ChannelRepository, g: MessagingGateway) => new ConnectChannel(r, c, g),
+      inject: [TENANT_TRANSACTION_RUNNER, CHANNEL_REPOSITORY, MESSAGING_GATEWAY, INSTANCE_TOKENS],
+      useFactory: (r: Runner, c: ChannelRepository, g: MessagingGateway, tokens: InstanceTokens) => new ConnectChannel(r, c, g, undefined, tokens),
     },
     {
       provide: DeleteChannel,
@@ -212,8 +226,9 @@ const log = (message: string, error?: unknown) => logger.error(error === undefin
     },
     {
       provide: SendStaffMessage,
-      inject: [TENANT_TRANSACTION_RUNNER, CONVERSATION_REPOSITORY, CHANNEL_REPOSITORY, MESSAGING_GATEWAY, AUDIT_LOGGER],
-      useFactory: (r: Runner, c: ConversationRepository, ch: ChannelRepository, g: MessagingGateway, audit: AuditLogger) => new SendStaffMessage(r, c, ch, g, undefined, audit),
+      inject: [TENANT_TRANSACTION_RUNNER, CONVERSATION_REPOSITORY, CHANNEL_REPOSITORY, MESSAGING_GATEWAY, AUDIT_LOGGER, INSTANCE_TOKENS],
+      useFactory: (r: Runner, c: ConversationRepository, ch: ChannelRepository, g: MessagingGateway, audit: AuditLogger, tokens: InstanceTokens) =>
+        new SendStaffMessage(r, c, ch, g, undefined, audit, tokens),
     },
     {
       provide: SetConversationStatus,

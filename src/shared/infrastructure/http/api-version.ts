@@ -6,4 +6,4 @@ export const API_PREFIX = 'v1';
  * Prometheus) or fixed by a standard (the MCP endpoint and its RFC 9728 metadata document must
  * be found at the URLs the OAuth clients derive from the resource URL), so they must never need re-registering.
  */
-export const UNVERSIONED_ROUTES = ['health', 'health/*path', 'metrics', 'webhooks/*path', 'mcp', '.well-known/oauth-protected-resource/mcp'];
+export const UNVERSIONED_ROUTES = ['health', 'health/*path', 'webhooks/*path', 'mcp', '.well-known/oauth-protected-resource/mcp'];

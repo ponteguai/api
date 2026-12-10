@@ -28,7 +28,7 @@ English for code, identifiers, routes, commit messages, docs and API messages. B
 
 - **Every tenant table enables and forces RLS** with a tenant policy (a `*_system_read` policy only when truly needed). The runtime connects as `platform_app`, migrations run as the owner (`DATABASE_MIGRATION_URL`). Never add permissive policies or bypass the tenant scope.
 - Every endpoint is authorized (`@Permission`) and tenant-scoped. Platform admin = the Clerk user's `publicMetadata.role === "admin"` read through the Backend API (never from the token, a header or `unsafeMetadata`); non-admins get **404** on `/v1/admin/*`.
-- Secrets (gateway keys, webhook secrets, channel credentials) are written and read only through the secret vault (envelope encryption, KEK from `KEK_PROVIDER`); tokens and passwords are stored as hashes. Never add a column that stores them in plaintext.
+- Secrets (gateway keys, webhook secrets, channel credentials) are written and read only through the secret vault (envelope encryption, KEK from `MASTER_KEY`); tokens and passwords are stored as hashes. Never add a column that stores them in plaintext.
 - Webhooks: verify the signature first, then de-duplicate by event id, then process; return 5xx on processing failure so the provider retries.
 - Public routes are rate limited per client IP (`RateLimiter`); costly or money-moving routes fail **closed** when Redis is down, cheap reads fail open.
 - Never commit `.env*` files except `.env.example`.

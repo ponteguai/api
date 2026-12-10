@@ -19,7 +19,7 @@ import { AUDIT_ACTIONS, createdFields, fieldChanges } from '../modules/audit/dom
 import { DrizzleAuditLogger } from '../modules/audit/infrastructure/drizzle-audit';
 import { assertSellablePrice, auditShape, AUDIT_FIELDS, EDITABLE_FIELDS } from '../modules/billing/application/plan-admin-use-cases';
 import type { BillingGateway, PlanRepository } from '../modules/billing/application/ports';
-import { legacyPlansSchema, type LegacyPlan, type Plan } from '../modules/billing/domain/plans';
+import { LIMIT_KEYS, legacyPlansSchema, type LegacyPlan, type Plan } from '../modules/billing/domain/plans';
 import { DrizzlePlanRepository } from '../modules/billing/infrastructure/drizzle-plan-repository';
 import { StripeBillingGateway, stripeOptionsFromEnv } from '../modules/billing/infrastructure/stripe-gateway';
 import { loadEnv } from '../shared/infrastructure/config/env';
@@ -77,9 +77,9 @@ interface Prepared {
   productId: string | null;
 }
 
-/** The seeded default plan, as migration 0025 created it: the only state in which the import may still overwrite it. */
+/** The seeded default plan, as the baseline migration creates it: the only state in which the import may still overwrite it. */
 const isPristineDefault = (plan: Plan): boolean =>
-  plan.name === 'Padrão' && plan.feeBps === 0 && plan.limits.stores === null && plan.limits.members === null && plan.trialDays === 0;
+  plan.name === 'Padrão' && plan.feeBps === 0 && LIMIT_KEYS.every((key) => plan.limits[key] === null) && plan.trialDays === 0;
 
 /**
  * Loads the plans of an existing deployment (the old `BILLING_PLANS` value) into the database without creating anything in
@@ -116,7 +116,7 @@ export async function importBillingPlans(
   await runner.runAsSystem(async () => {
     const existing = await plans.listAll();
     const seeded = existing.find((plan) => plan.isDefault);
-    if (!seeded) throw new ImportPlansError('billing_plans has no default plan: run the migrations (0025) first');
+    if (!seeded) throw new ImportPlansError('billing_plans has no default plan: run the migrations first');
     const takenPrices = existing.flatMap((plan) => plan.prices.map((price) => ({ planKey: plan.key, stripePriceId: price.stripePriceId })));
 
     const legacyDefault = legacy.find((plan) => plan.stripePriceId === null)!;

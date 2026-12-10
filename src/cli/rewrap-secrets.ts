@@ -1,10 +1,11 @@
-import { and, asc, eq, gt, inArray, sql } from 'drizzle-orm';
+import { and, asc, eq, gt, inArray, isNotNull, sql } from 'drizzle-orm';
 import type { SecretContext } from '../shared/application/secret-vault.port';
 import { DecryptionError, EnvelopeSecretVault } from '../shared/infrastructure/crypto/envelope-secret-vault';
 import * as schema from '../shared/infrastructure/persistence/schema';
 import type { TenantDatabase } from '../shared/infrastructure/persistence/tenant-database';
 import { checkoutTokenPurpose } from '../modules/storefront/application/use-cases';
 import { secretPurpose } from '../modules/payments/application/use-cases';
+import { instanceTokenPurpose } from '../modules/assistant/application/instance-tokens';
 import type { GatewayProvider } from '../modules/payments/domain/gateway-credentials';
 
 export interface RewrapOptions {
@@ -47,6 +48,7 @@ const TENANT_PAGE = 200;
 function targets(db: TenantDatabase, tenantId: string): Target[] {
   const credentials = schema.paymentCredentials;
   const checkouts = schema.checkoutRequests;
+  const channels = schema.channels;
   return [
     {
       table: 'payment_credentials',
@@ -92,6 +94,26 @@ function targets(db: TenantDatabase, tenantId: string): Target[] {
         return updated.length > 0;
       },
     },
+    {
+      table: 'channels',
+      async list(prefix, afterId, limit) {
+        const rows = await db.tx
+          .select({ id: channels.id, ciphertext: channels.instanceTokenCiphertext })
+          .from(channels)
+          .where(and(isNotNull(channels.instanceTokenCiphertext), sql`not starts_with(${channels.instanceTokenCiphertext}, ${prefix})`, afterId ? gt(channels.id, afterId) : undefined))
+          .orderBy(asc(channels.id))
+          .limit(limit);
+        return rows.map((row) => ({ id: row.id, ciphertext: row.ciphertext!, context: { tenantId, purpose: instanceTokenPurpose(row.id) } }));
+      },
+      async replace(row, ciphertext) {
+        const updated = await db.tx
+          .update(channels)
+          .set({ instanceTokenCiphertext: ciphertext })
+          .where(and(eq(channels.id, row.id), eq(channels.instanceTokenCiphertext, row.ciphertext)))
+          .returning({ id: channels.id });
+        return updated.length > 0;
+      },
+    },
   ];
 }
 
@@ -99,7 +121,7 @@ function targets(db: TenantDatabase, tenantId: string): Target[] {
  * Re-encrypts every stored secret that is not wrapped by the vault's active KEK. Safe to run repeatedly and to stop
  * at any point: rows already on the active KEK are skipped, each batch is its own tenant-scoped transaction, and a row
  * is only replaced if it still holds the ciphertext that was read (no lost updates). The key service is called outside
- * the database transactions, so a slow KMS never holds row locks.
+ * the database transactions, so a slow key service never holds row locks.
  */
 export async function rewrapSecrets(
   db: TenantDatabase,

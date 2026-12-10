@@ -8,8 +8,6 @@ export interface SupabaseStorageOptions {
   /** Server-side key: bypasses RLS, never leaves this process. */
   serviceRoleKey: string;
   bucket: string;
-  /** Public base of the bucket (defaults to Supabase's own public URL; set it to put a CDN in front). */
-  publicBaseUrl?: string;
   fetch?: typeof fetch;
   now?: () => Date;
   timeoutMs?: number;
@@ -35,7 +33,7 @@ export class SupabaseStorage implements StoragePort {
 
   constructor(private readonly options: SupabaseStorageOptions) {
     this.storageUrl = `${options.supabaseUrl.replace(/\/+$/, '')}/storage/v1`;
-    this.baseUrl = (options.publicBaseUrl ?? `${this.storageUrl}/object/public/${options.bucket}`).replace(/\/+$/, '');
+    this.baseUrl = `${this.storageUrl}/object/public/${options.bucket}`;
     this.http = options.fetch ?? fetch;
     this.now = options.now ?? (() => new Date());
     this.timeoutMs = options.timeoutMs ?? 8_000;

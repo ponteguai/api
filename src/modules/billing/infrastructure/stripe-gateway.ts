@@ -23,15 +23,9 @@ export interface StripeOptions {
 
 const toDate = (seconds: number | null | undefined): Date | null => (typeof seconds === 'number' ? new Date(seconds * 1000) : null);
 
-/** Gateway options from the environment (STRIPE_API_BASE_URL only points the SDK at a Stripe-compatible server for tests). */
-export function stripeOptionsFromEnv(env: { STRIPE_SECRET_KEY?: string | undefined; STRIPE_API_BASE_URL?: string | undefined }): StripeOptions {
-  const base = env.STRIPE_API_BASE_URL ? new URL(env.STRIPE_API_BASE_URL) : null;
-  return {
-    secretKey: env.STRIPE_SECRET_KEY!,
-    ...(base
-      ? { host: base.hostname, port: Number(base.port || (base.protocol === 'https:' ? 443 : 80)), protocol: base.protocol === 'https:' ? ('https' as const) : ('http' as const) }
-      : {}),
-  };
+/** Gateway options from the environment. */
+export function stripeOptionsFromEnv(env: { STRIPE_SECRET_KEY?: string | undefined }): StripeOptions {
+  return { secretKey: env.STRIPE_SECRET_KEY! };
 }
 const idOf = (value: unknown): string | null => {
   if (typeof value === 'string') return value;
@@ -106,7 +100,7 @@ export class StripeBillingGateway implements BillingGateway {
     // The idempotency key makes concurrent "first checkout" requests share one customer
     const customer = await call(() =>
       this.stripe.customers.create(
-        { name: input.name, ...(input.email ? { email: input.email } : {}), metadata: { tenant_id: input.tenantId } },
+        { name: input.name, ...(input.email ? { email: input.email } : {}), preferred_locales: ['pt-BR'], metadata: { tenant_id: input.tenantId } },
         { idempotencyKey: `customer:${input.tenantId}` },
       ),
     );
@@ -124,6 +118,7 @@ export class StripeBillingGateway implements BillingGateway {
     const session = await call(() =>
       this.stripe.checkout.sessions.create({
         mode: 'subscription',
+        locale: 'pt-BR',
         customer: input.customerId,
         client_reference_id: input.tenantId,
         line_items: [{ price: input.priceId, quantity: 1 }],
@@ -141,7 +136,7 @@ export class StripeBillingGateway implements BillingGateway {
   }
 
   async createPortalSession(input: { customerId: string; returnUrl: string }): Promise<{ url: string }> {
-    const session = await call(() => this.stripe.billingPortal.sessions.create({ customer: input.customerId, return_url: input.returnUrl }));
+    const session = await call(() => this.stripe.billingPortal.sessions.create({ customer: input.customerId, return_url: input.returnUrl, locale: 'pt-BR' }));
     return { url: session.url };
   }
 

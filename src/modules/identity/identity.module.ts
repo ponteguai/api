@@ -82,11 +82,11 @@ const log = (message: string) => logger.warn(message);
           authorizedParties: env.CLERK_AUTHORIZED_PARTIES.length ? env.CLERK_AUTHORIZED_PARTIES : undefined,
         }),
     },
-    { provide: CLERK_USER_DIRECTORY, inject: [ENV], useFactory: (env: Env) => new ClerkApiUserDirectory(env.CLERK_SECRET_KEY, env.CLERK_API_URL) },
+    { provide: CLERK_USER_DIRECTORY, inject: [ENV], useFactory: (env: Env) => new ClerkApiUserDirectory(env.CLERK_SECRET_KEY) },
     {
       provide: PLATFORM_ADMIN_CHECKER,
       inject: [ENV],
-      useFactory: (env: Env): PlatformAdminChecker => new ClerkPlatformAdminChecker({ secretKey: env.CLERK_SECRET_KEY, apiUrl: env.CLERK_API_URL, warn: (message) => adminLogger.warn(message) }),
+      useFactory: (env: Env): PlatformAdminChecker => new ClerkPlatformAdminChecker({ secretKey: env.CLERK_SECRET_KEY, warn: (message) => adminLogger.warn(message) }),
     },
     {
       provide: CLERK_WEBHOOK_VERIFIER,

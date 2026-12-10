@@ -27,10 +27,13 @@ export function realDeps(source: NodeJS.ProcessEnv = process.env): DoctorDeps {
         commandTimeout: timeouts.commandMs,
         maxRetriesPerRequest: 0,
         enableOfflineQueue: false,
+        lazyConnect: true,
         retryStrategy: () => null,
       });
       redis.on('error', () => undefined); // surfaced through the rejected command instead
       try {
+        // With the offline queue off, a command sent before the connection is ready is rejected: connect (TLS included) first
+        await redis.connect();
         return await redis.ping();
       } finally {
         redis.disconnect();
@@ -69,8 +72,8 @@ export function realDeps(source: NodeJS.ProcessEnv = process.env): DoctorDeps {
         },
       };
     },
-    async clerkProbe(secretKey, apiUrl) {
-      await createClerkClient({ secretKey, ...(apiUrl ? { apiUrl } : {}) }).users.getUserList({ limit: 1 });
+    async clerkProbe(secretKey) {
+      await createClerkClient({ secretKey }).users.getUserList({ limit: 1 });
     },
     vault: (env) => createSecretVault(env),
     async resolveHost(hostname) {

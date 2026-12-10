@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { beforeEach, describe, it } from 'node:test';
-import { BusinessRuleError, GatewayError, NotFoundError, UnauthenticatedError, UnavailableError, ValidationError } from '../../../shared/domain/errors';
+import { BusinessRuleError, GatewayError, NotFoundError, PlanLimitError, UnauthenticatedError, UnavailableError, ValidationError } from '../../../shared/domain/errors';
 import type { StorefrontDirectory } from '../../domains/application/ports';
 import { signPreviewToken } from '../domain/preview-token';
 import { parseStoreTheme } from '../domain/theme';
@@ -204,5 +204,43 @@ describe('SuggestStoreDesign', () => {
     await assert.rejects(f.suggest().execute(TENANT, STORE_ID, {}), ValidationError);
     await f.suggest().execute(TENANT, STORE_ID, { prompt: 'x' });
     assert.equal(consumed, 1);
+  });
+
+  describe('plan allowance of design runs per month', () => {
+    const planned = (f: Fakes, state: { used: number; limit: number; recorded: string[]; hourly: { n: number } }) => {
+      f.limiter = { consume: () => (state.hourly.n++, Promise.resolve({ allowed: true, retryAfterSeconds: 0 })) };
+      const entitlements = {
+        assertCanRunDesign: async () => {
+          if (state.used >= state.limit) throw new PlanLimitError(`the Free plan allows ${state.limit} AI design runs per month`);
+        },
+        recordDesignRun: async (_tenantId: string, storeId: string) => {
+          state.used += 1;
+          state.recorded.push(storeId);
+        },
+      };
+      return new SuggestStoreDesign(runner, f.themes, f.model, f.reader, secret, f.limiter, clock, entitlements);
+    };
+
+    it('records a run only when suggestions were produced, and stops at the limit before using the model or the hourly allowance', async () => {
+      const state = { used: 1, limit: 2, recorded: [] as string[], hourly: { n: 0 } };
+      const suggest = planned(f, state);
+
+      await suggest.execute(TENANT, STORE_ID, { prompt: 'x' });
+      assert.deepEqual(state.recorded, [STORE_ID]);
+      assert.equal(state.hourly.n, 1);
+
+      await assert.rejects(suggest.execute(TENANT, STORE_ID, { prompt: 'x' }), PlanLimitError);
+      assert.equal(f.briefs.length, 1, 'the model was not called again');
+      assert.equal(state.hourly.n, 1, 'the monthly check comes before the hourly counter');
+    });
+
+    it('does not count a run that produced nothing usable, nor a malformed request', async () => {
+      const state = { used: 0, limit: 5, recorded: [] as string[], hourly: { n: 0 } };
+      const suggest = planned(f, state);
+      await assert.rejects(suggest.execute(TENANT, STORE_ID, {}), ValidationError);
+      f.drafts = [{ name: 'Ruim', rationale: '', theme: {} }];
+      await assert.rejects(suggest.execute(TENANT, STORE_ID, { prompt: 'x' }), GatewayError);
+      assert.deepEqual(state.recorded, []);
+    });
   });
 });

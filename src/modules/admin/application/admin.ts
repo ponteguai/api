@@ -47,7 +47,16 @@ export interface AdminTenantDetail {
   stores: { id: string; name: string; slug: string; status: string; createdAt: Date; paymentsMode: 'test' | 'live' | 'none'; testOrders: number; domains: { hostname: string; status: string }[] }[];
   subscription: { status: string; planKey: string | null; currentPeriodEnd: Date | null; cancelAtPeriodEnd: boolean } | null;
   plan: { key: string; name: string };
-  usage: { stores: { used: number; limit: number | null }; members: { used: number; limit: number | null } };
+  usage: {
+    stores: { used: number; limit: number | null };
+    members: { used: number; limit: number | null };
+    channels: { used: number; limit: number | null };
+    agents: { used: number; limit: number | null };
+    /** This calendar month (Brazil, UTC-3). */
+    aiReplies: { used: number; limit: number | null };
+    /** This calendar month (Brazil, UTC-3). */
+    designRuns: { used: number; limit: number | null };
+  };
   /** Live orders only. */
   gmvByMonth: { month: string; gmvCents: number; orders: number }[];
   /** Orders placed while a store was in test mode, all stores. */
