@@ -5,8 +5,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); ver
 
 ## [0.1.0] - 2026-12-09
 
-### Removed
+### Added
 
+- **Image publish**: `release.yml` now also builds and pushes `ghcr.io/<owner>/api` (runtime stage) and `ghcr.io/<owner>/api-tools` (the `build` stage, for the one-off jobs) tagged with the `package.json` version, so the VPS pulls images instead of building them. The image publish runs in the same workflow because a tag pushed with `GITHUB_TOKEN` starts no other workflow.
+
+### Removed
 - **Environment variables nobody sets in production**, to keep the configuration small: `METRICS_TOKEN` (and with it `GET /metrics`: the metrics are still collected in memory and asserted by the tests, but no longer exposed), `STORAGE_PUBLIC_BASE_URL` (public image URLs are always the Supabase bucket URL), and the three address overrides that only existed for tests: `VERCEL_API_URL`, `CLERK_API_URL` and `STRIPE_API_BASE_URL` (the API always calls Vercel, Clerk and Stripe at their own addresses; tests inject the adapters, and the e2e stack redirects `api.clerk.com` and `api.vercel.com` to its fakes like it already did for Pagar.me). If any is still set, the API boots and logs one warning that it is ignored. The e2e stack now publishes uploaded images under `PUBLIC_API_URL=https://media.e2e.test` (`/v1/dev-uploads/<key>`).
 
 ### Changed
