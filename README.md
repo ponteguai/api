@@ -44,7 +44,7 @@ database (`quality` job) and with one (`database` job) and uploads `coverage/` a
 
 ## Development workflow and CI
 
-`.github/workflows/ci.yml` runs on every push to `main` and every pull request (older runs of the same ref are cancelled,
+`.github/workflows/ci.yml` runs on every push to `dev` and every pull request; on the `dev` → `main` Release PR only the version/CHANGELOG check runs, and a push to `main` is not built again (it is the code `dev` already passed; older runs of the same ref are cancelled,
 permissions are read-only): **quality** (`pnpm install --frozen-lockfile`, typecheck, lint, unit tests with coverage
 thresholds, and `pnpm openapi:check`: the committed `openapi/*.json` must match the code), **database** (a `postgres:16` service, roles created from `docker/initdb/01-roles.sql`, migrations as the
 owner role, the whole suite as `platform_app`, coverage thresholds) and **docker** (builds the image without pushing and
