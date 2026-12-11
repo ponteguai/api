@@ -122,7 +122,7 @@ export const AUDIT_FIELD_ALLOWLIST: Record<string, readonly string[]> = {
   store: ['name', 'slug', 'status', 'description', 'primaryColor', 'logoUrl', 'allowedOrigins', 'notifyBuyersOnShipment', 'notifyBuyersOnRefund'],
   store_theme: ['published', 'themeVersion'],
   store_product: ['productId', 'visible', 'priceCents', 'position'],
-  product: ['sku', 'name', 'description', 'active', 'retailPriceCents', 'wholesalePriceCents', 'imageUrls'],
+  product: ['sku', 'name', 'description', 'brand', 'tags', 'active', 'retailPriceCents', 'wholesalePriceCents', 'imageUrls'],
   customer: ['kind'],
   order: ['status', 'totalCents', 'storeId', 'itemCount', 'paymentStatus', 'refundedCents'],
   payment: ['provider', 'amountCents', 'status'],

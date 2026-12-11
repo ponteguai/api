@@ -5032,6 +5032,7 @@
           "Catalog"
         ],
         "summary": "List products",
+        "description": "`q` matches name, sku or brand; `brand` matches the whole brand case-insensitively; `tag` (repeatable) requires every tag.",
         "parameters": [
           {
             "name": "limit",
@@ -5067,6 +5068,36 @@
               "enum": [
                 "true",
                 "false"
+              ]
+            }
+          },
+          {
+            "name": "brand",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 100
+            }
+          },
+          {
+            "name": "tag",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 100
+                },
+                {
+                  "maxItems": 10,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "maxLength": 100
+                  }
+                }
               ]
             }
           }
@@ -5130,6 +5161,25 @@
                   },
                   "description": {
                     "type": "string"
+                  },
+                  "brand": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "maxLength": 200
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "tags": {
+                    "maxItems": 100,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "maxLength": 200
+                    }
                   },
                   "retailPriceCents": {
                     "type": "number"
@@ -5279,6 +5329,32 @@
                       "null"
                     ]
                   },
+                  "brand": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "maxLength": 200
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "tags": {
+                    "anyOf": [
+                      {
+                        "maxItems": 100,
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "maxLength": 200
+                        }
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
                   "retailPriceCents": {
                     "type": "number"
                   },
@@ -5338,6 +5414,45 @@
         "x-audit-actions": [
           "product.updated"
         ]
+      }
+    },
+    "/v1/products/facets": {
+      "get": {
+        "operationId": "listCatalogFacets",
+        "tags": [
+          "Catalog"
+        ],
+        "summary": "Brands and tags used in the catalog",
+        "description": "For suggestions in the product form and catalog filters. Counts include inactive products; at most 200 of each.",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CatalogFacets"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidInput"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        },
+        "security": [
+          {
+            "clerkBearer": [],
+            "tenantHeader": []
+          }
+        ],
+        "x-required-permission": "read",
+        "x-permission-granted-to": "any member of the tenant"
       }
     },
     "/v1/stores": {
@@ -7574,6 +7689,8 @@
           "sku",
           "name",
           "description",
+          "brand",
+          "tags",
           "retailPriceCents",
           "wholesalePriceCents",
           "active",
@@ -7601,6 +7718,20 @@
               "null"
             ]
           },
+          "brand": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Brand or manufacturer as typed; filters compare it case-insensitively"
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Lowercase, unique labels (at most 20)"
+          },
           "retailPriceCents": {
             "type": "integer"
           },
@@ -7623,6 +7754,53 @@
           "createdAt": {
             "type": "string",
             "format": "date-time"
+          }
+        }
+      },
+      "CatalogFacets": {
+        "type": "object",
+        "required": [
+          "brands",
+          "tags"
+        ],
+        "properties": {
+          "brands": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "name",
+                "productCount"
+              ],
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "productCount": {
+                  "type": "integer"
+                }
+              }
+            },
+            "description": "Brands in use (grouped case-insensitively), most used first"
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "name",
+                "productCount"
+              ],
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "productCount": {
+                  "type": "integer"
+                }
+              }
+            },
+            "description": "Tags in use, most used first"
           }
         }
       },

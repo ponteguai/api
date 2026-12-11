@@ -5,6 +5,7 @@ import { BusinessRuleError, GatewayError, NotFoundError, ValidationError } from 
 import type { Page } from '../../../shared/domain/pagination';
 import { assertCents, assertUuid, isUuid } from '../../../shared/domain/validation';
 import { newCustomer } from '../../customers/domain/customer';
+import { parseCatalogFilter, type CatalogFacets } from '../../catalog/domain/product';
 import type { CustomerRepository } from '../../customers/application/ports';
 import type { StorefrontDirectory } from '../../domains/application/ports';
 import { Order, type OrderSnapshot } from '../../orders/domain/order';
@@ -224,6 +225,8 @@ export interface PublicProduct {
   sku: string;
   name: string;
   description: string | null;
+  brand: string | null;
+  tags: string[];
   imageUrls: string[];
   priceCents: number;
   currency: 'BRL';
@@ -234,6 +237,8 @@ const toPublicProduct = (entry: CatalogEntry): PublicProduct => ({
   sku: entry.sku,
   name: entry.name,
   description: entry.description,
+  brand: entry.brand,
+  tags: entry.tags,
   imageUrls: entry.imageUrls,
   priceCents: entry.priceCents,
   currency: 'BRL',
@@ -246,15 +251,33 @@ export class ListPublicProducts {
     private readonly catalog: StoreCatalogRepository,
   ) {}
 
-  async execute(slug: string, page: { limit?: number; offset?: number; search?: string } = {}): Promise<Page<PublicProduct>> {
+  async execute(
+    slug: string,
+    page: { limit?: number; offset?: number; search?: string; brand?: string; tag?: string | string[] } = {},
+  ): Promise<Page<PublicProduct>> {
+    // Validated before locating the store: a bad filter is a 400 whatever the slug
+    const filter = { search: page.search?.trim().slice(0, 100) || undefined, ...parseCatalogFilter({ brand: page.brand, tags: page.tag }) };
     const store = await this.locator.locate(slug);
     const limit = Math.min(Math.max(page.limit ?? 24, 1), 100);
     const offset = Math.max(page.offset ?? 0, 0);
-    const search = page.search?.trim().slice(0, 100) || undefined;
     return this.runner.run(store.tenantId, async () => ({
-      items: (await this.catalog.listPublished(store.storeId, { limit, offset, search })).map(toPublicProduct),
-      total: await this.catalog.countPublished(store.storeId, { search }),
+      items: (await this.catalog.listPublished(store.storeId, { limit, offset, ...filter })).map(toPublicProduct),
+      total: await this.catalog.countPublished(store.storeId, filter),
     }));
+  }
+}
+
+/** Brands and tags of the store's published products, with counts: navigation and filters for store pages. */
+export class GetPublicFacets {
+  constructor(
+    private readonly runner: TenantTransactionRunner,
+    private readonly locator: StoreLocator,
+    private readonly catalog: StoreCatalogRepository,
+  ) {}
+
+  async execute(slug: string): Promise<CatalogFacets> {
+    const store = await this.locator.locate(slug);
+    return this.runner.run(store.tenantId, () => this.catalog.facetsPublished(store.storeId));
   }
 }
 

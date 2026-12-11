@@ -1,5 +1,5 @@
 import type { GetOrderRequest, ApproveOrderRequest, ListOrderRequests, RejectOrderRequest } from '../../assistant/application/management-use-cases';
-import type { GetProduct, CreateProduct, ListProducts, UpdateProduct } from '../../catalog/application/use-cases';
+import type { GetProduct, CreateProduct, GetCatalogFacets, ListProducts, UpdateProduct } from '../../catalog/application/use-cases';
 import type { GetCustomer, ListCustomers, UpdateCustomer } from '../../customers/application/use-cases';
 import type { CreateThemePreview, GetStoreTheme, SaveStoreTheme } from '../../design/application/use-cases';
 import type { CarrierRegistry } from '../../orders/application/carrier-gateway';
@@ -18,6 +18,7 @@ export interface McpUseCases {
   getStore: GetStore;
   updateStore: UpdateStore;
   listProducts: ListProducts;
+  getCatalogFacets: GetCatalogFacets;
   getProduct: GetProduct;
   createProduct: CreateProduct;
   updateProduct: UpdateProduct;

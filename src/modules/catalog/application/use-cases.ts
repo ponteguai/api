@@ -4,12 +4,12 @@ import type { TenantTransactionRunner } from '../../../shared/application/tenant
 import { NotFoundError } from '../../../shared/domain/errors';
 import type { Page } from '../../../shared/domain/pagination';
 import { assertUuid } from '../../../shared/domain/validation';
-import { applyProductUpdate, newProduct, parseImageUrls, type NewProductInput, type Product, type ProductUpdateInput } from '../domain/product';
+import { applyProductUpdate, newProduct, parseCatalogFilter, parseImageUrls, type CatalogFacets, type NewProductInput, type Product, type ProductUpdateInput } from '../domain/product';
 import { NO_AUDIT, type AuditLogger } from '../../audit/application/audit';
 import { AUDIT_ACTIONS, createdFields, fieldChanges } from '../../audit/domain/audit';
 import type { ProductRepository } from './ports';
 
-const PRODUCT_FIELDS = ['sku', 'name', 'description', 'retailPriceCents', 'wholesalePriceCents', 'active', 'imageUrls'] as const;
+const PRODUCT_FIELDS = ['sku', 'name', 'description', 'brand', 'tags', 'retailPriceCents', 'wholesalePriceCents', 'active', 'imageUrls'] as const;
 
 export class CreateProduct {
   constructor(
@@ -48,14 +48,30 @@ export class ListProducts {
     private readonly products: ProductRepository,
   ) {}
 
-  execute(tenantId: string, page: { limit?: number; offset?: number; q?: string; active?: boolean } = {}): Promise<Page<Product>> {
+  execute(
+    tenantId: string,
+    page: { limit?: number; offset?: number; q?: string; active?: boolean; brand?: string; tag?: string | string[] } = {},
+  ): Promise<Page<Product>> {
     const limit = Math.min(Math.max(page.limit ?? 50, 1), MAX_PAGE_SIZE);
     const offset = Math.max(page.offset ?? 0, 0);
     const search = page.q?.trim().slice(0, 100) || undefined;
+    const filter = { search, active: page.active, ...parseCatalogFilter({ brand: page.brand, tags: page.tag }) };
     return this.runner.run(tenantId, async () => ({
-      items: await this.products.list({ limit, offset, search, active: page.active }),
-      total: await this.products.count({ search, active: page.active }),
+      items: await this.products.list({ limit, offset, ...filter }),
+      total: await this.products.count(filter),
     }));
+  }
+}
+
+/** Brands and tags already used in the catalog: suggestions for the product form and filters. */
+export class GetCatalogFacets {
+  constructor(
+    private readonly runner: TenantTransactionRunner,
+    private readonly products: ProductRepository,
+  ) {}
+
+  execute(tenantId: string): Promise<CatalogFacets> {
+    return this.runner.run(tenantId, () => this.products.facets());
   }
 }
 

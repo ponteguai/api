@@ -7,6 +7,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); ver
 
 ### Added
 
+- **Product brand and tags** (migration `0002_product_brand_tags.sql`, additive: older API versions ignore both columns). A product has an optional `brand` (kept as typed, up to 80 characters, compared case-insensitively) and up to 20 `tags` (stored lowercase, unique, up to 40 characters, no commas). Dashboard API: `brand`/`tags` on `POST`/`PATCH /v1/products` (`null` clears), `GET /v1/products?brand=&tag=` (repeat `tag` to require several; at most 5), `q` now also matches the brand, and `GET /v1/products/facets` lists the brands and tags in use with product counts. Public API: `brand` and `tags` on `Product`, `GET /v1/public/stores/{slug}/products?brand=&tag=` (same rules; `q` also matches the brand), and `GET /v1/public/stores/{slug}/facets` (brands and tags of the published products, most used first, cacheable for 60 seconds). MCP: `list_products` filters by `brand` and `tags`, `create_product`/`update_product` accept them, and the new read-only tool `list_catalog_facets`. Audit entries record brand and tag changes.
 - **Image publish**: `release.yml` now also builds and pushes `ghcr.io/<owner>/api` (runtime stage) and `ghcr.io/<owner>/api-tools` (the `build` stage, for the one-off jobs) tagged with the `package.json` version, so the VPS pulls images instead of building them. The image publish runs in the same workflow because a tag pushed with `GITHUB_TOKEN` starts no other workflow.
 
 ### Removed

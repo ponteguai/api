@@ -198,7 +198,7 @@ describe('dashboard OpenAPI document', () => {
     assert.equal(upload.additionalProperties, false);
     assert.ok(Object.keys(body('PATCH /v1/stores/{storeId}').properties).includes('notifyBuyersOnShipment'));
     const query = spec.paths['/v1/products']!.get!.parameters as unknown as { name: string; required: boolean }[];
-    assert.deepEqual(query.map((parameter) => parameter.name).sort(), ['active', 'limit', 'offset', 'q']);
+    assert.deepEqual(query.map((parameter) => parameter.name).sort(), ['active', 'brand', 'limit', 'offset', 'q', 'tag']);
     assert.ok(query.every((parameter) => parameter.required === false));
     assert.ok(!JSON.stringify(spec).includes('9007199254740991'), 'no safe-integer noise');
   });

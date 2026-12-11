@@ -61,6 +61,9 @@ class Products implements ProductRepository {
   count() {
     return Promise.resolve(this.rows.size);
   }
+  facets() {
+    return Promise.resolve({ brands: [], tags: [] });
+  }
 }
 
 const input = { sku: 'CAB-1', name: 'Cabo', retailPriceCents: 1000 };

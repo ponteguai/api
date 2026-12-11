@@ -15,7 +15,7 @@ import { toPublicOrder } from './public-order';
 const A = '11111111-1111-4111-8111-111111111111';
 const B = '22222222-2222-4222-8222-222222222222';
 const entry = (productId: string, priceCents: number): CatalogEntry => ({
-  productId, sku: 'S', name: `Produto ${productId.slice(0, 1)}`, description: null, imageUrls: [], priceCents,
+  productId, sku: 'S', name: `Produto ${productId.slice(0, 1)}`, description: null, brand: null, tags: [], imageUrls: [], priceCents,
 });
 const catalog = new Map([[A, entry(A, 10_000)], [B, entry(B, 2_550)]]);
 

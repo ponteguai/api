@@ -10,6 +10,7 @@ import { TenantAccessGuard } from '../../identity/infrastructure/auth.guards';
 import {
   CreateOrderShareLink,
   CreatePublicPaymentLink,
+  GetPublicFacets,
   GetPublicOrder,
   GetPublicProduct,
   GetPublicStore,
@@ -53,6 +54,8 @@ const productsQuery = z.object({
   limit: z.coerce.number().int().optional(),
   offset: z.coerce.number().int().optional(),
   q: z.string().max(100).optional(),
+  brand: z.string().max(100).optional(),
+  tag: z.union([z.string().max(100), z.array(z.string().max(100)).max(10)]).optional(),
 });
 
 /** Staff: what each store publishes, and sharing an order with its customer. */
@@ -107,6 +110,7 @@ export class PublicStorefrontApiController {
     @Inject(GetPublicStore) private readonly getStore: GetPublicStore,
     @Inject(ListPublicProducts) private readonly listProducts: ListPublicProducts,
     @Inject(GetPublicProduct) private readonly getProduct: GetPublicProduct,
+    @Inject(GetPublicFacets) private readonly getFacets: GetPublicFacets,
     @Inject(QuoteCart) private readonly quote: QuoteCart,
     @Inject(StorefrontCheckout) private readonly checkout: StorefrontCheckout,
     @Inject(GetPublicOrder) private readonly getOrder: GetPublicOrder,
@@ -132,8 +136,15 @@ export class PublicStorefrontApiController {
   @UseGuards(PublicRateLimitGuard)
   @Header('Cache-Control', 'public, max-age=30')
   async products(@Param('slug') slug: string, @Query() query: unknown, @Res({ passthrough: true }) response: Response) {
-    const { limit, offset, q } = parseInput(productsQuery, query);
-    return sendPage(response, await this.listProducts.execute(slug, { limit, offset, search: q }));
+    const { limit, offset, q, brand, tag } = parseInput(productsQuery, query);
+    return sendPage(response, await this.listProducts.execute(slug, { limit, offset, search: q, brand, tag }));
+  }
+
+  @Get('stores/:slug/facets')
+  @UseGuards(PublicRateLimitGuard)
+  @Header('Cache-Control', 'public, max-age=60')
+  facets(@Param('slug') slug: string) {
+    return this.getFacets.execute(slug);
   }
 
   @Get('stores/:slug/products/:productId')

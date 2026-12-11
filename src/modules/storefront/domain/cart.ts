@@ -11,6 +11,8 @@ export interface CatalogEntry {
   sku: string;
   name: string;
   description: string | null;
+  brand: string | null;
+  tags: string[];
   imageUrls: string[];
   priceCents: number;
 }

@@ -28,6 +28,7 @@ import {
 import {
   CreateOrderShareLink,
   CreatePublicPaymentLink,
+  GetPublicFacets,
   GetPublicOrder,
   GetPublicProduct,
   GetPublicStore,
@@ -98,6 +99,11 @@ const logger = new Logger('Notifications');
       provide: GetPublicProduct,
       inject: [TENANT_TRANSACTION_RUNNER, StoreLocator, STORE_CATALOG_REPOSITORY],
       useFactory: (runner: Runner, locator: StoreLocator, catalog: StoreCatalogRepository) => new GetPublicProduct(runner, locator, catalog),
+    },
+    {
+      provide: GetPublicFacets,
+      inject: [TENANT_TRANSACTION_RUNNER, StoreLocator, STORE_CATALOG_REPOSITORY],
+      useFactory: (runner: Runner, locator: StoreLocator, catalog: StoreCatalogRepository) => new GetPublicFacets(runner, locator, catalog),
     },
     {
       provide: QuoteCart,

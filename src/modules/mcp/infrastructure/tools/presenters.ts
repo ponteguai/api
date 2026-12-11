@@ -44,6 +44,8 @@ export function presentProduct(product: Product, options: { full: boolean }) {
     sku: product.sku,
     name: product.name,
     description: options.full ? product.description : preview(product.description),
+    brand: product.brand,
+    tags: product.tags,
     retailPriceCents: product.retailPriceCents,
     wholesalePriceCents: product.wholesalePriceCents,
     active: product.active,

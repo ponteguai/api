@@ -446,8 +446,9 @@ It is on outside production and **off in production** unless `ENABLE_ADMIN_OPENA
 
 ### Public storefront (no authentication, rate limited)
 
-`GET /public/resolve` (host/slug -> store), `GET /public/stores/:slug` (profile), `GET /public/stores/:slug/products[/:id]`,
-`POST .../quote`, `POST .../checkout` (server-side prices, `Idempotency-Key` supported), `GET /public/orders/:token`,
+`GET /public/resolve` (host/slug -> store), `GET /public/stores/:slug` (profile), `GET /public/stores/:slug/products[/:id]`
+(`?q=` name or brand, `?brand=`, repeatable `?tag=`), `GET /public/stores/:slug/facets` (brands and tags of the published
+products, with counts), `POST .../quote`, `POST .../checkout` (server-side prices, `Idempotency-Key` supported), `GET /public/orders/:token`,
 `POST /public/orders/:token/payment-link`. Prices always come from the store's published catalog; the customer's order
 token is shown once and stored hashed. Staff can issue a new one with `POST /orders/:id/share-link`. A store in
 [test mode](#store-test-mode) says so: the profile has `testMode: true`, and the checkout answer and the order page carry `isTest`.
@@ -732,14 +733,15 @@ Hints: **R** read-only, **D** destructive/irreversible (clients should confirm),
 |---|---|---|---|
 | `whoami`, `list_tenants` | none (works with AI access off) | R I | the user, their companies, roles and AI-access state |
 | `list_stores`, `get_store`, `get_theme` | `read` | R I | stores (with `paymentsMode`: `test` / `live` / `none`), profile/settings, saved design + allowed theme values |
-| `list_products`, `get_product` | `read` | R I | catalog (filters: text, status, store; paged with totals) |
+| `list_products`, `get_product` | `read` | R I | catalog (filters: text, brand, tags, status, store; paged with totals) |
+| `list_catalog_facets` | `read` | R I | brands and tags in use, with product counts |
 | `list_orders`, `get_order` | `read` | R I U | orders with `isTest` (status, payment status, store, customer, text, `test` = `all`/`exclude`/`only`, period); detail with shipments + timeline, payments and a **read-only** refund summary |
 | `list_customers`, `get_customer` | `read` | R I U | customers |
 | `list_order_requests`, `get_order_request` | `read` | R I U | off-catalog requests proposed by the WhatsApp agents |
 | `list_carriers` | `read` | R I | carrier codes, tracking-code examples |
 | `preview_theme` | `stores:manage` | R I | signed 30-minute link that shows an unsaved design on the storefront (nothing saved) |
-| `create_product` | `catalog:write` | | create an active product |
-| `update_product` | `catalog:write` | I | change fields |
+| `create_product` | `catalog:write` | | create an active product (optional brand and tags) |
+| `update_product` | `catalog:write` | I | change fields (brand, tags included) |
 | `set_product_active` | `catalog:write` | I | deactivate/activate (**no hard delete**) |
 | `update_order_status` | `orders:write` | **D** I | `paid` (manual) or `cancelled` (irreversible); the status machine decides |
 | `create_shipment` | `shipments:write` | U | allocate order items to a shipment |

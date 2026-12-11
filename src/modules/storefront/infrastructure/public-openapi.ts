@@ -84,22 +84,42 @@ export function buildPublicOpenApi(serverUrl: string | null): Json {
           operationId: 'listProducts',
           tags: ['Catalog'],
           summary: 'List the published products',
-          description: 'Only visible products, priced for this store. Responses are cacheable for 30 seconds. The body is a plain array; the number of products that match `q` (ignoring `limit` and `offset`) is in the `X-Total-Count` header, which browsers on allowed origins can read.',
+          description: 'Only visible products, priced for this store. Responses are cacheable for 30 seconds. The body is a plain array; the number of products that match the filters (ignoring `limit` and `offset`) is in the `X-Total-Count` header, which browsers on allowed origins can read. `GET /v1/public/stores/{slug}/facets` lists the brands and tags to filter by.',
           parameters: [
             slugParameter,
             { name: 'limit', in: 'query', schema: { type: 'integer', minimum: 1, maximum: 100, default: 24 } },
             { name: 'offset', in: 'query', schema: { type: 'integer', minimum: 0, default: 0 } },
-            { name: 'q', in: 'query', description: 'Search by product name', schema: { type: 'string', maxLength: 100 } },
+            { name: 'q', in: 'query', description: 'Search by product name or brand (case-insensitive, part of the text)', schema: { type: 'string', maxLength: 100 } },
+            { name: 'brand', in: 'query', description: 'Only this brand (whole name, case-insensitive), e.g. `Dior`', schema: { type: 'string', maxLength: 80 } },
+            {
+              name: 'tag',
+              in: 'query',
+              description: 'Only products with this tag (case-insensitive). Repeat it to require several tags: `?tag=masculino&tag=amadeirado`.',
+              schema: { type: 'array', maxItems: 5, items: { type: 'string', maxLength: 40 } },
+              style: 'form',
+              explode: true,
+            },
           ],
           responses: {
             '200': {
               description: 'Products',
-              headers: { 'X-Total-Count': { description: 'Published products matching the search, ignoring paging', schema: { type: 'integer', minimum: 0 } } },
+              headers: { 'X-Total-Count': { description: 'Published products matching the search and filters, ignoring paging', schema: { type: 'integer', minimum: 0 } } },
               content: json({ type: 'array', items: ref('Product') }),
             },
+            '400': errorResponse('Invalid filter (for example more than 5 tags)'),
             '404': errorResponse('Unknown store'),
             '429': errorResponse('Too many requests'),
           },
+        },
+      },
+      '/v1/public/stores/{slug}/facets': {
+        get: {
+          operationId: 'listFacets',
+          tags: ['Catalog'],
+          summary: 'Brands and tags of the published products',
+          description: 'Every brand and tag used by the store\'s published products, with how many products carry each one, most used first (at most 200 of each). Use them to build brand pages and filters; pass a `name` back as `brand` or `tag` to `listProducts`. Cacheable for 60 seconds.',
+          parameters: [slugParameter],
+          responses: { '200': { description: 'Brands and tags', content: json(ref('Facets')) }, '404': errorResponse('Unknown store'), '429': errorResponse('Too many requests') },
         },
       },
       '/v1/public/stores/{slug}/products/{productId}': {
@@ -259,16 +279,31 @@ export function buildPublicOpenApi(serverUrl: string | null): Json {
         },
         Product: {
           type: 'object',
-          required: ['id', 'sku', 'name', 'description', 'imageUrls', 'priceCents', 'currency'],
+          required: ['id', 'sku', 'name', 'description', 'brand', 'tags', 'imageUrls', 'priceCents', 'currency'],
           properties: {
             id: { type: 'string', format: 'uuid' },
             sku: { type: 'string' },
             name: { type: 'string' },
             description: { type: ['string', 'null'] },
+            brand: { type: ['string', 'null'], maxLength: 80, description: 'Brand or manufacturer, as written by the store owner; null when not set' },
+            tags: { type: 'array', maxItems: 20, items: { type: 'string', maxLength: 40 }, description: 'Lowercase labels set by the store owner (e.g. `masculino`), possibly empty' },
             imageUrls: { type: 'array', items: { type: 'string', format: 'uri' } },
             priceCents: { type: 'integer', description: 'Unit price in centavos' },
             currency: { type: 'string', enum: ['BRL'] },
           },
+        },
+        Facets: {
+          type: 'object',
+          required: ['brands', 'tags'],
+          properties: {
+            brands: { type: 'array', items: ref('FacetCount'), description: 'Brands of the published products (grouped case-insensitively)' },
+            tags: { type: 'array', items: ref('FacetCount'), description: 'Tags of the published products' },
+          },
+        },
+        FacetCount: {
+          type: 'object',
+          required: ['name', 'productCount'],
+          properties: { name: { type: 'string' }, productCount: { type: 'integer', minimum: 1 } },
         },
         CartItem: {
           type: 'object',

@@ -4,7 +4,7 @@ import { after, before, describe, it } from 'node:test';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { eq, inArray, sql } from 'drizzle-orm';
 import { Pool } from 'pg';
-import { CreateProduct, GetProduct, ListProducts, UpdateProduct } from '../../../modules/catalog/application/use-cases';
+import { CreateProduct, GetCatalogFacets, GetProduct, ListProducts, UpdateProduct } from '../../../modules/catalog/application/use-cases';
 import { DrizzleProductRepository } from '../../../modules/catalog/infrastructure/drizzle-product.repository';
 import { CreateCustomer, GetCustomer, ListCustomers, UpdateCustomer } from '../../../modules/customers/application/use-cases';
 import { DrizzleCustomerRepository } from '../../../modules/customers/infrastructure/drizzle-customer.repository';
@@ -59,6 +59,7 @@ import {
   CreateOrderShareLink,
   CreatePublicPaymentLink,
   GetPublicOrder,
+  GetPublicFacets,
   GetPublicProduct,
   ListPublicProducts,
   ListStoreProducts,
@@ -914,6 +915,7 @@ describe('database: RLS and repositories', { skip: url ? false : 'TEST_DATABASE_
       const paged = await new ListPublicProducts(db, ctx.locator, ctx.catalogRepo).execute(ctx.store.slug, { limit: 1, offset: 1 });
       assert.equal(paged.items[0]!.id, ctx.cable.id);
       assert.equal(paged.total, 2, 'total ignores limit and offset');
+      assert.deepEqual([list[0]!.brand, list[0]!.tags], [null, []], 'products without brand or tags expose null and []');
 
       const getProduct = new GetPublicProduct(db, ctx.locator, ctx.catalogRepo);
       assert.equal((await getProduct.execute(ctx.store.slug, ctx.phone.id)).priceCents, 9_000);
@@ -925,6 +927,29 @@ describe('database: RLS and repositories', { skip: url ? false : 'TEST_DATABASE_
       await assert.rejects(new UnpublishStoreProduct(db, ctx.catalogRepo).execute(ctx.tenant.id, ctx.store.id, ctx.cable.id), NotFoundError);
       assert.equal((await new ListStoreProducts(db, ctx.catalogRepo).execute(ctx.tenant.id, ctx.store.id)).length, 2);
       await assert.rejects(new PublishStoreProduct(db, ctx.catalogRepo).execute(ctx.tenant.id, ctx.store.id, randomUUID(), {}), NotFoundError);
+    });
+
+    it('filters the public catalog by brand and tags, and lists the facets of published products only', async () => {
+      const ctx = await setup();
+      const products = new DrizzleProductRepository(db);
+      await new UpdateProduct(db, products).execute(ctx.tenant.id, ctx.phone.id, { brand: 'Dior', tags: ['masculino'] });
+      await new UpdateProduct(db, products).execute(ctx.tenant.id, ctx.cable.id, { brand: 'DIOR', tags: ['masculino', 'presente'] });
+      await new UpdateProduct(db, products).execute(ctx.tenant.id, ctx.hidden.id, { brand: 'Secreta', tags: ['oculta'] });
+      await new UpdateProduct(db, products).execute(ctx.tenant.id, ctx.unpublished.id, { brand: 'Fora', tags: ['fora'] });
+      const list = (page: Parameters<ListPublicProducts['execute']>[1]) => new ListPublicProducts(db, ctx.locator, ctx.catalogRepo).execute(ctx.store.slug, page);
+
+      const dior = await list({ brand: 'dior' });
+      assert.deepEqual([dior.items.map((p) => p.id), dior.total], [[ctx.phone.id, ctx.cable.id], 2]);
+      assert.deepEqual([dior.items[1]!.brand, dior.items[1]!.tags], ['DIOR', ['masculino', 'presente']]);
+      assert.deepEqual((await list({ tag: ['masculino', 'presente'] })).items.map((p) => p.id), [ctx.cable.id]);
+      assert.deepEqual((await list({ search: 'dio' })).items.map((p) => p.id), [ctx.phone.id, ctx.cable.id], 'q matches the brand too');
+      assert.equal((await list({ brand: 'Secreta' })).total, 0, 'hidden products stay hidden');
+      await assert.rejects(list({ tag: ['a', 'b', 'c', 'd', 'e', 'f'] }), ValidationError);
+
+      const facets = await new GetPublicFacets(db, ctx.locator, ctx.catalogRepo).execute(ctx.store.slug);
+      assert.deepEqual(facets.brands.map((brand) => [brand.name.toLowerCase(), brand.productCount]), [['dior', 2]]);
+      assert.deepEqual(facets.tags, [{ name: 'masculino', productCount: 2 }, { name: 'presente', productCount: 1 }]);
+      await assert.rejects(new GetPublicFacets(db, ctx.locator, ctx.catalogRepo).execute('no-such-store'), NotFoundError);
     });
 
     it('quotes carts from the store catalog only', async () => {
@@ -1852,6 +1877,37 @@ describe('database: RLS and repositories', { skip: url ? false : 'TEST_DATABASE_
       await productsUc.update().execute(a.id, second.id, { active: false });
       assert.deepEqual((await productsUc.list().execute(a.id, { active: false })).map((p) => p.id), [second.id]);
       assert.deepEqual((await productsUc.list().execute(a.id, { active: true })).map((p) => p.id), [first.id]);
+    });
+
+    it('stores brand and tags, filters by them and lists the facets of the tenant only', async () => {
+      const [a, b] = await Promise.all([createTenant('Brand A'), createTenant('Brand B')]);
+      const create = (tenantId: string, input: { name: string; brand?: string; tags?: string[] }) =>
+        new CreateProduct(db, new DrizzleProductRepository(db)).execute(tenantId, { sku: `B-${randomUUID().slice(0, 8)}`, retailPriceCents: 10_000, ...input });
+      const sauvage = await create(a.id, { name: 'Sauvage EDT 100ml', brand: 'Dior', tags: ['Masculino', 'amadeirado'] });
+      const missDior = await create(a.id, { name: 'Miss Dior EDP', brand: 'dior', tags: ['feminino'] });
+      const khamrah = await create(a.id, { name: 'Khamrah', brand: 'Lattafa', tags: ['masculino'] });
+      await create(b.id, { name: 'Outro', brand: 'Dior', tags: ['masculino'] });
+
+      assert.deepEqual([sauvage.brand, sauvage.tags], ['Dior', ['masculino', 'amadeirado']]);
+      const reread = await productsUc.get().execute(a.id, sauvage.id);
+      assert.deepEqual([reread.brand, reread.tags], ['Dior', ['masculino', 'amadeirado']], 'persisted as normalized');
+
+      const ids = async (query: Parameters<ListProducts['execute']>[1]) => (await productsUc.list().execute(a.id, query)).map((p) => p.id).sort();
+      assert.deepEqual(await ids({ brand: 'DIOR' }), [missDior.id, sauvage.id].sort(), 'brand matches case-insensitively, whole name');
+      assert.deepEqual(await ids({ brand: 'Di' }), []);
+      assert.deepEqual(await ids({ tag: 'MASCULINO' }), [khamrah.id, sauvage.id].sort());
+      assert.deepEqual(await ids({ tag: ['masculino', 'amadeirado'] }), [sauvage.id], 'every tag must match');
+      assert.deepEqual(await ids({ brand: 'dior', tag: 'masculino' }), [sauvage.id]);
+      assert.deepEqual(await ids({ q: 'latt' }), [khamrah.id], 'the text search also matches the brand');
+      assert.equal((await productsUc.page().execute(a.id, { brand: 'Dior' })).total, 2);
+
+      const facets = await new GetCatalogFacets(db, new DrizzleProductRepository(db)).execute(a.id);
+      assert.deepEqual(facets.brands.map((brand) => [brand.name.toLowerCase(), brand.productCount]), [['dior', 2], ['lattafa', 1]], 'grouped case-insensitively, most used first, this tenant only');
+      assert.deepEqual(facets.tags, [{ name: 'masculino', productCount: 2 }, { name: 'amadeirado', productCount: 1 }, { name: 'feminino', productCount: 1 }]);
+
+      const cleared = await productsUc.update().execute(a.id, khamrah.id, { brand: null, tags: null });
+      assert.deepEqual([cleared.brand, cleared.tags], [null, []]);
+      await assert.rejects(productsUc.update().execute(a.id, sauvage.id, { tags: Array.from({ length: 21 }, (_, i) => `t${i}`) }), ValidationError);
     });
 
     it('does not change past orders when a product is edited', async () => {
