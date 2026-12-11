@@ -1,0 +1,84 @@
+name: Deploy
+
+# Deploys a published image to the VPS: `ssh deploy@host deploy <service> <version>` runs ponteguai-infra/scripts/deploy.sh
+# (pull, migrations for the api, start, health check, automatic rollback). Called by release.yml after publish, or by hand
+# (Actions > Deploy > Run workflow) to redeploy or roll back to any published version.
+#
+# Configuration lives in the `production` GitHub Environment (add required reviewers there to approve each deploy):
+#   secrets DEPLOY_HOST, DEPLOY_USER, DEPLOY_SSH_KEY (private key whose public half is forced to scripts/deploy-ssh.sh),
+#           DEPLOY_KNOWN_HOSTS (output of `ssh-keyscan -p <port> <host>`), optional DEPLOY_PORT
+#   optional TS_OAUTH_CLIENT_ID / TS_OAUTH_SECRET: join the tailnet first when SSH is closed to the internet
+# Without DEPLOY_HOST the job only prints a notice, so releases keep working before the setup is done.
+# See ponteguai-infra/docs/deploy.md#automatic-deploy.
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: Image tag to deploy (x.y.z)
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Image tag to deploy (x.y.z, already published)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy api ${{ inputs.version }}
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 20
+    env:
+      SERVICE: api
+      VERSION: ${{ inputs.version }}
+      DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+      HAS_TAILSCALE: ${{ secrets.TS_OAUTH_CLIENT_ID != '' }}
+    steps:
+      - name: Check configuration
+        id: config
+        run: |
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::version must be x.y.z, got '$VERSION'"
+            exit 1
+          fi
+          if [[ -z "$DEPLOY_HOST" ]]; then
+            echo "::notice::DEPLOY_HOST is not set in the production environment: skipping the deploy of $SERVICE $VERSION."
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Join the tailnet
+        if: steps.config.outputs.enabled == 'true' && env.HAS_TAILSCALE == 'true'
+        uses: tailscale/github-action@v3
+        with:
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
+          tags: tag:ci
+      - name: Deploy over SSH
+        if: steps.config.outputs.enabled == 'true'
+        env:
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/deploy_key
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/deploy_key ~/.ssh/known_hosts
+          ssh -i ~/.ssh/deploy_key -p "${DEPLOY_PORT:-22}" \
+            -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=20 -o ServerAliveInterval=30 \
+            "${DEPLOY_USER:-deploy}@${DEPLOY_HOST}" "deploy $SERVICE $VERSION"
+      - name: Summary
+        if: steps.config.outputs.enabled == 'true'
+        run: echo "Deployed **$SERVICE $VERSION** (migrations, health check and rollback handled by scripts/deploy.sh)." >> "$GITHUB_STEP_SUMMARY"

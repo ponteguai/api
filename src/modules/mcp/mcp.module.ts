@@ -7,7 +7,7 @@ import { MetricsService } from '../../shared/infrastructure/observability/metric
 import { runWithTool } from '../../shared/infrastructure/observability/request-context';
 import { ApproveOrderRequest, GetOrderRequest, ListOrderRequests, RejectOrderRequest } from '../assistant/application/management-use-cases';
 import { AssistantModule } from '../assistant/assistant.module';
-import { CreateProduct, GetProduct, ListProducts, UpdateProduct } from '../catalog/application/use-cases';
+import { CreateProduct, GetCatalogFacets, GetProduct, ListProducts, UpdateProduct } from '../catalog/application/use-cases';
 import { CatalogModule } from '../catalog/catalog.module';
 import { GetCustomer, ListCustomers, UpdateCustomer } from '../customers/application/use-cases';
 import { CustomersModule } from '../customers/customers.module';
@@ -84,7 +84,7 @@ function mcpHttpConfig(env: Env): McpHttpConfig {
     {
       provide: MCP_USE_CASES,
       inject: [
-        ResolveMcpTenant, ListStores, GetStore, UpdateStore, ListProducts, GetProduct, CreateProduct, UpdateProduct, ListStoreProducts, ListOrders, GetOrder, MarkOrderPaid, CancelOrder, AddShipment, UpdateShipment, RecordShipmentNote, ListShipmentEvents, ListOrderPayments, ListOrderRefunds, CARRIER_REGISTRY, ListCustomers, GetCustomer, UpdateCustomer, ListOrderRequests, GetOrderRequest, ApproveOrderRequest, RejectOrderRequest, GetStoreTheme, SaveStoreTheme, CreateThemePreview,
+        ResolveMcpTenant, ListStores, GetStore, UpdateStore, ListProducts, GetCatalogFacets, GetProduct, CreateProduct, UpdateProduct, ListStoreProducts, ListOrders, GetOrder, MarkOrderPaid, CancelOrder, AddShipment, UpdateShipment, RecordShipmentNote, ListShipmentEvents, ListOrderPayments, ListOrderRefunds, CARRIER_REGISTRY, ListCustomers, GetCustomer, UpdateCustomer, ListOrderRequests, GetOrderRequest, ApproveOrderRequest, RejectOrderRequest, GetStoreTheme, SaveStoreTheme, CreateThemePreview,
       ],
       useFactory: (
         companies: ResolveMcpTenant,
@@ -92,6 +92,7 @@ function mcpHttpConfig(env: Env): McpHttpConfig {
         getStore: GetStore,
         updateStore: UpdateStore,
         listProducts: ListProducts,
+        getCatalogFacets: GetCatalogFacets,
         getProduct: GetProduct,
         createProduct: CreateProduct,
         updateProduct: UpdateProduct,
@@ -118,7 +119,7 @@ function mcpHttpConfig(env: Env): McpHttpConfig {
         saveTheme: SaveStoreTheme,
         previewTheme: CreateThemePreview,
       ): McpUseCases => ({
-        companies, listStores, getStore, updateStore, listProducts, getProduct, createProduct, updateProduct, listStoreProducts, listOrders, getOrder, markOrderPaid, cancelOrder, addShipment, updateShipment, recordShipmentNote, listShipmentEvents, listOrderPayments, listOrderRefunds, carriers, listCustomers, getCustomer, updateCustomer, listOrderRequests, getOrderRequest, approveOrderRequest, rejectOrderRequest, getTheme, saveTheme, previewTheme,
+        companies, listStores, getStore, updateStore, listProducts, getCatalogFacets, getProduct, createProduct, updateProduct, listStoreProducts, listOrders, getOrder, markOrderPaid, cancelOrder, addShipment, updateShipment, recordShipmentNote, listShipmentEvents, listOrderPayments, listOrderRefunds, carriers, listCustomers, getCustomer, updateCustomer, listOrderRequests, getOrderRequest, approveOrderRequest, rejectOrderRequest, getTheme, saveTheme, previewTheme,
       }),
     },
     {

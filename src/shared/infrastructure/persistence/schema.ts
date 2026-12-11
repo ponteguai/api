@@ -55,6 +55,8 @@ export const products = pgTable('products', {
   sku: text('sku').notNull(),
   name: text('name').notNull(),
   description: text('description'),
+  brand: text('brand'),
+  tags: text('tags').array().notNull().default([]),
   retailPriceCents: cents('retail_price_cents').notNull(),
   wholesalePriceCents: cents('wholesale_price_cents'),
   active: boolean('active').notNull().default(true),

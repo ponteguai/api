@@ -4,7 +4,7 @@ import { TENANT_TRANSACTION_RUNNER, type TenantTransactionRunner } from '../../s
 import { IdentityModule } from '../identity/identity.module';
 import { AUDIT_LOGGER, type AuditLogger } from '../audit/application/audit';
 import { PRODUCT_REPOSITORY, type ProductRepository } from './application/ports';
-import { CreateProduct, GetProduct, ListProducts, UpdateProduct } from './application/use-cases';
+import { CreateProduct, GetCatalogFacets, GetProduct, ListProducts, UpdateProduct } from './application/use-cases';
 import { CatalogController } from './infrastructure/catalog.controller';
 import { DrizzleProductRepository } from './infrastructure/drizzle-product.repository';
 
@@ -35,7 +35,12 @@ import { DrizzleProductRepository } from './infrastructure/drizzle-product.repos
       useFactory: (runner: TenantTransactionRunner, products: ProductRepository, images: ImageReferences, audit: AuditLogger) =>
         new UpdateProduct(runner, products, images, audit),
     },
+    {
+      provide: GetCatalogFacets,
+      inject: [TENANT_TRANSACTION_RUNNER, PRODUCT_REPOSITORY],
+      useFactory: (runner: TenantTransactionRunner, products: ProductRepository) => new GetCatalogFacets(runner, products),
+    },
   ],
-  exports: [CreateProduct, ListProducts, GetProduct, UpdateProduct],
+  exports: [CreateProduct, ListProducts, GetProduct, UpdateProduct, GetCatalogFacets],
 })
 export class CatalogModule {}

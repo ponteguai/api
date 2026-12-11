@@ -6,6 +6,11 @@ import { presentProduct } from './presenters';
 
 const priceCents = (what: string) => z.number().int().min(0).describe(`${what}, in centavos of BRL (R$ 19,90 = 1990).`);
 const imageUrls = z.array(z.url().max(500)).max(8).describe('Up to 8 image URLs (https). Images uploaded to the platform storage are referenced by their public URL.');
+const brand = z.string().trim().max(80).describe('Brand or manufacturer as buyers know it (e.g. "Dior"). Reuse the spelling from list_catalog_facets.');
+const tags = z
+  .array(z.string().trim().min(1).max(40))
+  .max(20)
+  .describe('Up to 20 labels (e.g. "masculino", "amadeirado"), stored lowercase, no commas. Reuse existing ones from list_catalog_facets.');
 
 export function catalogTools(uc: McpUseCases): ToolDefinition[] {
   return [
@@ -13,12 +18,14 @@ export function catalogTools(uc: McpUseCases): ToolDefinition[] {
       name: 'list_products',
       title: 'List products',
       description:
-        'Products of the company catalog, newest first, with prices in centavos of BRL. Filter by text (name or sku), by status, or by the store they are published in (then each item also says whether it is visible there and at what price). Paged: the answer says the total.',
+        'Products of the company catalog, with prices in centavos of BRL. Filter by text (name, sku or brand), by brand, by tags (all must match), by status, or by the store they are published in (then each item also says whether it is visible there and at what price; brand and tag filters do not apply to that view). Paged: the answer says the total.',
       mode: 'read',
       permission: 'read',
       untrusted: false,
       input: z.strictObject({
-        q: searchField('Search by product name or sku.'),
+        q: searchField('Search by product name, sku or brand.'),
+        brand: z.string().trim().max(80).optional().describe('Only this brand (whole name, case-insensitive).'),
+        tags: z.array(z.string().trim().min(1).max(40)).max(5).optional().describe('Only products with all of these tags.'),
         storeId: uuidField('Only products published in this store').optional(),
         status: z.enum(['active', 'inactive', 'all']).optional().describe('`active` (default: all) = sellable; `inactive` = deactivated, hidden from every store.'),
         ...paging,
@@ -40,9 +47,20 @@ export function catalogTools(uc: McpUseCases): ToolDefinition[] {
           }));
           return pageOf({ items, total: matching.length }, input);
         }
-        const page = await uc.listProducts.execute(company.id, { limit: input.limit, offset: input.offset, q: input.q, active });
+        const page = await uc.listProducts.execute(company.id, { limit: input.limit, offset: input.offset, q: input.q, active, brand: input.brand, tag: input.tags });
         return pageOf({ items: page.items.map((product) => presentProduct(product, { full: false })), total: page.total }, input);
       },
+    }),
+    defineTool({
+      name: 'list_catalog_facets',
+      title: 'List brands and tags',
+      description:
+        'Brands and tags already used in the catalog, with how many products carry each one (most used first, inactive products included). Check it before setting a brand or tags so the same spelling is reused.',
+      mode: 'read',
+      permission: 'read',
+      untrusted: false,
+      input: z.strictObject({}),
+      run: async ({ company }) => ({ ...(await uc.getCatalogFacets.execute(company.id)) }),
     }),
     defineTool({
       name: 'get_product',
@@ -58,14 +76,16 @@ export function catalogTools(uc: McpUseCases): ToolDefinition[] {
       name: 'create_product',
       title: 'Create product',
       description:
-        'Creates an active product in the catalog (it still has to be published in a store from the dashboard to be sold there). Fails with `conflict` if the sku already exists. Prices are integers in centavos of BRL.',
+        'Creates an active product in the catalog (it still has to be published in a store from the dashboard to be sold there). Without `sku` one is generated from the name (e.g. DIOR-SAUVAGE-EAU-7K3F); a given sku that already exists fails with `conflict`. Prices are integers in centavos of BRL.',
       mode: 'write',
       permission: 'catalog:write',
       untrusted: false,
       input: z.strictObject({
-        sku: z.string().trim().min(1).max(64).describe('Unique code of the product: letters, digits, dot, underscore, hyphen.'),
+        sku: z.string().trim().min(1).max(64).optional().describe('Unique code of the product: letters, digits, dot, underscore, hyphen. Omit it to have one generated.'),
         name: z.string().trim().min(1).max(200).describe('Product name shown to buyers.'),
         description: z.string().max(5000).optional().describe('Description shown to buyers (plain text).'),
+        brand: brand.optional(),
+        tags: tags.optional(),
         retailPriceCents: priceCents('Retail price'),
         wholesalePriceCents: priceCents('Wholesale price (for wholesale customers)').nullable().optional().describe('Wholesale price in centavos of BRL (for wholesale customers), or null for none.'),
         imageUrls: imageUrls.optional(),
@@ -76,7 +96,7 @@ export function catalogTools(uc: McpUseCases): ToolDefinition[] {
       name: 'update_product',
       title: 'Update product',
       description:
-        'Changes fields of a product; send only what changes (`null` clears the description, wholesale price or images). Past orders keep the names and prices they were placed with. To hide a product use set_product_active.',
+        'Changes fields of a product; send only what changes (`null` clears the description, brand, tags, wholesale price or images). Past orders keep the names and prices they were placed with. To hide a product use set_product_active.',
       mode: 'write',
       permission: 'catalog:write',
       annotations: { idempotentHint: true },
@@ -86,6 +106,8 @@ export function catalogTools(uc: McpUseCases): ToolDefinition[] {
         sku: z.string().trim().min(1).max(64).optional().describe('New sku.'),
         name: z.string().trim().min(1).max(200).optional().describe('New name.'),
         description: z.string().max(5000).nullable().optional().describe('New description, or null to clear it.'),
+        brand: brand.nullable().optional().describe('New brand, or null to clear it.'),
+        tags: tags.nullable().optional().describe('The complete new list of tags (replaces the old one), or null to clear.'),
         retailPriceCents: priceCents('New retail price').optional(),
         wholesalePriceCents: priceCents('New wholesale price').nullable().optional().describe('New wholesale price in centavos of BRL, or null to remove it.'),
         imageUrls: imageUrls.nullable().optional().describe('The complete new list of image URLs (replaces the old one), or null to clear.'),

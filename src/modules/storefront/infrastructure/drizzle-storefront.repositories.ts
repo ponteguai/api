@@ -1,10 +1,12 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { and, asc, count, eq, ilike, inArray, sql } from 'drizzle-orm';
+import { and, asc, count, eq, inArray, sql } from 'drizzle-orm';
 import { NotFoundError } from '../../../shared/domain/errors';
 import { isForeignKeyViolation } from '../../../shared/infrastructure/persistence/pg-errors';
+import { productFacets, productMatches } from '../../../shared/infrastructure/persistence/product-catalog-sql';
 import * as schema from '../../../shared/infrastructure/persistence/schema';
 import { TenantDatabase } from '../../../shared/infrastructure/persistence/tenant-database';
-import type { AdminStoreProduct, OrderAccessRepository, StoreCatalogRepository, StoreProductRecord } from '../application/ports';
+import type { CatalogFacets } from '../../catalog/domain/product';
+import type { AdminStoreProduct, OrderAccessRepository, PublishedFilter, StoreCatalogRepository, StoreProductRecord } from '../application/ports';
 import type { CatalogEntry } from '../domain/cart';
 
 const effectivePrice = sql<number>`coalesce(${schema.storeProducts.priceCents}, ${schema.products.retailPriceCents})`.mapWith(Number);
@@ -14,6 +16,8 @@ const entryColumns = {
   sku: schema.products.sku,
   name: schema.products.name,
   description: schema.products.description,
+  brand: schema.products.brand,
+  tags: schema.products.tags,
   imageUrls: schema.products.imageUrls,
   priceCents: effectivePrice,
 };
@@ -22,33 +26,40 @@ const entryColumns = {
 export class DrizzleStoreCatalogRepository implements StoreCatalogRepository {
   constructor(@Inject(TenantDatabase) private readonly db: TenantDatabase) {}
 
-  async listPublished(storeId: string, { limit, offset, search }: { limit: number; offset: number; search?: string }): Promise<CatalogEntry[]> {
+  async listPublished(storeId: string, { limit, offset, ...filter }: PublishedFilter & { limit: number; offset: number }): Promise<CatalogEntry[]> {
     return this.db.tx
       .select(entryColumns)
       .from(schema.storeProducts)
       .innerJoin(schema.products, eq(schema.products.id, schema.storeProducts.productId))
-      .where(this.published(storeId, search))
+      .where(this.published(storeId, filter))
       .orderBy(asc(schema.storeProducts.position), asc(schema.products.name), asc(schema.products.id))
       .limit(limit)
       .offset(offset);
   }
 
-  async countPublished(storeId: string, { search }: { search?: string }): Promise<number> {
+  async countPublished(storeId: string, filter: PublishedFilter): Promise<number> {
     const [row] = await this.db.tx
       .select({ total: count() })
       .from(schema.storeProducts)
       .innerJoin(schema.products, eq(schema.products.id, schema.storeProducts.productId))
-      .where(this.published(storeId, search));
+      .where(this.published(storeId, filter));
     return row?.total ?? 0;
   }
 
-  private published(storeId: string, search: string | undefined) {
-    const escaped = search?.replace(/[\\%_]/g, '\\$&');
+  facetsPublished(storeId: string): Promise<CatalogFacets> {
+    return productFacets(
+      this.db.tx,
+      sql`store_products sp join products p on p.id = sp.product_id`,
+      sql`sp.store_id = ${storeId}::uuid and sp.visible and p.active`,
+    );
+  }
+
+  private published(storeId: string, filter: PublishedFilter) {
     return and(
       eq(schema.storeProducts.storeId, storeId),
       eq(schema.storeProducts.visible, true),
       eq(schema.products.active, true),
-      escaped ? ilike(schema.products.name, `%${escaped}%`) : undefined,
+      productMatches(filter, { searchSku: false }),
     );
   }
 

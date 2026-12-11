@@ -89,6 +89,7 @@ const SAMPLE_ARGUMENTS: Record<string, Record<string, unknown>> = {
   update_theme: { storeId: ID, theme: null },
   preview_theme: { storeId: ID, theme: validTheme() },
   list_products: {},
+  list_catalog_facets: {},
   get_product: { productId: ID },
   create_product: { sku: 'CAP-1', name: 'Capinha', retailPriceCents: 1990 },
   update_product: { productId: ID, name: 'Novo' },
@@ -132,7 +133,7 @@ describe('tool catalogue', () => {
       listing.map((tool) => tool.name).sort(),
       [
         'add_shipment_event', 'approve_order_request', 'create_product', 'create_shipment', 'get_customer', 'get_order', 'get_order_request', 'get_product', 'get_store', 'get_theme',
-        'list_carriers', 'list_customers', 'list_order_requests', 'list_orders', 'list_products', 'list_stores', 'list_tenants', 'preview_theme', 'reject_order_request',
+        'list_carriers', 'list_catalog_facets', 'list_customers', 'list_order_requests', 'list_orders', 'list_products', 'list_stores', 'list_tenants', 'preview_theme', 'reject_order_request',
         'set_product_active', 'update_customer', 'update_order_status', 'update_product', 'update_shipment', 'update_store_settings', 'update_theme', 'whoami',
       ].sort(),
     );

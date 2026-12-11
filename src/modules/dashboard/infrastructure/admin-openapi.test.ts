@@ -21,6 +21,7 @@ import { CarrierWebhookController } from '../../orders/infrastructure/carrier-we
 import { LocalUploadsController } from '../../storage/infrastructure/storage.controllers';
 import { McpController } from '../../mcp/infrastructure/mcp.controller';
 import { PublicStorefrontApiController } from '../../storefront/infrastructure/storefront.controllers';
+import { PostalCodesController } from '../../postal-codes/infrastructure/postal-codes.controller';
 import { HealthController } from '../../../shared/infrastructure/observability/observability.controllers';
 
 type Operation = {
@@ -37,6 +38,7 @@ const spec = buildAdminOpenApi(null) as unknown as Spec;
 /** Controllers that are deliberately not part of the authenticated dashboard API, and why. */
 const NOT_DASHBOARD: Record<string, ControllerClass> = {
   'public storefront API (documented in the public OpenAPI)': PublicStorefrontApiController,
+  'public CEP lookup (public OpenAPI)': PostalCodesController,
   'public host resolution (public OpenAPI)': PublicStorefrontController,
   'public theme preview (public OpenAPI)': PublicThemePreviewController,
   'provider webhook (signature/secret authenticated)': ClerkWebhookController,
@@ -198,7 +200,7 @@ describe('dashboard OpenAPI document', () => {
     assert.equal(upload.additionalProperties, false);
     assert.ok(Object.keys(body('PATCH /v1/stores/{storeId}').properties).includes('notifyBuyersOnShipment'));
     const query = spec.paths['/v1/products']!.get!.parameters as unknown as { name: string; required: boolean }[];
-    assert.deepEqual(query.map((parameter) => parameter.name).sort(), ['active', 'limit', 'offset', 'q']);
+    assert.deepEqual(query.map((parameter) => parameter.name).sort(), ['active', 'brand', 'limit', 'offset', 'q', 'tag']);
     assert.ok(query.every((parameter) => parameter.required === false));
     assert.ok(!JSON.stringify(spec).includes('9007199254740991'), 'no safe-integer noise');
   });

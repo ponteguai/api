@@ -1,4 +1,12 @@
+import type { CatalogFacets } from '../../catalog/domain/product';
 import type { CatalogEntry } from '../domain/cart';
+
+/** Narrows the published products: search on name or brand, brand (case-insensitive), every tag. */
+export interface PublishedFilter {
+  search?: string;
+  brand?: string;
+  tags?: string[];
+}
 
 export interface StoreProductRecord {
   tenantId: string;
@@ -24,9 +32,11 @@ export interface AdminStoreProduct {
 
 export interface StoreCatalogRepository {
   /** Only visible products that are active in the catalog. */
-  listPublished(storeId: string, page: { limit: number; offset: number; search?: string }): Promise<CatalogEntry[]>;
-  /** Published products matching `search`, ignoring paging. */
-  countPublished(storeId: string, filter: { search?: string }): Promise<number>;
+  listPublished(storeId: string, page: PublishedFilter & { limit: number; offset: number }): Promise<CatalogEntry[]>;
+  /** Published products matching the filter, ignoring paging. */
+  countPublished(storeId: string, filter: PublishedFilter): Promise<number>;
+  /** Brands and tags of the published products. */
+  facetsPublished(storeId: string): Promise<CatalogFacets>;
   findPublished(storeId: string, productIds: string[]): Promise<CatalogEntry[]>;
   find(storeId: string, productId: string): Promise<StoreProductRecord | null>;
   /** Throws NotFoundError when the store or the product does not exist for the tenant. */

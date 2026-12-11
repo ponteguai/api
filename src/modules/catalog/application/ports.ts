@@ -1,12 +1,14 @@
-import type { Product } from '../domain/product';
+import type { CatalogFacets, CatalogFilter, Product } from '../domain/product';
 
-export interface ProductFilter {
+export interface ProductFilter extends CatalogFilter {
   limit: number;
   offset: number;
-  /** Case-insensitive match on name or SKU. */
+  /** Case-insensitive match on name, SKU or brand. */
   search?: string;
   active?: boolean;
 }
+
+export type ProductCountFilter = Omit<ProductFilter, 'limit' | 'offset'>;
 
 export interface ProductRepository {
   /** Throws ConflictError when the sku already exists for the tenant. */
@@ -15,8 +17,10 @@ export interface ProductRepository {
   update(product: Product): Promise<void>;
   findById(id: string): Promise<Product | null>;
   list(filter: ProductFilter): Promise<Product[]>;
-  /** Rows matching search and active (ignores paging). */
-  count(filter: Pick<ProductFilter, 'search' | 'active'>): Promise<number>;
+  /** Rows matching the filter (ignores paging). */
+  count(filter: ProductCountFilter): Promise<number>;
+  /** Brands and tags of the tenant's products (active and inactive). */
+  facets(): Promise<CatalogFacets>;
 }
 
 export const PRODUCT_REPOSITORY = Symbol('ProductRepository');

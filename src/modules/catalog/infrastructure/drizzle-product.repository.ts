@@ -1,11 +1,12 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { and, asc, count, eq, ilike, or } from 'drizzle-orm';
+import { and, asc, count, eq, sql } from 'drizzle-orm';
 import { ConflictError } from '../../../shared/domain/errors';
 import { isUniqueViolation } from '../../../shared/infrastructure/persistence/pg-errors';
+import { productFacets, productMatches } from '../../../shared/infrastructure/persistence/product-catalog-sql';
 import * as schema from '../../../shared/infrastructure/persistence/schema';
 import { TenantDatabase } from '../../../shared/infrastructure/persistence/tenant-database';
-import type { ProductFilter, ProductRepository } from '../application/ports';
-import type { Product } from '../domain/product';
+import type { ProductCountFilter, ProductFilter, ProductRepository } from '../application/ports';
+import type { CatalogFacets, Product } from '../domain/product';
 
 @Injectable()
 export class DrizzleProductRepository implements ProductRepository {
@@ -28,6 +29,8 @@ export class DrizzleProductRepository implements ProductRepository {
           sku: product.sku,
           name: product.name,
           description: product.description,
+          brand: product.brand,
+          tags: product.tags,
           retailPriceCents: product.retailPriceCents,
           wholesalePriceCents: product.wholesalePriceCents,
           imageUrls: product.imageUrls,
@@ -45,25 +48,28 @@ export class DrizzleProductRepository implements ProductRepository {
     return row ?? null;
   }
 
-  async list({ limit, offset, search, active }: ProductFilter): Promise<Product[]> {
+  async list({ limit, offset, ...filter }: ProductFilter): Promise<Product[]> {
     return this.db.tx
       .select()
       .from(schema.products)
-      .where(this.matching({ search, active }))
+      .where(this.matching(filter))
       .orderBy(asc(schema.products.name), asc(schema.products.id))
       .limit(limit)
       .offset(offset);
   }
 
-  async count(filter: Pick<ProductFilter, 'search' | 'active'>): Promise<number> {
+  async count(filter: ProductCountFilter): Promise<number> {
     const [row] = await this.db.tx.select({ total: count() }).from(schema.products).where(this.matching(filter));
     return row?.total ?? 0;
   }
 
-  private matching({ search, active }: Pick<ProductFilter, 'search' | 'active'>) {
-    const escaped = search?.replace(/[\\%_]/g, '\\$&');
+  facets(): Promise<CatalogFacets> {
+    return productFacets(this.db.tx, sql`products p`, sql`true`);
+  }
+
+  private matching({ active, ...match }: ProductCountFilter) {
     return and(
-      escaped ? or(ilike(schema.products.name, `%${escaped}%`), ilike(schema.products.sku, `%${escaped}%`)) : undefined,
+      productMatches(match, { searchSku: true }),
       active === undefined ? undefined : eq(schema.products.active, active),
     );
   }

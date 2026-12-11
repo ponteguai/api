@@ -6,14 +6,14 @@ import { Test } from '@nestjs/testing';
 import { ConversationsController, OrderRequestsController } from '../../../modules/assistant/infrastructure/assistant.controllers';
 import { ListConversations, ListOrderRequests, GetConversationMessages, SendStaffMessage, SetConversationStatus, ApproveOrderRequest, RejectOrderRequest } from '../../../modules/assistant/application/management-use-cases';
 import { CatalogController } from '../../../modules/catalog/infrastructure/catalog.controller';
-import { CreateProduct, GetProduct, ListProducts, UpdateProduct } from '../../../modules/catalog/application/use-cases';
+import { CreateProduct, GetCatalogFacets, GetProduct, ListProducts, UpdateProduct } from '../../../modules/catalog/application/use-cases';
 import { CreateCustomer, GetCustomer, ListCustomers, UpdateCustomer } from '../../../modules/customers/application/use-cases';
 import { CustomersController } from '../../../modules/customers/infrastructure/customers.controller';
 import { TenantAccessGuard } from '../../../modules/identity/infrastructure/auth.guards';
 import { AddShipment, CancelOrder, CreateOrder, GetOrder, ListOrders, MarkOrderPaid, UpdateOrder, UpdateShipment } from '../../../modules/orders/application/use-cases';
 import { ListShipmentEvents, RecordShipmentNote } from '../../../modules/orders/application/shipment-events';
 import { OrdersController } from '../../../modules/orders/infrastructure/orders.controller';
-import { CreateOrderShareLink, CreatePublicPaymentLink, GetPublicOrder, GetPublicProduct, GetPublicStore, ListPublicProducts, ListStoreProducts, PublishStoreProduct, QuoteCart, StorefrontCheckout, UnpublishStoreProduct } from '../../../modules/storefront/application/use-cases';
+import { CreateOrderShareLink, CreatePublicPaymentLink, GetPublicFacets, GetPublicOrder, GetPublicProduct, GetPublicStore, ListPublicProducts, ListStoreProducts, PublishStoreProduct, QuoteCart, StorefrontCheckout, UnpublishStoreProduct } from '../../../modules/storefront/application/use-cases';
 import { PublicStorefrontApiController, StoreCatalogController } from '../../../modules/storefront/infrastructure/storefront.controllers';
 import { ENV } from '../config/env';
 import { RATE_LIMIT_STORE } from '../../application/rate-limit-store.port';
@@ -36,6 +36,7 @@ const useCases: [abstract new (...args: never[]) => unknown, Execute?][] = [
   [ListProducts, () => page([{ id: 'p1' }, { id: 'p2' }], 137)],
   [GetProduct],
   [UpdateProduct],
+  [GetCatalogFacets, () => ({ brands: [{ name: 'Dior', productCount: 2 }], tags: [] })],
   [CreateCustomer],
   [ListCustomers, () => page([{ id: 'c1' }], 42)],
   [GetCustomer],
@@ -64,6 +65,7 @@ const useCases: [abstract new (...args: never[]) => unknown, Execute?][] = [
   [GetPublicStore],
   [ListPublicProducts, () => page([{ id: 'pub1', priceCents: 100 }], 55)],
   [GetPublicProduct],
+  [GetPublicFacets, () => ({ brands: [], tags: [{ name: 'masculino', productCount: 3 }] })],
   [QuoteCart],
   [StorefrontCheckout],
   [GetPublicOrder],
@@ -120,5 +122,23 @@ describe('X-Total-Count on list endpoints', () => {
   it('passes the filters on and never lets limit or offset change the total semantics', async () => {
     await fetch(`${base}/products?q=cabo&active=true&limit=2&offset=4`);
     assert.deepEqual(received.ListProducts, [TENANT, { q: 'cabo', active: true, limit: 2, offset: 4 }]);
+  });
+
+  it('passes brand and tag filters on: one tag as a string, a repeated tag as a list', async () => {
+    await fetch(`${base}/products?brand=Dior&tag=masculino`);
+    assert.deepEqual(received.ListProducts, [TENANT, { brand: 'Dior', tag: 'masculino', active: undefined }]);
+    await fetch(`${base}/public/stores/loja/products?brand=Dior&tag=masculino&tag=amadeirado`);
+    assert.deepEqual(received.ListPublicProducts, ['loja', { search: undefined, brand: 'Dior', tag: ['masculino', 'amadeirado'], limit: undefined, offset: undefined }]);
+  });
+
+  it('serves the facets routes (the dashboard one is not mistaken for a product id)', async () => {
+    const dashboard = await fetch(`${base}/products/facets`);
+    assert.equal(dashboard.status, 200);
+    assert.deepEqual(await dashboard.json(), { brands: [{ name: 'Dior', productCount: 2 }], tags: [] });
+    assert.equal(received.GetProduct, undefined);
+    const store = await fetch(`${base}/public/stores/loja/facets`);
+    assert.equal(store.status, 200);
+    assert.equal(store.headers.get('cache-control'), 'public, max-age=60');
+    assert.deepEqual(received.GetPublicFacets, ['loja']);
   });
 });

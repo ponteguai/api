@@ -6,6 +6,7 @@ import { METHOD_METADATA, PATH_METADATA } from '@nestjs/common/constants';
 import { API_PREFIX } from '../../../shared/infrastructure/http/api-version';
 import { PublicStorefrontController } from '../../domains/infrastructure/domains.controllers';
 import { PublicThemePreviewController } from '../../design/infrastructure/design.controllers';
+import { PostalCodesController } from '../../postal-codes/infrastructure/postal-codes.controller';
 import { buildPublicOpenApi } from './public-openapi';
 import { PublicStorefrontApiController } from './storefront.controllers';
 
@@ -33,7 +34,12 @@ describe('public OpenAPI document', () => {
   const documented = Object.entries(spec.paths).flatMap(([path, operations]) => Object.keys(operations).map((method) => `${method.toUpperCase()} ${path}`));
 
   it('documents every public route, and nothing that does not exist', () => {
-    const implemented = [...routesOf(PublicStorefrontApiController), ...routesOf(PublicStorefrontController), ...routesOf(PublicThemePreviewController)].filter((route) => !route.endsWith('/openapi.json'));
+    const implemented = [
+      ...routesOf(PublicStorefrontApiController),
+      ...routesOf(PublicStorefrontController),
+      ...routesOf(PublicThemePreviewController),
+      ...routesOf(PostalCodesController),
+    ].filter((route) => !route.endsWith('/openapi.json'));
     assert.deepEqual([...documented].sort(), [...implemented].sort());
   });
 
