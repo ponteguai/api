@@ -84,9 +84,17 @@ describe('store test mode against a migrated database', { skip: url ? false : 'T
 
     assert.equal((await ctx.storeView()).paymentsMode, 'none');
     assert.equal((await ctx.profile()).testMode, false);
+    assert.equal((await ctx.profile()).onlinePayments, false, 'no gateway: storefronts show "Fazer pedido"');
     assert.equal((await status()).mode, null);
     const withoutCredentials = await ctx.buy();
     assert.equal(withoutCredentials.isTest, false, 'no gateway credentials: not a test order');
+    assert.deepEqual(
+      [withoutCredentials.onlinePayments, withoutCredentials.checkoutUrl, withoutCredentials.paymentIssue, withoutCredentials.status],
+      [false, null, 'not_available', 'pending_payment'],
+      'the order is placed for the store to review; no payment link is attempted',
+    );
+    assert.equal(ctx.placed.at(-1)!.onlinePayments, false, 'the team is told to arrange the payment');
+    assert.equal((await ctx.publicOrder(withoutCredentials.token)).onlinePayments, false, 'the tracking page shows "em verificação"');
 
     const saved = await saveKey(ctx.tenant.id, ctx.store.id, TEST_KEY);
     assert.equal(saved.mode, 'test');
@@ -94,6 +102,7 @@ describe('store test mode against a migrated database', { skip: url ? false : 'T
     assert.equal((await ctx.storeView()).paymentsMode, 'test');
     assert.deepEqual((await new ListStores(db, new DrizzleStoreRepository(db)).execute(ctx.tenant.id)).map((store) => store.paymentsMode), ['test']);
     assert.equal((await ctx.profile()).testMode, true);
+    assert.equal((await ctx.profile()).onlinePayments, true);
     assert.ok(!JSON.stringify(await status()).includes('sk_test_') && !JSON.stringify(await ctx.profile()).includes('sk_test_'));
 
     const testOrder = await ctx.buy();
@@ -102,6 +111,8 @@ describe('store test mode against a migrated database', { skip: url ? false : 'T
     assert.deepEqual(await ctx.orderIsTest(testOrder.reference), [true]);
     assert.equal(ctx.placed.at(-1)!.test, true, 'the checkout notification knows it is a test order');
     assert.equal(testOrder.checkoutUrl, 'https://checkout.test/1', 'payment links keep being created (against the sandbox)');
+    assert.equal(testOrder.onlinePayments, true);
+    assert.equal((await ctx.publicOrder(testOrder.token)).onlinePayments, true);
 
     assert.equal((await saveKey(ctx.tenant.id, ctx.store.id, LIVE_KEY)).mode, 'live');
     assert.equal((await ctx.storeView()).paymentsMode, 'live');

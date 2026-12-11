@@ -44,7 +44,7 @@ database (`quality` job) and with one (`database` job) and uploads `coverage/` a
 
 ## Development workflow and CI
 
-`.github/workflows/ci.yml` runs on every push to `main` and every pull request (older runs of the same ref are cancelled,
+`.github/workflows/ci.yml` runs on every push to `dev` and every pull request; on the `dev` → `main` Release PR only the version/CHANGELOG check runs, and a push to `main` is not built again (it is the code `dev` already passed; older runs of the same ref are cancelled,
 permissions are read-only): **quality** (`pnpm install --frozen-lockfile`, typecheck, lint, unit tests with coverage
 thresholds, and `pnpm openapi:check`: the committed `openapi/*.json` must match the code), **database** (a `postgres:16` service, roles created from `docker/initdb/01-roles.sql`, migrations as the
 owner role, the whole suite as `platform_app`, coverage thresholds) and **docker** (builds the image without pushing and
@@ -453,6 +453,10 @@ forms: BrasilAPI with ViaCEP as fallback, cached in memory), `POST .../quote`, `
 `POST /public/orders/:token/payment-link`. Prices always come from the store's published catalog; the customer's order
 token is shown once and stored hashed. Staff can issue a new one with `POST /orders/:id/share-link`. A store in
 [test mode](#store-test-mode) says so: the profile has `testMode: true`, and the checkout answer and the order page carry `isTest`.
+Stores **without a payment gateway** take orders too: the profile, the checkout answer and the order page have
+`onlinePayments: false`, checkout creates the order (`pending_payment`) without trying a payment link (`paymentIssue: "not_available"`),
+the buyer e-mail says the store will send the payment instructions and the team alert says to arrange the payment with the buyer.
+Storefronts then label the button "Fazer pedido" and show the order as under review instead of "Pagar".
 
 Stores are reachable **only** at `https://<PLATFORM_DOMAIN>/<slug>` (also `www.`; path mode) or on a tenant's own verified custom
 domain. There are no `<slug>.<PLATFORM_DOMAIN>` stores, so no wildcard DNS or certificate is needed: `GET /public/resolve`

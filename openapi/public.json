@@ -3,7 +3,7 @@
   "info": {
     "title": "Storefront public API",
     "version": "1.0.0",
-    "description": "Everything a store frontend needs: catalog, cart quote, checkout and order tracking. No authentication.\n\n- Money is always an integer in **centavos of BRL** (`priceCents: 12990` is R$ 129,90).\n- A store is addressed by its **slug** (`/v1/public/stores/{slug}/...`). The prices come from the store catalog: the client only chooses products and quantities, so a tampered cart cannot change a price.\n- The API is versioned in the path (`/v1`). Breaking changes will ship under a new prefix.\n- Browsers may call this API from the store domain (the store's custom domain or the platform domain) and from `localhost` while developing.\n- Rate limits per client IP: 120 requests/minute for reads, 10/minute for checkout and payment links (`429` with `Retry-After`).\n- Checkout returns an order `token` **once**. It is the buyer's only access to the order: keep it in the browser (e.g. localStorage) and build the tracking link from it. Never log it or put it in analytics.\n- Errors have the shape `{ \"error\": { \"code\": string, \"message\": string } }`.\n- **Test mode**: when the store's payment gateway uses a sandbox key, the store profile has `testMode: true`; orders placed then are test orders (`isTest: true` on the checkout response and on the tracking page), no real payment happens and the buyer e-mails are marked `[TESTE]`. Show it clearly to the user."
+    "description": "Everything a store frontend needs: catalog, cart quote, checkout and order tracking. No authentication.\n\n- Money is always an integer in **centavos of BRL** (`priceCents: 12990` is R$ 129,90).\n- A store is addressed by its **slug** (`/v1/public/stores/{slug}/...`). The prices come from the store catalog: the client only chooses products and quantities, so a tampered cart cannot change a price.\n- The API is versioned in the path (`/v1`). Breaking changes will ship under a new prefix.\n- Browsers may call this API from the store domain (the store's custom domain or the platform domain) and from `localhost` while developing.\n- Rate limits per client IP: 120 requests/minute for reads, 10/minute for checkout and payment links (`429` with `Retry-After`).\n- Checkout returns an order `token` **once**. It is the buyer's only access to the order: keep it in the browser (e.g. localStorage) and build the tracking link from it. Never log it or put it in analytics.\n- Errors have the shape `{ \"error\": { \"code\": string, \"message\": string } }`.\n- **Test mode**: when the store's payment gateway uses a sandbox key, the store profile has `testMode: true`; orders placed then are test orders (`isTest: true` on the checkout response and on the tracking page), no real payment happens and the buyer e-mails are marked `[TESTE]`. Show it clearly to the user.\n- **Online payment or arranged by the store**: the store profile has `onlinePayments`. When true, checkout returns a payment link: label the button \"Pagar\" and send the buyer to `checkoutUrl`. When false the store has no payment gateway: label the button \"Fazer pedido\" and, after checkout, show that the order is under review and the store will get in touch to arrange the payment (`paymentIssue` is `not_available`, the order stays `pending_payment`); never offer a payment link then. The checkout response and the tracking page carry the same flag."
   },
   "tags": [
     {
@@ -889,7 +889,8 @@
           "customDomain",
           "redirectToSlug",
           "theme",
-          "testMode"
+          "testMode",
+          "onlinePayments"
         ],
         "properties": {
           "slug": {
@@ -958,6 +959,10 @@
           "testMode": {
             "type": "boolean",
             "description": "The store's payment gateway uses a sandbox key: every order placed now is a TEST order and no real payment happens. Show a visible \"test mode\" notice (e.g. a banner and on the checkout button)."
+          },
+          "onlinePayments": {
+            "type": "boolean",
+            "description": "The store has a payment gateway: label the checkout button \"Pagar\" and send the buyer to the payment link. False: label it \"Fazer pedido\"; after checkout say the order is under review and the store will get in touch to arrange the payment."
           }
         }
       },
@@ -1529,7 +1534,8 @@
           "totalCents",
           "items",
           "checkoutUrl",
-          "paymentIssue"
+          "paymentIssue",
+          "onlinePayments"
         ],
         "properties": {
           "reference": {
@@ -1597,7 +1603,11 @@
               "gateway_error",
               null
             ],
-            "description": "Why there is no payment link yet"
+            "description": "Why there is no payment link yet (`not_available` when the store has no payment gateway: see `onlinePayments`)"
+          },
+          "onlinePayments": {
+            "type": "boolean",
+            "description": "The store has a payment gateway. False: there is no payment link; tell the buyer the order is under review and the store will contact them to arrange the payment"
           }
         }
       },
@@ -1636,6 +1646,7 @@
           "items",
           "shipments",
           "payment",
+          "onlinePayments",
           "refund"
         ],
         "properties": {
@@ -1855,6 +1866,10 @@
                 "format": "uri"
               }
             }
+          },
+          "onlinePayments": {
+            "type": "boolean",
+            "description": "The store takes payments online now. False while the order waits for payment: show \"pedido em verificação\" (the store will get in touch to arrange the payment), not a pay button"
           },
           "refund": {
             "type": [

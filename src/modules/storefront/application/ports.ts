@@ -78,6 +78,8 @@ export interface CheckoutNotifier {
     items: { description: string; quantity: number; unitPriceCents: number }[];
     totalCents: number;
     checkoutUrl: string | null;
+    /** The store has a payment gateway. Without one (false) the team arranges the payment with the buyer. */
+    onlinePayments: boolean;
     /** The store is in test mode: the buyer should be told no real payment happens. */
     test: boolean;
   }): Promise<void>;

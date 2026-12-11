@@ -2008,6 +2008,7 @@ describe('database: RLS and repositories', { skip: url ? false : 'TEST_DATABASE_
         redirectToSlug: null,
         theme: null,
         testMode: false,
+        onlinePayments: false,
       });
       assert.ok(!JSON.stringify(profile).includes(tenant.id) && !JSON.stringify(profile).includes('vitrine.example.com'));
 

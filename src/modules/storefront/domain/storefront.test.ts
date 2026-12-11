@@ -72,6 +72,13 @@ describe('toPublicOrder', () => {
     assert.equal(toPublicOrder(make(false).toSnapshot(), { name: 'Loja', slug: 'loja' }, null).isTest, false);
   });
 
+  it('says whether the store takes payments online (assumed when unknown)', () => {
+    const snapshot = Order.create({ id: 'abcdef12-0000-4000-8000-000000000000', tenantId: 't', storeId: 's', customerId: 'c', items: [{ productId: null, description: 'Lote', quantity: 1, unitPriceCents: 1_000 }] }, () => 'item-1', new Date('2026-01-01T00:00:00Z')).toSnapshot();
+    assert.equal(toPublicOrder(snapshot, { name: 'Loja', slug: 'loja', onlinePayments: false }, null).onlinePayments, false);
+    assert.equal(toPublicOrder(snapshot, { name: 'Loja', slug: 'loja', onlinePayments: true }, null).onlinePayments, true);
+    assert.equal(toPublicOrder(snapshot, { name: 'Loja', slug: 'loja' }, null).onlinePayments, true);
+  });
+
   it('shows status, items and live shipments only', () => {
     const order = Order.create(
       { id: 'abcdef12-0000-4000-8000-000000000000', tenantId: 't', storeId: 's', customerId: 'c', notes: 'internal note',

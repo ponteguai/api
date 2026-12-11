@@ -1,8 +1,9 @@
 name: CI
 
 on:
+  # main is not built again: the merged code is what dev already passed (release.yml publishes from main)
   push:
-    branches: [main, dev]
+    branches: [dev]
   pull_request:
 
 concurrency:
@@ -33,6 +34,8 @@ jobs:
         run: node scripts/check-release.mjs
 
   quality:
+    # dev -> main release PR: dev already passed this job on push; only release-check runs
+    if: ${{ !(github.event_name == 'pull_request' && github.base_ref == 'main' && github.head_ref == 'dev') }}
     name: Typecheck, lint and unit tests
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -72,6 +75,8 @@ jobs:
           retention-days: 14
 
   database:
+    # dev -> main release PR: dev already passed this job on push; only release-check runs
+    if: ${{ !(github.event_name == 'pull_request' && github.base_ref == 'main' && github.head_ref == 'dev') }}
     name: Database suite (Postgres 16)
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -123,6 +128,8 @@ jobs:
           retention-days: 14
 
   e2e:
+    # dev -> main release PR: dev already passed this job on push; only release-check runs
+    if: ${{ !(github.event_name == 'pull_request' && github.base_ref == 'main' && github.head_ref == 'dev') }}
     name: End-to-end API contract (real API + Postgres 16 + fakes)
     runs-on: ubuntu-latest
     timeout-minutes: 30

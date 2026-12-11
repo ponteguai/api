@@ -3,6 +3,19 @@
 All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [SemVer](https://semver.org/).
 
+## [0.3.0] - 2026-12-11
+
+No migration and no new environment variable.
+
+### Added
+
+- **Orders without online payment**: `onlinePayments` on the public store profile (`GET /v1/public/stores/{slug}`), on the
+  checkout answer and on the public order page: `true` when the store has payment gateway credentials (test or live). Without
+  them, checkout still creates the order (`pending_payment`) but no longer tries a payment link (`paymentIssue: "not_available"`,
+  `onlinePayments: false`), and the team alert says to contact the buyer to arrange the payment (the buyer e-mail already says
+  the store will send the payment instructions). Storefronts show "Fazer pedido" and "pedido em verificação" instead of "Pagar".
+  Documented in the public OpenAPI.
+
 ## [0.2.0] - 2026-12-11
 
 Deploy: the migrations (`0002_product_brand_tags.sql`, additive) run before this version starts — automatically when the release deploys through `deploy.yml`, or `db:migrate:prod` by hand. No new environment variable; the API needs outbound HTTPS to `brasilapi.com.br` and `viacep.com.br` for the CEP lookup (without it the lookup answers 503 and address forms stay manual).

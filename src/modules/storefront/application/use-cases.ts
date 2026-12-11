@@ -94,6 +94,11 @@ export interface PublicStoreProfile {
   theme: StoreTheme | null;
   /** The store's payment gateway uses a sandbox key: orders are test orders and no real payment happens. Storefronts should say so. */
   testMode: boolean;
+  /**
+   * The store has a payment gateway: checkout returns a payment link ("Pagar"). When false, orders are reviewed by the
+   * store, which contacts the buyer to arrange the payment: show "Fazer pedido" and then "pedido em verificação".
+   */
+  onlinePayments: boolean;
 }
 
 /** What a storefront needs to present a store. Only public attributes: never the tenant, ids or allowed origins. */
@@ -125,6 +130,7 @@ export class GetPublicStore {
       redirectToSlug: store.matchedSlug === store.slug ? null : store.slug,
       theme: tryParseStoreTheme(store.theme),
       testMode: store.paymentsMode === 'test',
+      onlinePayments: store.paymentsMode === 'test' || store.paymentsMode === 'live',
     };
   }
 }
@@ -338,6 +344,8 @@ export interface CheckoutResult {
   checkoutUrl: string | null;
   /** Why there is no payment link yet; the buyer can retry through the order page. */
   paymentIssue: 'not_available' | 'gateway_error' | null;
+  /** The store has a payment gateway. When false there is no payment link: the store contacts the buyer to arrange it. */
+  onlinePayments: boolean;
 }
 
 export class StorefrontCheckout {
@@ -363,6 +371,8 @@ export class StorefrontCheckout {
     const store = await this.locator.locate(slug);
 
     const placed = await this.runner.run(store.tenantId, async () => {
+      // undefined: unknown (no credentials repository wired), so a payment link is attempted as before
+      const gateway = this.credentials ? ((await this.credentials.find(store.storeId, 'pagarme')) ?? null) : undefined;
       if (key) {
         await this.access.lockCheckout(store.storeId, key);
         const previous = await this.access.findCheckout(store.storeId, key);
@@ -370,7 +380,7 @@ export class StorefrontCheckout {
           const order = await this.orders.findById(previous.orderId);
           if (order) {
             const token = await this.vault.decrypt(previous.tokenCiphertext, { tenantId: store.tenantId, purpose: checkoutTokenPurpose(store.storeId) });
-            return { snapshot: order.toSnapshot(), token, created: false };
+            return { snapshot: order.toSnapshot(), token, created: false, gateway };
           }
         }
       }
@@ -381,7 +391,7 @@ export class StorefrontCheckout {
 
       const now = this.clock.now();
       // Decided once, from the credentials the store has right now; the order keeps it even if the key changes later
-      const isTest = ((await this.credentials?.find(store.storeId, 'pagarme')) ?? null)?.mode === 'test';
+      const isTest = gateway?.mode === 'test';
       const email = typeof input.customer.email === 'string' && input.customer.email.trim() ? input.customer.email.trim().toLowerCase() : null;
       const phone = typeof input.customer.phone === 'string' && input.customer.phone.trim() ? input.customer.phone.trim() : null;
       const draft = newCustomer({ id: this.clock.newId(), tenantId: store.tenantId, name: input.customer.name, email, phone, kind: 'retail' }, now);
@@ -422,19 +432,25 @@ export class StorefrontCheckout {
           now,
         });
       }
-      return { snapshot: order.toSnapshot(), token, created: true };
+      return { snapshot: order.toSnapshot(), token, created: true, gateway };
     });
 
     // A separate transaction: a payment provider outage must not lose the order
+    const onlinePayments = placed.gateway !== null;
     let checkoutUrl: string | null = null;
     let paymentIssue: CheckoutResult['paymentIssue'] = null;
     if (placed.snapshot.status === 'pending_payment') {
-      try {
-        checkoutUrl = (await this.paymentLinks.execute(store.tenantId, placed.snapshot.id)).checkoutUrl;
-      } catch (error) {
-        if (error instanceof BusinessRuleError) paymentIssue = 'not_available';
-        else if (error instanceof GatewayError) paymentIssue = 'gateway_error';
-        else throw error;
+      if (!onlinePayments) {
+        // No gateway: the store reviews the order and arranges the payment with the buyer
+        paymentIssue = 'not_available';
+      } else {
+        try {
+          checkoutUrl = (await this.paymentLinks.execute(store.tenantId, placed.snapshot.id)).checkoutUrl;
+        } catch (error) {
+          if (error instanceof BusinessRuleError) paymentIssue = 'not_available';
+          else if (error instanceof GatewayError) paymentIssue = 'gateway_error';
+          else throw error;
+        }
       }
     }
 
@@ -454,6 +470,7 @@ export class StorefrontCheckout {
         items,
         totalCents: placed.snapshot.totalCents,
         checkoutUrl,
+        onlinePayments,
         test: placed.snapshot.isTest,
       });
     }
@@ -467,6 +484,7 @@ export class StorefrontCheckout {
       items,
       checkoutUrl,
       paymentIssue,
+      onlinePayments,
     };
   }
 }
@@ -507,13 +525,14 @@ export class GetPublicOrder {
       const snapshot = order.toSnapshot();
       const store = await this.stores.findById(snapshot.storeId);
       const payment = await this.payments.findLatestForOrder(orderId);
+      const paymentsMode = (await this.stores.paymentsModes([snapshot.storeId])).get(snapshot.storeId) ?? 'none';
       const events = (await this.events?.listForOrder(orderId)) ?? [];
       const pendingRefundCents = ((await this.refunds?.listForOrder(orderId)) ?? [])
         .filter((refund) => refund.status === 'pending')
         .reduce((sum, refund) => sum + refund.amountCents, 0);
       return toPublicOrder(
         snapshot,
-        { name: store?.name ?? '', slug: store?.slug ?? '' },
+        { name: store?.name ?? '', slug: store?.slug ?? '', onlinePayments: paymentsMode !== 'none' },
         payment
           ? {
               status: payment.status,
