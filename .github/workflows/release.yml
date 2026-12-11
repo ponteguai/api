@@ -14,6 +14,8 @@ jobs:
   release:
     name: Tag & release
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.pkg.outputs.version }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -92,3 +94,13 @@ jobs:
           tags: ghcr.io/${{ github.repository_owner }}/${{ matrix.image }}:${{ steps.pkg.outputs.version }}
           cache-from: type=gha,scope=${{ matrix.image }}
           cache-to: type=gha,mode=max,scope=${{ matrix.image }}
+
+  # Rolls the new image out on the VPS (deploy.yml: migrations, health check, automatic rollback).
+  # A no-op with a notice until the production environment has DEPLOY_HOST.
+  deploy:
+    name: Deploy
+    needs: [release, publish]
+    uses: ./.github/workflows/deploy.yml
+    with:
+      version: ${{ needs.release.outputs.version }}
+    secrets: inherit
