@@ -453,6 +453,10 @@ forms: BrasilAPI with ViaCEP as fallback, cached in memory), `POST .../quote`, `
 `POST /public/orders/:token/payment-link`. Prices always come from the store's published catalog; the customer's order
 token is shown once and stored hashed. Staff can issue a new one with `POST /orders/:id/share-link`. A store in
 [test mode](#store-test-mode) says so: the profile has `testMode: true`, and the checkout answer and the order page carry `isTest`.
+Stores **without a payment gateway** take orders too: the profile, the checkout answer and the order page have
+`onlinePayments: false`, checkout creates the order (`pending_payment`) without trying a payment link (`paymentIssue: "not_available"`),
+the buyer e-mail says the store will send the payment instructions and the team alert says to arrange the payment with the buyer.
+Storefronts then label the button "Fazer pedido" and show the order as under review instead of "Pagar".
 
 Stores are reachable **only** at `https://<PLATFORM_DOMAIN>/<slug>` (also `www.`; path mode) or on a tenant's own verified custom
 domain. There are no `<slug>.<PLATFORM_DOMAIN>` stores, so no wildcard DNS or certificate is needed: `GET /public/resolve`

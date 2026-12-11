@@ -23,7 +23,11 @@ export class EmailCheckoutNotifier implements CheckoutNotifier {
           `Cliente: ${info.customer.name}${info.customer.phone ? ` (${info.customer.phone})` : ''}`,
           ...info.items.map((item) => `${item.quantity} x ${item.description}`),
           `Total: ${formatBrl(info.totalCents)}`,
-          info.checkoutUrl ? 'O link de pagamento já foi enviado ao cliente.' : 'Ainda não há link de pagamento: gere um no painel.',
+          info.checkoutUrl
+            ? 'O link de pagamento já foi enviado ao cliente.'
+            : info.onlinePayments
+              ? 'Ainda não há link de pagamento: gere um no painel.'
+              : 'A loja não tem pagamento online: entre em contato com o cliente para combinar o pagamento.',
         ],
         actionPath: '/orders',
         actionLabel: 'Ver pedidos',

@@ -23,6 +23,11 @@ export interface PublicOrderView {
     events: { occurredAt: Date; status: ShipmentStatus | null; description: string; location: string | null }[];
   }[];
   payment: { status: string; checkoutUrl: string | null } | null;
+  /**
+   * The store takes payments online now (it has a payment gateway). When false, the order is reviewed by the store,
+   * which contacts the buyer to arrange the payment: storefronts show "pedido em verificação" instead of a pay button.
+   */
+  onlinePayments: boolean;
   /** Money returned to the buyer; null while nothing was refunded or is being refunded. */
   refund: { status: 'pending' | 'partial' | 'full'; refundedCents: number; pendingCents: number } | null;
 }
@@ -43,7 +48,8 @@ export interface PublicShipmentEventSource {
  */
 export function toPublicOrder(
   order: OrderSnapshot,
-  store: { name: string; slug: string },
+  /** `onlinePayments`: whether the store has a payment gateway now (assumed when unknown). */
+  store: { name: string; slug: string; onlinePayments?: boolean },
   payment: { status: string; checkoutUrl: string | null } | null,
   events: readonly PublicShipmentEventSource[] = [],
   pendingRefundCents = 0,
@@ -79,6 +85,7 @@ export function toPublicOrder(
           .map(({ occurredAt, status, description, location }) => ({ occurredAt, status, description, location })),
       })),
     payment,
+    onlinePayments: store.onlinePayments ?? true,
     refund:
       order.refundedCents > 0 || pendingRefundCents > 0
         ? {

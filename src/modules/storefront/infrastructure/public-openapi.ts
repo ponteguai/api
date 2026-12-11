@@ -29,6 +29,7 @@ export function buildPublicOpenApi(serverUrl: string | null): Json {
         '- Checkout returns an order `token` **once**. It is the buyer\'s only access to the order: keep it in the browser (e.g. localStorage) and build the tracking link from it. Never log it or put it in analytics.',
         '- Errors have the shape `{ "error": { "code": string, "message": string } }`.',
         '- **Test mode**: when the store\'s payment gateway uses a sandbox key, the store profile has `testMode: true`; orders placed then are test orders (`isTest: true` on the checkout response and on the tracking page), no real payment happens and the buyer e-mails are marked `[TESTE]`. Show it clearly to the user.',
+        '- **Online payment or arranged by the store**: the store profile has `onlinePayments`. When true, checkout returns a payment link: label the button "Pagar" and send the buyer to `checkoutUrl`. When false the store has no payment gateway: label the button "Fazer pedido" and, after checkout, show that the order is under review and the store will get in touch to arrange the payment (`paymentIssue` is `not_available`, the order stays `pending_payment`); never offer a payment link then. The checkout response and the tracking page carry the same flag.',
       ].join('\n'),
     },
     ...(serverUrl ? { servers: [{ url: serverUrl }] } : {}),
@@ -242,7 +243,7 @@ export function buildPublicOpenApi(serverUrl: string | null): Json {
         },
         StoreProfile: {
           type: 'object',
-          required: ['slug', 'name', 'description', 'logoUrl', 'primaryColor', 'contactEmail', 'contactPhone', 'customDomain', 'redirectToSlug', 'theme', 'testMode'],
+          required: ['slug', 'name', 'description', 'logoUrl', 'primaryColor', 'contactEmail', 'contactPhone', 'customDomain', 'redirectToSlug', 'theme', 'testMode', 'onlinePayments'],
           properties: {
             slug: { type: 'string' },
             name: { type: 'string' },
@@ -255,6 +256,7 @@ export function buildPublicOpenApi(serverUrl: string | null): Json {
             redirectToSlug: { type: ['string', 'null'] },
             theme: { oneOf: [ref('StoreTheme'), { type: 'null' }], description: 'The design chosen by the owner; null means use the default look' },
             testMode: { type: 'boolean', description: 'The store\'s payment gateway uses a sandbox key: every order placed now is a TEST order and no real payment happens. Show a visible "test mode" notice (e.g. a banner and on the checkout button).' },
+            onlinePayments: { type: 'boolean', description: 'The store has a payment gateway: label the checkout button "Pagar" and send the buyer to the payment link. False: label it "Fazer pedido"; after checkout say the order is under review and the store will get in touch to arrange the payment.' },
           },
         },
         StoreTheme: {
@@ -401,7 +403,7 @@ export function buildPublicOpenApi(serverUrl: string | null): Json {
         },
         CheckoutResult: {
           type: 'object',
-          required: ['reference', 'token', 'status', 'isTest', 'totalCents', 'items', 'checkoutUrl', 'paymentIssue'],
+          required: ['reference', 'token', 'status', 'isTest', 'totalCents', 'items', 'checkoutUrl', 'paymentIssue', 'onlinePayments'],
           properties: {
             reference: { type: 'string', description: 'Short code to show to the buyer' },
             token: { type: 'string', description: 'Secret to follow the order; returned only here (and again for a retry with the same Idempotency-Key)' },
@@ -410,7 +412,8 @@ export function buildPublicOpenApi(serverUrl: string | null): Json {
             totalCents: { type: 'integer' },
             items: { type: 'array', items: { type: 'object', required: ['description', 'quantity', 'unitPriceCents'], properties: { description: { type: 'string' }, quantity: { type: 'integer' }, unitPriceCents: { type: 'integer' } } } },
             checkoutUrl: { type: ['string', 'null'], format: 'uri', description: 'Redirect the buyer here to pay' },
-            paymentIssue: { type: ['string', 'null'], enum: ['not_available', 'gateway_error', null], description: 'Why there is no payment link yet' },
+            paymentIssue: { type: ['string', 'null'], enum: ['not_available', 'gateway_error', null], description: 'Why there is no payment link yet (`not_available` when the store has no payment gateway: see `onlinePayments`)' },
+            onlinePayments: { type: 'boolean', description: 'The store has a payment gateway. False: there is no payment link; tell the buyer the order is under review and the store will contact them to arrange the payment' },
           },
         },
         PaymentLinkRequest: {
@@ -423,7 +426,7 @@ export function buildPublicOpenApi(serverUrl: string | null): Json {
         },
         PublicOrder: {
           type: 'object',
-          required: ['reference', 'status', 'isTest', 'totalCents', 'createdAt', 'store', 'shippingAddress', 'items', 'shipments', 'payment', 'refund'],
+          required: ['reference', 'status', 'isTest', 'totalCents', 'createdAt', 'store', 'shippingAddress', 'items', 'shipments', 'payment', 'onlinePayments', 'refund'],
           properties: {
             reference: { type: 'string' },
             status: { type: 'string', enum: ['pending_payment', 'paid', 'in_fulfillment', 'completed', 'cancelled'] },
@@ -468,6 +471,7 @@ export function buildPublicOpenApi(serverUrl: string | null): Json {
               required: ['status', 'checkoutUrl'],
               properties: { status: { type: 'string', enum: ['pending', 'paid', 'failed', 'canceled', 'refunded', 'partially_refunded'] }, checkoutUrl: { type: ['string', 'null'], format: 'uri' } },
             },
+            onlinePayments: { type: 'boolean', description: 'The store takes payments online now. False while the order waits for payment: show "pedido em verificação" (the store will get in touch to arrange the payment), not a pay button' },
             refund: {
               type: ['object', 'null'],
               description: 'Money returned to the buyer (null while nothing was refunded or is being refunded). `pending`: a refund was requested and the payment gateway has not confirmed it yet.',
