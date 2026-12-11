@@ -21,6 +21,7 @@ import { CarrierWebhookController } from '../../orders/infrastructure/carrier-we
 import { LocalUploadsController } from '../../storage/infrastructure/storage.controllers';
 import { McpController } from '../../mcp/infrastructure/mcp.controller';
 import { PublicStorefrontApiController } from '../../storefront/infrastructure/storefront.controllers';
+import { PostalCodesController } from '../../postal-codes/infrastructure/postal-codes.controller';
 import { HealthController } from '../../../shared/infrastructure/observability/observability.controllers';
 
 type Operation = {
@@ -37,6 +38,7 @@ const spec = buildAdminOpenApi(null) as unknown as Spec;
 /** Controllers that are deliberately not part of the authenticated dashboard API, and why. */
 const NOT_DASHBOARD: Record<string, ControllerClass> = {
   'public storefront API (documented in the public OpenAPI)': PublicStorefrontApiController,
+  'public CEP lookup (public OpenAPI)': PostalCodesController,
   'public host resolution (public OpenAPI)': PublicStorefrontController,
   'public theme preview (public OpenAPI)': PublicThemePreviewController,
   'provider webhook (signature/secret authenticated)': ClerkWebhookController,

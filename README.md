@@ -448,7 +448,8 @@ It is on outside production and **off in production** unless `ENABLE_ADMIN_OPENA
 
 `GET /public/resolve` (host/slug -> store), `GET /public/stores/:slug` (profile), `GET /public/stores/:slug/products[/:id]`
 (`?q=` name or brand, `?brand=`, repeatable `?tag=`), `GET /public/stores/:slug/facets` (brands and tags of the published
-products, with counts), `POST .../quote`, `POST .../checkout` (server-side prices, `Idempotency-Key` supported), `GET /public/orders/:token`,
+products, with counts), `GET /public/postal-codes/:cep` (street, neighborhood, city and state of a CEP to prefill address
+forms: BrasilAPI with ViaCEP as fallback, cached in memory), `POST .../quote`, `POST .../checkout` (server-side prices, `Idempotency-Key` supported), `GET /public/orders/:token`,
 `POST /public/orders/:token/payment-link`. Prices always come from the store's published catalog; the customer's order
 token is shown once and stored hashed. Staff can issue a new one with `POST /orders/:id/share-link`. A store in
 [test mode](#store-test-mode) says so: the profile has `testMode: true`, and the checkout answer and the order page carry `isTest`.

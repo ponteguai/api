@@ -131,6 +131,23 @@ export function buildPublicOpenApi(serverUrl: string | null): Json {
           responses: { '200': { description: 'The product', content: json(ref('Product')) }, '404': errorResponse('Unknown store or product'), '429': errorResponse('Too many requests') },
         },
       },
+      '/v1/public/postal-codes/{postalCode}': {
+        get: {
+          operationId: 'lookupPostalCode',
+          tags: ['Cart and checkout'],
+          summary: 'Look up a CEP to prefill an address',
+          description:
+            'Street, neighborhood, city and state of a Brazilian postal code (CEP), to fill the address form as soon as the buyer types the 8 digits; the buyer still types the number and can edit every field. `street` and `neighborhood` are null for CEPs that cover a whole city. Not tied to a store. 404 when the CEP does not exist, 503 when the CEP databases cannot be reached: in both cases just leave the form for manual input. Cacheable for a day.',
+          parameters: [{ name: 'postalCode', in: 'path', required: true, description: '8 digits, with or without a hyphen', schema: { type: 'string', pattern: '^\\d{5}-?\\d{3}$' } }],
+          responses: {
+            '200': { description: 'The address of the CEP', content: json(ref('PostalCodeAddress')) },
+            '400': errorResponse('Not a CEP (8 digits)'),
+            '404': errorResponse('Unknown CEP'),
+            '429': errorResponse('Too many requests'),
+            '503': errorResponse('The CEP databases are unavailable'),
+          },
+        },
+      },
       '/v1/public/stores/{slug}/quote': {
         post: {
           operationId: 'quoteCart',
@@ -304,6 +321,17 @@ export function buildPublicOpenApi(serverUrl: string | null): Json {
           type: 'object',
           required: ['name', 'productCount'],
           properties: { name: { type: 'string' }, productCount: { type: 'integer', minimum: 1 } },
+        },
+        PostalCodeAddress: {
+          type: 'object',
+          required: ['postalCode', 'street', 'neighborhood', 'city', 'state'],
+          properties: {
+            postalCode: { type: 'string', pattern: '^\\d{5}-\\d{3}$', description: 'CEP formatted as 00000-000' },
+            street: { type: ['string', 'null'], description: 'Null when the CEP covers a whole city' },
+            neighborhood: { type: ['string', 'null'] },
+            city: { type: 'string' },
+            state: { type: 'string', pattern: '^[A-Z]{2}$', description: 'UF, e.g. PR' },
+          },
         },
         CartItem: {
           type: 'object',
