@@ -12,7 +12,7 @@ const tags = z.array(z.string().max(200)).max(100);
 
 export const createProductBody = z
   .object({
-    sku: z.string(),
+    sku: z.string().nullable().optional().describe('Optional: when missing or blank a SKU is generated from the name (e.g. DIOR-SAUVAGE-EAU-7K3F)'),
     name: z.string(),
     description: z.string().optional(),
     brand: brand.nullable().optional(),

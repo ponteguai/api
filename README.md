@@ -740,7 +740,7 @@ Hints: **R** read-only, **D** destructive/irreversible (clients should confirm),
 | `list_order_requests`, `get_order_request` | `read` | R I U | off-catalog requests proposed by the WhatsApp agents |
 | `list_carriers` | `read` | R I | carrier codes, tracking-code examples |
 | `preview_theme` | `stores:manage` | R I | signed 30-minute link that shows an unsaved design on the storefront (nothing saved) |
-| `create_product` | `catalog:write` | | create an active product (optional brand and tags) |
+| `create_product` | `catalog:write` | | create an active product (optional brand and tags; SKU generated from the name when omitted) |
 | `update_product` | `catalog:write` | I | change fields (brand, tags included) |
 | `set_product_active` | `catalog:write` | I | deactivate/activate (**no hard delete**) |
 | `update_order_status` | `orders:write` | **D** I | `paid` (manual) or `cancelled` (irreversible); the status machine decides |

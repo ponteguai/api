@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { ValidationError } from '../../../shared/domain/errors';
-import { applyProductUpdate, newProduct, parseCatalogFilter, unitPriceFor } from './product';
+import { applyProductUpdate, generateSku, isBlankSku, newProduct, parseCatalogFilter, unitPriceFor } from './product';
 
 const base = { id: 'p1', tenantId: 't1', sku: 'IPH-15', name: 'iPhone 15', retailPriceCents: 500_000 };
 
@@ -90,6 +90,27 @@ describe('parseCatalogFilter', () => {
 
   it('caps the number of tags', () => {
     assert.throws(() => parseCatalogFilter({ tags: ['a', 'b', 'c', 'd', 'e', 'f'] }), ValidationError);
+  });
+});
+
+describe('generateSku', () => {
+  it('builds a readable SKU from the first words of the name, without accents', () => {
+    assert.equal(generateSku('Dior Sauvage Eau de Toilette 100ml', '7K3F'), 'DIOR-SAUVAGE-EAU-7K3F');
+    assert.equal(generateSku('  Lancôme   La Vie Est Belle ', 'AB23'), 'LANCOME-LA-VIE-AB23');
+    assert.equal(generateSku('Maison Francis Kurkdjian Baccarat', 'Z9Z9'), 'MAISON-FRANCIS-KURKDJIAN-Z9Z9', 'words are cut at 10 characters');
+  });
+
+  it('falls back to PROD and always produces a valid SKU', () => {
+    assert.equal(generateSku('★★★', 'AB23'), 'PROD-AB23');
+    assert.equal(generateSku(undefined, 'AB23'), 'PROD-AB23');
+    const long = generateSku('Abcdefghijklmnop Qrstuvwxyzabcd Efghijklmnopqr Stuv', 'WXYZ');
+    assert.ok(long.length <= 64);
+    assert.equal(newProduct({ ...base, sku: long }, new Date()).sku, long);
+  });
+
+  it('newProduct still requires a SKU: generating one is the use case\'s job', () => {
+    assert.ok(isBlankSku(undefined) && isBlankSku(null) && isBlankSku('   ') && !isBlankSku('A'));
+    assert.throws(() => newProduct({ ...base, sku: '  ' }, new Date()), ValidationError);
   });
 });
 

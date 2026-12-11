@@ -76,12 +76,12 @@ export function catalogTools(uc: McpUseCases): ToolDefinition[] {
       name: 'create_product',
       title: 'Create product',
       description:
-        'Creates an active product in the catalog (it still has to be published in a store from the dashboard to be sold there). Fails with `conflict` if the sku already exists. Prices are integers in centavos of BRL.',
+        'Creates an active product in the catalog (it still has to be published in a store from the dashboard to be sold there). Without `sku` one is generated from the name (e.g. DIOR-SAUVAGE-EAU-7K3F); a given sku that already exists fails with `conflict`. Prices are integers in centavos of BRL.',
       mode: 'write',
       permission: 'catalog:write',
       untrusted: false,
       input: z.strictObject({
-        sku: z.string().trim().min(1).max(64).describe('Unique code of the product: letters, digits, dot, underscore, hyphen.'),
+        sku: z.string().trim().min(1).max(64).optional().describe('Unique code of the product: letters, digits, dot, underscore, hyphen. Omit it to have one generated.'),
         name: z.string().trim().min(1).max(200).describe('Product name shown to buyers.'),
         description: z.string().max(5000).optional().describe('Description shown to buyers (plain text).'),
         brand: brand.optional(),

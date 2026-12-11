@@ -27,7 +27,8 @@ export const MAX_TAG_LENGTH = 40;
 export interface NewProductInput {
   id: string;
   tenantId: string;
-  sku: unknown;
+  /** Optional when creating through CreateProduct: a blank SKU is generated from the name. */
+  sku?: unknown;
   name: unknown;
   description?: unknown;
   brand?: unknown;
@@ -84,7 +85,34 @@ export interface ProductParseOptions {
   isOwnUrl?: (url: string) => boolean;
 }
 
+/** No SKU given: the catalog generates one. */
+export function isBlankSku(value: unknown): boolean {
+  return value === undefined || value === null || (typeof value === 'string' && value.trim() === '');
+}
+
+const SKU_WORDS = 3;
+const SKU_WORD_LENGTH = 10;
+
+/**
+ * A readable SKU from the product name plus a random suffix: "Dior Sauvage Eau de Toilette" -> "DIOR-SAUVAGE-EAU-7K3F".
+ * Only letters, digits and hyphens, so it always passes the SKU rules; "PROD" when the name has no usable characters.
+ */
+export function generateSku(name: unknown, suffix: string): string {
+  const words = (typeof name === 'string' ? name : '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toUpperCase()
+    .replace(/[^A-Z0-9]+/g, ' ')
+    .trim()
+    .split(' ')
+    .filter(Boolean)
+    .slice(0, SKU_WORDS)
+    .map((word) => word.slice(0, SKU_WORD_LENGTH));
+  return `${words.length > 0 ? words.join('-') : 'PROD'}-${suffix}`;
+}
+
 export function newProduct(input: NewProductInput, now: Date, options: ProductParseOptions = {}): Product {
+  if (isBlankSku(input.sku)) throw new ValidationError('sku is required (generate one with generateSku)');
   const sku = requireText(input.sku, 'sku', 1, 64);
   if (!SKU_RE.test(sku)) throw new ValidationError('sku may only contain letters, digits, dot, underscore and hyphen');
 

@@ -1,16 +1,37 @@
-import { randomUUID } from 'node:crypto';
+import { randomInt, randomUUID } from 'node:crypto';
 import { NO_OWN_IMAGES, type ImageReferences } from '../../../shared/application/image-references.port';
 import type { TenantTransactionRunner } from '../../../shared/application/tenant-transaction-runner.port';
-import { NotFoundError } from '../../../shared/domain/errors';
+import { ConflictError, NotFoundError } from '../../../shared/domain/errors';
 import type { Page } from '../../../shared/domain/pagination';
 import { assertUuid } from '../../../shared/domain/validation';
-import { applyProductUpdate, newProduct, parseCatalogFilter, parseImageUrls, type CatalogFacets, type NewProductInput, type Product, type ProductUpdateInput } from '../domain/product';
+import {
+  applyProductUpdate,
+  generateSku,
+  isBlankSku,
+  newProduct,
+  parseCatalogFilter,
+  parseImageUrls,
+  type CatalogFacets,
+  type NewProductInput,
+  type Product,
+  type ProductUpdateInput,
+} from '../domain/product';
 import { NO_AUDIT, type AuditLogger } from '../../audit/application/audit';
 import { AUDIT_ACTIONS, createdFields, fieldChanges } from '../../audit/domain/audit';
 import type { ProductRepository } from './ports';
 
 const PRODUCT_FIELDS = ['sku', 'name', 'description', 'brand', 'tags', 'retailPriceCents', 'wholesalePriceCents', 'active', 'imageUrls'] as const;
 
+// No 0/O or 1/I/L: generated SKUs are read aloud and typed by hand
+const SKU_ALPHABET = '23456789ABCDEFGHJKMNPQRSTUVWXYZ';
+const SKU_SUFFIX_LENGTH = 4;
+const GENERATED_SKU_ATTEMPTS = 5;
+
+export function randomSkuSuffix(): string {
+  return Array.from({ length: SKU_SUFFIX_LENGTH }, () => SKU_ALPHABET[randomInt(SKU_ALPHABET.length)]).join('');
+}
+
+/** A blank `sku` is generated from the name (a collision just draws another suffix). */
 export class CreateProduct {
   constructor(
     private readonly runner: TenantTransactionRunner,
@@ -19,12 +40,27 @@ export class CreateProduct {
     private readonly now: () => Date = () => new Date(),
     private readonly images: ImageReferences = NO_OWN_IMAGES,
     private readonly audit: AuditLogger = NO_AUDIT,
+    private readonly skuSuffix: () => string = randomSkuSuffix,
   ) {}
 
   async execute(tenantId: string, input: Omit<NewProductInput, 'id' | 'tenantId'>): Promise<Product> {
-    const product = newProduct({ ...input, id: this.newId(), tenantId }, this.now(), { isOwnUrl: (url) => this.images.owns(url) });
+    const generated = isBlankSku(input.sku);
+    const sku = () => (generated ? generateSku(input.name, this.skuSuffix()) : input.sku);
+    let product = newProduct({ ...input, sku: sku(), id: this.newId(), tenantId }, this.now(), { isOwnUrl: (url) => this.images.owns(url) });
     // Before the transaction: checking the uploaded objects is a network call
     await this.images.assertUsable(tenantId, product.imageUrls);
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        return await this.insert(tenantId, product);
+      } catch (error) {
+        // Each attempt is its own transaction: a unique violation aborts the one it happened in
+        if (!generated || !(error instanceof ConflictError) || attempt >= GENERATED_SKU_ATTEMPTS) throw error;
+        product = { ...product, sku: sku() as string };
+      }
+    }
+  }
+
+  private insert(tenantId: string, product: Product): Promise<Product> {
     return this.runner.run(tenantId, async () => {
       await this.products.insert(product);
       await this.audit.record({

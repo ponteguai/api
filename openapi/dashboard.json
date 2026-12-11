@@ -5154,7 +5154,11 @@
                 "type": "object",
                 "properties": {
                   "sku": {
-                    "type": "string"
+                    "description": "Optional: when missing or blank a SKU is generated from the name (e.g. DIOR-SAUVAGE-EAU-7K3F)",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
                   },
                   "name": {
                     "type": "string"
@@ -5198,7 +5202,6 @@
                   }
                 },
                 "required": [
-                  "sku",
                   "name",
                   "retailPriceCents"
                 ],

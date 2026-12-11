@@ -1879,6 +1879,16 @@ describe('database: RLS and repositories', { skip: url ? false : 'TEST_DATABASE_
       assert.deepEqual((await productsUc.list().execute(a.id, { active: true })).map((p) => p.id), [first.id]);
     });
 
+    it('generates a SKU when none is given, unique per tenant', async () => {
+      const tenant = await createTenant('Sku Auto');
+      const create = new CreateProduct(db, new DrizzleProductRepository(db));
+      const first = await create.execute(tenant.id, { name: 'Dior Sauvage Eau de Toilette', retailPriceCents: 10_000 });
+      const second = await create.execute(tenant.id, { sku: '  ', name: 'Dior Sauvage Eau de Toilette', retailPriceCents: 10_000 });
+      assert.match(first.sku, /^DIOR-SAUVAGE-EAU-[2-9A-HJKMNP-Z]{4}$/);
+      assert.notEqual(first.sku, second.sku);
+      assert.equal((await productsUc.get().execute(tenant.id, first.id)).sku, first.sku);
+    });
+
     it('stores brand and tags, filters by them and lists the facets of the tenant only', async () => {
       const [a, b] = await Promise.all([createTenant('Brand A'), createTenant('Brand B')]);
       const create = (tenantId: string, input: { name: string; brand?: string; tags?: string[] }) =>
