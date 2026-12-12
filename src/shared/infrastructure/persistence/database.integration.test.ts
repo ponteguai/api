@@ -99,6 +99,8 @@ import type {
   MessagingGateway,
 } from '../../../modules/assistant/application/ports';
 import { AiJobWorker } from '../../../modules/assistant/application/ai-job-worker';
+import { AGENT_TOOLS } from '../../../modules/assistant/domain/agent';
+import { toolSpecs } from '../../../modules/assistant/domain/tools';
 import { DrizzleAiJobQueue, DrizzleAiJobRepository } from '../../../modules/assistant/infrastructure/drizzle-ai-job.repository';
 import {
   DrizzleAgentRepository,
@@ -145,6 +147,7 @@ import { GetBillingOverview, HandleStripeWebhook, StartCheckout } from '../../..
 import { PlanEntitlements } from '../../../modules/billing/application/entitlements';
 import type { BillingEvent, BillingGateway, StripeSubscriptionView } from '../../../modules/billing/application/ports';
 import { usageMonthStart } from '../../../modules/billing/domain/plans';
+import { DrizzlePlanGrantRepository } from '../../../modules/billing/infrastructure/drizzle-plan-grant-repository';
 import { planFixture, priceFixture, testCatalog } from '../../../modules/billing/infrastructure/testing/in-memory-plans';
 import {
   DrizzleFeePeriodRepository,
@@ -1104,6 +1107,10 @@ describe('database: RLS and repositories', { skip: url ? false : 'TEST_DATABASE_
         this.sent.push({ instanceName, phone, text });
         return { providerMessageId: `out-${this.sent.length}` };
       }
+      async sendImage(instanceName: string, phone: string, url: string, caption: string | null) {
+        this.sent.push({ instanceName, phone, text: `[image] ${url}${caption ? ` ${caption}` : ''}` });
+        return { providerMessageId: `out-${this.sent.length}` };
+      }
       async deleteInstance(instanceName: string) {
         this.deleted.push(instanceName);
       }
@@ -1276,6 +1283,7 @@ describe('database: RLS and repositories', { skip: url ? false : 'TEST_DATABASE_
         connect: async (_name, token) => (seen.push(token), { qrBase64: 'QR', pairingCode: null }),
         getState: async (_name, token) => (seen.push(token), 'connecting' as const),
         sendText: async () => ({ providerMessageId: null }),
+        sendImage: async () => ({ providerMessageId: null }),
         deleteInstance: async () => undefined,
       };
 
@@ -1331,7 +1339,7 @@ describe('database: RLS and repositories', { skip: url ? false : 'TEST_DATABASE_
       assert.match(request.messages[0]!.content, /Seja simpática e objetiva/);
       assert.match(request.messages[0]!.content, /Agent Co|Loja/);
       assert.deepEqual(request.messages.slice(1), [{ role: 'user', content: 'Oi, boa tarde' }]);
-      assert.equal(request.tools.length, 6);
+      assert.equal(request.tools.length, toolSpecs(AGENT_TOOLS).length, 'every tool of the agent (and the ones bundled with it) is offered to the model');
     });
 
     it('is idempotent against redelivered webhooks', async () => {
@@ -1917,6 +1925,15 @@ describe('database: RLS and repositories', { skip: url ? false : 'TEST_DATABASE_
 
       const cleared = await productsUc.update().execute(a.id, khamrah.id, { brand: null, tags: null });
       assert.deepEqual([cleared.brand, cleared.tags], [null, []]);
+
+      // Accents are ignored too: one brand, shown with its most used spelling (the accented one on a tie)
+      const idole = await create(a.id, { name: 'Idôle', brand: 'Lancôme' });
+      const lavie = await create(a.id, { name: 'La Vie Est Belle', brand: 'LANCOME' });
+      assert.deepEqual(await ids({ brand: 'lancome' }), [idole.id, lavie.id].sort());
+      assert.deepEqual(await ids({ brand: 'Lancôme' }), [idole.id, lavie.id].sort());
+      assert.deepEqual(await ids({ q: 'idole' }), [idole.id], 'the text search ignores accents');
+      const accented = await new GetCatalogFacets(db, new DrizzleProductRepository(db)).execute(a.id);
+      assert.deepEqual(accented.brands.filter((brand) => brand.name.toLowerCase().startsWith('lanc')), [{ name: 'Lancôme', productCount: 2 }]);
       await assert.rejects(productsUc.update().execute(a.id, sauvage.id, { tags: Array.from({ length: 21 }, (_, i) => `t${i}`) }), ValidationError);
     });
 
@@ -2192,6 +2209,10 @@ describe('database: RLS and repositories', { skip: url ? false : 'TEST_DATABASE_
         },
         createPortalSession: async () => ({ url: 'https://billing.stripe.test/p' }),
         getSubscription: async (id) => this.subs.get(id)!,
+        cancelSubscription: async (id) => {
+          const view = this.subs.get(id);
+          if (view) this.subs.set(id, { ...view, status: 'canceled', endedAt: new Date() });
+        },
         addInvoiceItem: async (input) => {
           if (this.failing) throw new Error('stripe is down');
           this.items.push(input);
@@ -2476,7 +2497,7 @@ describe('database: RLS and repositories', { skip: url ? false : 'TEST_DATABASE_
     });
 
     describe('plan limits', () => {
-      const entitlements = () => new PlanEntitlements(db, subscriptions(), new DrizzleUsageRepository(db), PLANS);
+      const entitlements = () => new PlanEntitlements(db, subscriptions(), new DrizzleUsageRepository(db), PLANS, new DrizzlePlanGrantRepository(db));
       const addStore = (tenantId: string) =>
         new CreateStore(db, new DrizzleStoreRepository(db), undefined, undefined, entitlements()).execute(tenantId, { name: 'Loja', slug: `l-${randomUUID().slice(0, 8)}` });
       const invite = (actor: Actor, email: string) => new InviteMember(db, memberships(), invitations(), undefined, undefined, entitlements()).execute(actor, { email, role: 'operator' });
@@ -2519,7 +2540,7 @@ describe('database: RLS and repositories', { skip: url ? false : 'TEST_DATABASE_
         });
         assert.equal(await entitlements().aiRepliesAvailable(tenant.id), false, '2 of 2 used');
 
-        const overview = await new GetBillingOverview(true, db, subscriptions(), fees(), new DrizzleRevenueRepository(db), usage, PLANS).execute(tenant.id);
+        const overview = await new GetBillingOverview(true, db, subscriptions(), fees(), new DrizzleRevenueRepository(db), usage, PLANS, new DrizzlePlanGrantRepository(db)).execute(tenant.id);
         assert.deepEqual(overview.usage, { stores: 1, members: 1, channels: 1, agents: 1, aiReplies: 2, designRuns: 2 });
       });
 
@@ -2593,7 +2614,7 @@ describe('database: RLS and repositories', { skip: url ? false : 'TEST_DATABASE_
       const row = await db.run(tenant.id, () => subscriptions().find());
       assert.deepEqual([row!.status, [...customerIds][0] === row!.stripeCustomerId], ['none', true]);
 
-      const overview = await new GetBillingOverview(true, db, subscriptions(), fees(), new DrizzleRevenueRepository(db), new DrizzleUsageRepository(db), PLANS).execute(tenant.id);
+      const overview = await new GetBillingOverview(true, db, subscriptions(), fees(), new DrizzleRevenueRepository(db), new DrizzleUsageRepository(db), PLANS, new DrizzlePlanGrantRepository(db)).execute(tenant.id);
       assert.equal(overview.currentPlan.key, 'free');
       assert.deepEqual(overview.usage, { stores: 0, members: 1, channels: 0, agents: 0, aiReplies: 0, designRuns: 0 });
       assert.equal(overview.upcomingFee, null);

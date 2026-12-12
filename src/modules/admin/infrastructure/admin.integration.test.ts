@@ -2,17 +2,21 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { after, before, describe, it } from 'node:test';
 import { eq, sql } from 'drizzle-orm';
-import { ConflictError, NotFoundError, ValidationError } from '../../../shared/domain/errors';
+import { ConflictError, NotFoundError, PlanLimitError, ValidationError } from '../../../shared/domain/errors';
 import { requestContext } from '../../../shared/infrastructure/observability/request-context';
 import * as schema from '../../../shared/infrastructure/persistence/schema';
 import { causedBy, createSeedKit } from '../../../shared/infrastructure/persistence/testing/seed';
+import { AUDIT_ACTIONS } from '../../audit/domain/audit';
 import { CreateChannel } from '../../assistant/application/management-use-cases';
 import type { MessagingGateway } from '../../assistant/application/ports';
 import { DrizzleAiJobQueue, DrizzleAiJobRepository } from '../../assistant/infrastructure/drizzle-ai-job.repository';
 import { DrizzleChannelRepository, DrizzleConversationRepository } from '../../assistant/infrastructure/drizzle-assistant.repositories';
 import { DrizzleAuditLogReader, DrizzleAuditLogger } from '../../audit/infrastructure/drizzle-audit';
-import { DrizzleFeePeriodRepository, DrizzleSubscriptionRepository } from '../../billing/infrastructure/drizzle-repositories';
-import type { Plan } from '../../billing/domain/plans';
+import { PlanEntitlements } from '../../billing/application/entitlements';
+import { DrizzlePlanGrantRepository } from '../../billing/infrastructure/drizzle-plan-grant-repository';
+import { DrizzleFeePeriodRepository, DrizzleSubscriptionRepository, DrizzleUsageRepository } from '../../billing/infrastructure/drizzle-repositories';
+import type { PlanGrant } from '../../billing/domain/plan-grant';
+import { NO_LIMITS, type Plan } from '../../billing/domain/plans';
 import { planFixture, priceFixture, testCatalog } from '../../billing/infrastructure/testing/in-memory-plans';
 import { ResolveStorefront } from '../../domains/application/use-cases';
 import { DrizzleStoreDomainRepository, DrizzleStorefrontDirectory } from '../../domains/infrastructure/drizzle-domain.repositories';
@@ -33,7 +37,17 @@ import {
   SuspendTenant,
   UnsuspendTenant,
 } from '../application/admin';
+import { GetTenantPlanGrants, GrantPlan, RevokePlanGrant } from '../application/plan-grants';
+import { AnnouncementDispatcher } from '../../announcements/application/announcement-dispatcher';
+import { CreateAnnouncement, GetAnnouncement, SendAnnouncement, UpdateAnnouncement } from '../../announcements/application/announcement-use-cases';
+import { DrizzleAnnouncementRepository } from '../../announcements/infrastructure/drizzle-announcement.repository';
 import { DrizzleAdminReader } from './drizzle-admin.reader';
+import { GetTenantDeletion, RequestTenantDeletion, RunTenantDeletion } from '../application/tenant-deletion';
+import { DrizzleTenantDeletionRepository, TENANT_TABLES_IN_DELETE_ORDER } from './drizzle-tenant-deletion.repository';
+import { GetAdminAiUsage, ListAdminChannels } from '../application/admin-insights';
+import { DrizzleAdminInsightsReader } from './drizzle-admin-insights.reader';
+import { SearchAdmin } from '../application/admin-search';
+import { DrizzleAdminSearchReader } from './drizzle-admin-search.reader';
 
 const url = process.env.TEST_DATABASE_URL;
 
@@ -48,6 +62,7 @@ const gateway: MessagingGateway = {
   connect: () => Promise.resolve({ qrBase64: null, pairingCode: null }),
   getState: () => Promise.resolve('open'),
   sendText: () => Promise.resolve({ providerMessageId: null }),
+  sendImage: () => Promise.resolve({ providerMessageId: null }),
   deleteInstance: () => Promise.resolve(),
 };
 
@@ -303,6 +318,274 @@ describe('platform admin against a migrated database', { skip: url ? false : 'TE
       await assert.rejects(new RetryAdminAiJob(db, reader, audit).execute(job.id), NotFoundError);
       const trail = await db.run(tenant.id, () => logs.list({ actionPrefix: 'admin.ai_job' }, { limit: 5, offset: 0 }));
       assert.equal(trail[0]?.actorType, 'platform_admin');
+    });
+
+    it('channels and AI usage: tenant-only tables are read in each tenant\'s own scope', async () => {
+      const { tenant, store, name } = await seed();
+      const insights = new DrizzleAdminInsightsReader(db);
+      const created = await new CreateChannel(db, new DrizzleChannelRepository(db), gateway, 'https://api.example.com').execute(tenant.id, { storeId: store.id, name: 'Vendas', integration: 'baileys' });
+      const channelId = created.channel.id;
+      const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000);
+      await db.run(tenant.id, async () => {
+        const [agent] = await db.tx.insert(schema.agents).values({ tenantId: tenant.id, name: 'Ana' }).returning();
+        await db.tx.update(schema.channels).set({ agentId: agent!.id, status: 'connected' }).where(eq(schema.channels.id, channelId));
+        const conversations = new DrizzleConversationRepository(db);
+        const waiting = await conversations.upsertForContact({ tenantId: tenant.id, channelId, contactPhone: '5545900003333', contactName: null, now: new Date() });
+        const human = await conversations.upsertForContact({ tenantId: tenant.id, channelId, contactPhone: '5545900004444', contactName: null, now: new Date() });
+        await db.tx.update(schema.conversations).set({ status: 'human' }).where(eq(schema.conversations.id, human.id));
+        await db.tx.insert(schema.messages).values([
+          { tenantId: tenant.id, conversationId: waiting.id, direction: 'in', sender: 'contact', body: 'oi', createdAt: ago(60) },
+          { tenantId: tenant.id, conversationId: waiting.id, direction: 'out', sender: 'agent', body: 'olá', createdAt: ago(59) },
+          { tenantId: tenant.id, conversationId: waiting.id, direction: 'in', sender: 'contact', body: 'e aí?', createdAt: ago(30) },
+        ]);
+        await db.tx.insert(schema.designRuns).values({ tenantId: tenant.id, storeId: store.id });
+      });
+
+      const channels = await new ListAdminChannels(db, insights).execute({ q: name });
+      assert.equal(channels.total, 1);
+      const row = channels.items[0]!;
+      assert.deepEqual([row.tenant.id, row.store.id, row.agent?.name, row.humanConversations, row.unansweredConversations, row.attentionReasons], [tenant.id, store.id, 'Ana', 1, 1, ['agent_not_answering']]);
+      assert.ok(Math.abs(row.lastInboundAt!.getTime() - ago(30).getTime()) < 60_000);
+      assert.ok(row.lastOutboundAt && row.lastInboundAt && row.lastOutboundAt < row.lastInboundAt);
+      assert.equal(JSON.stringify(row).includes('5545900003333'), false, 'contact numbers never leave');
+      assert.equal((await new ListAdminChannels(db, insights).execute({ q: name, status: 'disconnected' })).total, 0);
+
+      const usage = await new GetAdminAiUsage(db, insights, CATALOG).execute({ limit: '200' });
+      const mine = usage.items.find((item) => item.tenant.id === tenant.id);
+      assert.ok(mine || usage.total > 200);
+      if (mine) assert.deepEqual([mine.aiReplies.used, mine.designRuns.used, mine.estimatedCostCents], [1, 1, 32]);
+      assert.ok(usage.totals.aiReplies >= 1 && usage.totals.designRuns >= 1);
+
+      const detail = await asAdmin(() => new GetAdminTenant(db, reader, logs, audit, CATALOG).execute(tenant.id));
+      assert.deepEqual([detail.usage.agents.used, detail.usage.aiReplies.used, detail.usage.designRuns.used], [1, 1, 1], 'the tenant detail counts tenant-only tables in the tenant scope');
+    });
+  });
+
+  describe('plan grants', () => {
+    // plan_grants.plan_key references billing_plans.key: the granted plan must exist in the database too
+    const key = `grant-${randomUUID().slice(0, 8)}`;
+    const catalog = testCatalog([...PLANS, planFixture(key, { name: 'Parceria', limits: { stores: 10, members: 10 } })]).catalog;
+    const grants = () => new DrizzlePlanGrantRepository(db);
+    const grant = (tenantId: string): PlanGrant => ({
+      id: randomUUID(), tenantId, planKey: key, reason: 'Parceria', grantedBy: 'user_platform_admin', startsAt: new Date(), expiresAt: null, revokedAt: null, revokedBy: null, createdAt: new Date(),
+    });
+
+    before(async () => {
+      await db.runAsSystem(() => db.tx.insert(schema.billingPlans).values({ key, name: 'Parceria', limits: { ...NO_LIMITS, stores: 10, members: 10 } }));
+    });
+
+    it('only the system scope writes grants, a tenant reads only its own, and a tenant has one open grant at most', async () => {
+      const a = await seed();
+      const b = await seed();
+      await assert.rejects(db.run(a.tenant.id, () => grants().insert(grant(a.tenant.id))), 'a tenant cannot grant itself a plan');
+
+      const granted = await asAdmin(() => new GrantPlan(db, reader, grants(), catalog, audit).execute(a.tenant.id, 'user_platform_admin', { planKey: key, reason: 'Parceria' }));
+      assert.equal((await db.run(a.tenant.id, () => grants().findOpen(a.tenant.id)))?.id, granted.id);
+      assert.equal(await db.run(b.tenant.id, () => grants().findOpen(a.tenant.id)), null, 'RLS hides other tenants\' grants');
+      assert.equal(await db.run(a.tenant.id, () => grants().close(granted.id, new Date(), 'user_x')), false, 'a tenant cannot revoke it either');
+      await assert.rejects(db.runAsSystem(() => grants().insert(grant(a.tenant.id))), ConflictError);
+      await assert.rejects(db.runAsSystem(() => db.tx.delete(schema.planGrants).where(eq(schema.planGrants.id, granted.id))), 'grants are never deleted');
+    });
+
+    it('decides the plan for the limits, the tenant list and the detail until revoked', async () => {
+      const ctx = await seed();
+      const { tenant } = ctx;
+      const entitlements = new PlanEntitlements(db, new DrizzleSubscriptionRepository(db), new DrizzleUsageRepository(db), catalog, grants());
+      await assert.rejects(entitlements.assertCanAddStore(tenant.id), PlanLimitError, 'Free allows 1 store');
+
+      const expiresAt = new Date(Date.now() + 30 * 86_400_000);
+      await asAdmin(() => new GrantPlan(db, reader, grants(), catalog, audit).execute(tenant.id, 'user_platform_admin', { planKey: key, reason: 'Casa del Raro', expiresAt: expiresAt.toISOString() }));
+      await entitlements.assertCanAddStore(tenant.id);
+
+      const row = (await new ListAdminTenants(db, reader, catalog).execute({ q: ctx.name })).items[0]!;
+      assert.deepEqual([row.planKey, row.planSource, row.grantExpiresAt?.toISOString()], [key, 'grant', expiresAt.toISOString()]);
+      assert.equal((await new ListAdminTenants(db, reader, catalog).execute({ q: ctx.name, plan: key })).total, 1);
+      const detail = await asAdmin(() => new GetAdminTenant(db, reader, logs, audit, catalog).execute(tenant.id));
+      assert.deepEqual([detail.plan.key, detail.plan.source, detail.planGrant?.reason, detail.usage.stores.limit], [key, 'grant', 'Casa del Raro', 10]);
+
+      await asAdmin(() => new RevokePlanGrant(db, reader, grants(), catalog, audit).execute(tenant.id, 'user_platform_admin'));
+      await assert.rejects(entitlements.assertCanAddStore(tenant.id), PlanLimitError);
+      const reverted = (await new ListAdminTenants(db, reader, catalog).execute({ q: ctx.name })).items[0]!;
+      assert.deepEqual([reverted.planKey, reverted.planSource, reverted.grantExpiresAt], ['free', 'default', null]);
+      const history = await new GetTenantPlanGrants(db, reader, grants(), catalog).execute(tenant.id);
+      assert.deepEqual([history.active, history.history.map((item) => item.status)], [null, ['revoked']]);
+      const trail = await db.run(tenant.id, () => logs.list({ actionPrefix: 'admin.billing.plan_grant' }, { limit: 5, offset: 0 }));
+      assert.deepEqual(trail.map((entry) => `${entry.action} by ${entry.actorType}`).sort(), ['admin.billing.plan_grant_revoked by platform_admin', 'admin.billing.plan_granted by platform_admin']);
+    });
+  });
+
+  describe('announcements', () => {
+    it('resolves owners per company (suspended excluded unless asked), sends each address once and stays invisible to tenants', async () => {
+      const repository = new DrizzleAnnouncementRepository(db);
+      const a = await seed();
+      const b = await seed();
+      await asAdmin(() => suspend().execute(b.tenant.id, 'user_platform_admin', { reason: 'Inadimplência' }));
+      const created = await asAdmin(() => new CreateAnnouncement(db, repository, CATALOG, audit).execute({ subject: 'Manutenção', body: 'Domingo, 2h.', audience: 'tenants', tenantIds: [a.tenant.id, b.tenant.id] }, 'user_platform_admin'));
+      const id = created.announcement.id;
+      const get = new GetAnnouncement(db, repository, CATALOG);
+      assert.deepEqual((await get.execute(id)).audienceSize, { companies: 1, emails: 1 });
+      await asAdmin(() => new UpdateAnnouncement(db, repository, CATALOG, audit).execute(id, { includeSuspended: true }));
+      assert.deepEqual((await get.execute(id)).audienceSize, { companies: 2, emails: 2 });
+
+      // Platform-level rows: no tenant scope (and no scope at all) sees them, and nothing can delete them
+      const count = (table: string) => sql.raw(`select count(*)::int as n from ${table}`);
+      assert.equal(Number(((await db.run(a.tenant.id, () => db.tx.execute(count('announcements')))).rows[0] as { n: number }).n), 0);
+      await assert.rejects(db.runAsSystem(() => db.tx.execute(sql`delete from announcements where id = ${id}::uuid`)), causedBy(/permission denied/));
+
+      const send = new SendAnnouncement(db, repository, CATALOG, audit);
+      await assert.rejects(asAdmin(() => send.execute(id, 'user_platform_admin', { expectedRecipients: 5 })), ConflictError);
+      assert.equal((await asAdmin(() => send.execute(id, 'user_platform_admin', { expectedRecipients: 2 }))).announcement.status, 'sending');
+      assert.equal((await asAdmin(() => send.execute(id, 'user_platform_admin', { expectedRecipients: 2 }))).replayed, true);
+
+      const sent: string[] = [];
+      const sender = { send: async (message: { to: string | string[] }) => (sent.push(String(message.to)), { success: true, provider: 'fake' }) };
+      const dispatcher = new AnnouncementDispatcher({ runner: db, repository, sender, log: () => undefined, batchSize: 1, batchPauseMs: 0, claimMs: 60_000, pollMs: 0, retryDelayMs: 1_000 });
+      await dispatcher.runOnce();
+      await dispatcher.runOnce();
+      assert.deepEqual(sent.sort(), [a.user.email, b.user.email].map((email) => email!.toLowerCase()).sort());
+      const detail = await get.execute(id);
+      assert.deepEqual([detail.status, detail.counts, detail.failures], ['sent', { recipients: 2, sent: 2, failed: 0, pending: 0 }, []]);
+      await assert.rejects(db.runAsSystem(() => db.tx.execute(sql`insert into announcement_deliveries (announcement_id, tenant_id, email) values (${id}::uuid, ${a.tenant.id}::uuid, ${a.user.email!.toLowerCase()})`)), causedBy(/announcement_deliveries_once/));
+    });
+  });
+
+  describe('tenant deletion, end to end against the database', () => {
+    const deletions = () => new DrizzleTenantDeletionRepository(db);
+    const deletionUseCases = (removed: string[]) => {
+      const run = new RunTenantDeletion({
+        runner: db,
+        deletions: deletions(),
+        billing: { closeForDeletion: async () => 'none' },
+        whatsapp: { deleteInstance: async (name) => void removed.push(`whatsapp:${name}`) },
+        domains: { remove: async (domain) => (removed.push(`domain:${domain.hostname}`), 'removed' as const) },
+        storage: { deleteTenantObjects: async () => (removed.push('storage'), 0) },
+        audit,
+      });
+      const scheduled: (() => Promise<unknown>)[] = [];
+      const request = new RequestTenantDeletion(db, deletions(), run, { audit, schedule: (work) => scheduled.push(work) });
+      return { request, drain: async () => { for (const work of scheduled.splice(0)) await work(); } };
+    };
+    const countIn = async (tenantId: string, table: string) => {
+      const column = table === 'tenants' ? 'id' : 'tenant_id';
+      const { rows } = await db.run(tenantId, () => db.tx.execute(sql.raw(`select count(*)::int as n from ${table} where ${column} = '${tenantId}'`)));
+      return Number((rows[0] as { n: number }).n);
+    };
+
+    it('deletes every row, secret and audit entry of the tenant (and only of that tenant), keeping the platform record and the users', async () => {
+      const victim = await seed();
+      const bystander = await seed();
+      const { tenant, store, user } = victim;
+      await kit.shipment(tenant.id, victim.order);
+      const { channel } = await new CreateChannel(db, new DrizzleChannelRepository(db), gateway, 'https://api.example.com').execute(tenant.id, { storeId: store.id, name: 'Vendas', integration: 'baileys' });
+      const conversation = await db.run(tenant.id, () => new DrizzleConversationRepository(db).upsertForContact({ tenantId: tenant.id, channelId: channel.id, contactPhone: '5545900003333', contactName: 'Comprador', now: new Date() }));
+      await db.run(tenant.id, () => new DrizzleAiJobQueue(db, { debounceMs: 0, maxAttempts: 5 }).enqueue(tenant.id, conversation.id));
+      const hostname = `del-${randomUUID().slice(0, 8)}.example.com`;
+      await db.run(tenant.id, () => new DrizzleStoreDomainRepository(db).insert({
+        id: randomUUID(), tenantId: tenant.id, storeId: store.id, hostname, status: 'active', provider: 'vercel', providerId: hostname,
+        dnsInstructions: [], statusReason: null, verifiedAt: new Date(), createdAt: new Date(), updatedAt: new Date(),
+      }));
+      await db.run(tenant.id, () => new DrizzleSubscriptionRepository(db).insertIfAbsent({
+        id: randomUUID(), tenantId: tenant.id, stripeCustomerId: `cus_${randomUUID().slice(0, 8)}`, stripeSubscriptionId: null, planKey: null, stripePriceId: null, status: 'none',
+        currency: null, startedAt: null, currentPeriodStart: null, currentPeriodEnd: null, cancelAtPeriodEnd: false, finalSettledAt: null, createdAt: new Date(), updatedAt: new Date(),
+      }));
+      await db.run(tenant.id, () => db.tx.execute(sql`insert into payment_credentials (tenant_id, store_id, provider, secret_ciphertext, webhook_username, webhook_password_hash) values (${tenant.id}::uuid, ${store.id}::uuid, 'pagarme', 'sealed', 'hook', 'hash')`));
+      const removed: string[] = [];
+      const { request, drain } = deletionUseCases(removed);
+
+      // The seed kit creates tenants without an audit logger, so write the creation entry the trail would have
+      await db.run(tenant.id, () => audit.record({ tenantId: tenant.id, action: AUDIT_ACTIONS.tenantCreated, entityType: 'tenant', entityId: tenant.id, summary: 'Tenant created' }));
+
+      // Preconditions: suspended first, exact name
+      await assert.rejects(asAdmin(() => request.execute(tenant.id, adminActor.id, { confirmName: victim.name })), /suspend the tenant/);
+      await asAdmin(() => suspend().execute(tenant.id, adminActor.id, { reason: 'Pedido de exclusão (LGPD)' }));
+      await assert.rejects(asAdmin(() => request.execute(tenant.id, adminActor.id, { confirmName: 'outro nome' })), /does not match/);
+
+      const started = await asAdmin(() => request.execute(tenant.id, adminActor.id, { confirmName: victim.name }));
+      assert.equal(started.status, 'running');
+      await drain();
+
+      const done = await new GetTenantDeletion(db, deletions()).execute(tenant.id);
+      assert.equal(done.status, 'completed');
+      assert.deepEqual(removed, [`whatsapp:${channel.instanceName}`, `domain:${hostname}`, 'storage']);
+      assert.ok(Number(done.report.rows) > 10);
+      assert.ok(Number(done.report.auditEntries) >= 2, 'the tenant trail (creation, suspension...) is purged');
+      assert.equal(done.report.secrets, 1);
+
+      for (const table of [...TENANT_TABLES_IN_DELETE_ORDER, 'audit_logs', 'tenants']) {
+        assert.equal(await countIn(tenant.id, table), 0, `${table} still has rows of the deleted tenant`);
+      }
+      assert.equal(await countIn(bystander.tenant.id, 'tenants'), 1);
+      assert.equal(await countIn(bystander.tenant.id, 'orders'), 1, 'another tenant is untouched');
+
+      // Kept: the user (may belong to other companies; only the membership went) and the platform-level record
+      const [owner] = await db.runAsSystem(() => db.tx.select().from(schema.users).where(eq(schema.users.id, user.id)));
+      assert.ok(owner);
+      const platform = await db.runAsSystem(() => logs.list({ entityId: tenant.id }, { limit: 10, offset: 0 }));
+      assert.deepEqual(platform.map((entry) => [entry.tenantId, entry.action]).sort(), [[null, 'admin.tenant.deleted'], [null, 'admin.tenant.deletion_requested']]);
+      assert.equal(platform.find((entry) => entry.action === 'admin.tenant.deletion_requested')!.actorType, 'platform_admin');
+      await assert.rejects(asAdmin(() => request.execute(tenant.id, adminActor.id, { confirmName: victim.name })), ConflictError);
+    });
+
+    it('refuses to delete a tenant or purge its audit log outside a running deletion, and keeps the record out of the runtime role\'s reach', async () => {
+      const a = await seed();
+      const b = await seed();
+      await assert.rejects(db.run(a.tenant.id, () => db.tx.execute(sql`delete from tenants where id = ${a.tenant.id}::uuid`)), causedBy(/platform deletion/));
+      await assert.rejects(db.run(a.tenant.id, () => db.tx.execute(sql`select purge_tenant_audit_logs(${a.tenant.id}::uuid)`)), causedBy(/while its deletion is running/));
+      await assert.rejects(db.run(a.tenant.id, () => db.tx.execute(sql`select purge_tenant_audit_logs(${b.tenant.id}::uuid)`)), causedBy(/from that tenant's scope/));
+      await assert.rejects(db.runAsSystem(() => db.tx.execute(sql`select purge_tenant_audit_logs(${a.tenant.id}::uuid)`)), causedBy(/from that tenant's scope/));
+      await assert.rejects(
+        db.run(a.tenant.id, () => db.tx.execute(sql`insert into tenant_deletions (tenant_id, tenant_name, requested_by) values (${a.tenant.id}::uuid, 'x', 'y')`)),
+        causedBy(/row-level security/),
+      );
+      await db.runAsSystem(() => db.tx.execute(sql`insert into tenant_deletions (tenant_id, tenant_name, requested_by, status, completed_at) values (${b.tenant.id}::uuid, 'x', 'y', 'completed', now())`));
+      await assert.rejects(db.runAsSystem(() => db.tx.execute(sql`delete from tenant_deletions where tenant_id = ${b.tenant.id}::uuid`)), causedBy(/permission denied/));
+      assert.equal(await countIn(a.tenant.id, 'tenant_deletions'), 0, 'a tenant sees no other tenant\'s deletion');
+      // A deletion that is not running does not open the purge either (b is active, its record says completed)
+      await assert.rejects(db.run(b.tenant.id, () => db.tx.execute(sql`select purge_tenant_audit_logs(${b.tenant.id}::uuid)`)), causedBy(/while its deletion is running/));
+    });
+
+    it('a tenant whose deletion started cannot be reinstated', async () => {
+      const ctx = await seed();
+      await asAdmin(() => suspend().execute(ctx.tenant.id, adminActor.id, { reason: 'Pedido de exclusão' }));
+      await asAdmin(() => deletionUseCases([]).request.execute(ctx.tenant.id, adminActor.id, { confirmName: ctx.name }));
+      await assert.rejects(asAdmin(() => new UnsuspendTenant(db, reader, audit, deletions()).execute(ctx.tenant.id, { reason: 'voltar atrás' })), /being deleted/);
+          });
+        });
+
+        describe('global search', () => {
+    it('global search: finds the owner by slug (current or former), store name, domain, allowed origin, member e-mail and ids', async () => {
+      const ctx = await seed();
+      const other = await seed();
+      const { tenant, store, order, user } = ctx;
+      const tag = randomUUID().slice(0, 8);
+      const former = `antiga-${tag}`;
+      const hostname = `loja-${tag}.example.com`;
+      await db.run(tenant.id, async () => {
+        await db.tx.insert(schema.storeSlugs).values({ slug: former, tenantId: tenant.id, storeId: store.id, isCurrent: false });
+        await db.tx.update(schema.stores).set({ allowedOrigins: [`https://vitrine-${tag}.vercel.app`] }).where(eq(schema.stores.id, store.id));
+      });
+      await db.run(tenant.id, () => new DrizzleStoreDomainRepository(db).insert({
+        id: randomUUID(), tenantId: tenant.id, storeId: store.id, hostname, status: 'active', provider: 'vercel', providerId: null,
+        dnsInstructions: [], statusReason: null, verifiedAt: new Date(), createdAt: new Date(), updatedAt: new Date(),
+      }));
+      const search = new SearchAdmin(db, new DrizzleAdminSearchReader(db));
+      const first = async (q: string) => (await search.execute({ q })).results[0]!;
+
+      const bySlug = await first(store.slug.toUpperCase());
+      assert.deepEqual([bySlug.kind, bySlug.tenant.id, bySlug.store?.slug, bySlug.matched], ['store', tenant.id, store.slug, { field: 'store_slug', value: store.slug, exact: true }]);
+      assert.deepEqual([(await first(former)).matched.field, (await first(former)).tenant.id], ['store_former_slug', tenant.id]);
+      const byOrigin = await first(`https://vitrine-${tag}.vercel.app/produtos`);
+      assert.deepEqual([byOrigin.kind, byOrigin.matched.field, byOrigin.matched.exact, byOrigin.tenant.id], ['domain', 'allowed_origin', true, tenant.id]);
+      assert.deepEqual([(await first(hostname)).matched.field, (await first(hostname)).detail], ['domain_hostname', 'active']);
+      const byEmail = await first(user.email!);
+      assert.deepEqual([byEmail.kind, byEmail.detail, byEmail.tenant.id, byEmail.matched.exact], ['member', 'owner', tenant.id, true]);
+      assert.deepEqual([(await first(order.id)).kind, (await first(order.id)).store?.id], ['order', store.id]);
+      assert.deepEqual([(await first(tenant.id)).kind, (await first(ctx.name)).kind], ['tenant', 'tenant']);
+      const partial = await search.execute({ q: tag });
+      assert.ok(partial.results.every((result) => result.tenant.id === tenant.id), 'another tenant never matches');
+      assert.ok(!partial.results.some((result) => result.tenant.id === other.tenant.id));
+      assert.equal((await search.execute({ q: `nada-${randomUUID()}` })).results.length, 0);
+      await assert.rejects(search.execute({ q: 'x' }), ValidationError);
     });
   });
 });

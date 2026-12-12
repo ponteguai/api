@@ -90,8 +90,8 @@ export function buildPublicOpenApi(serverUrl: string | null): Json {
             slugParameter,
             { name: 'limit', in: 'query', schema: { type: 'integer', minimum: 1, maximum: 100, default: 24 } },
             { name: 'offset', in: 'query', schema: { type: 'integer', minimum: 0, default: 0 } },
-            { name: 'q', in: 'query', description: 'Search by product name or brand (case-insensitive, part of the text)', schema: { type: 'string', maxLength: 100 } },
-            { name: 'brand', in: 'query', description: 'Only this brand (whole name, case-insensitive), e.g. `Dior`', schema: { type: 'string', maxLength: 80 } },
+            { name: 'q', in: 'query', description: 'Search by product name or brand (ignoring case and accents, part of the text)', schema: { type: 'string', maxLength: 100 } },
+            { name: 'brand', in: 'query', description: 'Only this brand (whole name, ignoring case and accents), e.g. `Dior` or `lancome` for Lancôme', schema: { type: 'string', maxLength: 80 } },
             {
               name: 'tag',
               in: 'query',
@@ -315,7 +315,7 @@ export function buildPublicOpenApi(serverUrl: string | null): Json {
           type: 'object',
           required: ['brands', 'tags'],
           properties: {
-            brands: { type: 'array', items: ref('FacetCount'), description: 'Brands of the published products (grouped case-insensitively)' },
+            brands: { type: 'array', items: ref('FacetCount'), description: 'Brands of the published products (grouped ignoring case and accents, shown with the most used spelling)' },
             tags: { type: 'array', items: ref('FacetCount'), description: 'Tags of the published products' },
           },
         },

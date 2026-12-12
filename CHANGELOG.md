@@ -3,6 +3,77 @@
 All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [SemVer](https://semver.org/).
 
+## [0.4.0] - 2026-12-11
+
+Deploy: four migrations run before this version starts (automatically through `deploy.yml`): `0003_plan_grants.sql`,
+`0004_announcements.sql`, `0005_tenant_deletion.sql` and `0006_brand_accents.sql`, all additive (new tables, policies, a guarded purge function, a
+delete trigger on `tenants`, and the brand index rebuilt to ignore accents). New optional environment variable `MCP_HEALTH_URL` (default `http://mcp:3100/health`, `off` to
+skip). Announcements start a background dispatcher in every API process.
+
+### Added (platform admin)
+
+- **Plan grants**: the admin can grant a tenant a plan without Stripe (courtesy, partnership, test companies), with a required
+  reason and an optional expiry (`GET/POST /v1/admin/tenants/:id/plan-grant`, `POST .../revoke`, migration 0003). An active grant
+  takes precedence over the subscription and the default plan (limits, AI replies, design runs, `GET /billing` with
+  `planSource` and `grant`); the Stripe subscription, if any, keeps being billed with its own plan's fee; a granted tenant
+  without a subscription pays nothing. Tenant list, detail and overview show the effective plan and its source.
+- **Announcements**: service notices (maintenance, new prices) e-mailed to the owners (optionally admins) of all active
+  companies, of the companies on given plans (granted plans included) or of chosen companies, with preview, test-to-self and an
+  idempotent, resumable background send in small batches (`/v1/admin/announcements`, migration 0004).
+- **Tenant deletion** (also how an LGPD erasure request for a whole company is served): `POST /v1/admin/tenants/:id/delete`
+  with `confirmName` (suspended tenants only, 202) and `GET .../deletion`. Resumable steps: Stripe cancellation with the final
+  fee settlement, credentials and secrets, WhatsApp instances, Vercel domains, storage files, then every tenant row, plan
+  grants, announcement deliveries and audit entries in one transaction (guarded functions, migration 0005). A platform-level
+  record and two platform audit entries are kept; the suspension cannot be lifted once a deletion exists.
+- **Platform health**: `GET /v1/admin/health` (status `ok/degraded/down` with reasons, version, uptime, migrations,
+  integration configuration with in-memory last success/last error, MCP server reachability and version, AI job failures in
+  24 h) and a rate-limited `POST /v1/admin/health/check/{llm|evolution}` live check.
+- **WhatsApp channels and AI usage across tenants**: `GET /v1/admin/channels` (agent, last inbound/outbound, conversations
+  waiting for a person, attention reasons: disconnected, no agent, agent inactive, agent not answering) and
+  `GET /v1/admin/ai-usage?month=` (AI replies and design runs vs plan limits, dead/failed AI jobs, estimated cost, totals).
+- **Global search**: `GET /v1/admin/search?q` across tenant names, store slugs (current and former) and names, custom domains,
+  allowed origins, member e-mails/names and pasted tenant/store/order ids; exact matches first.
+
+### Fixed (catalog)
+
+- **Brands ignore accents**: the brand filter (`?brand=`, dashboard and public API, MCP `list_products`), the facets and the
+  text search (`q`, name and brand) compare ignoring accents as well as case, so "Lancôme", "Lancome" and "LANCOME" are one
+  brand; the facet shows the most used spelling (the accented one on a tie). Plain `translate()`, no extension; migration
+  `0006_brand_accents.sql` rebuilds the brand index on the same expression.
+
+### Fixed (platform admin)
+
+- The tenant detail counted agents, AI replies and design runs in the system scope, where those tables are invisible, so they
+  always read 0; they are now counted in the tenant's own scope.
+
+### Fixed
+
+- **WhatsApp agent could not quote or create orders after the first message**: tool results (and so the product ids) are not
+  kept between customer messages, and models then sent the product **name** as `productId`, which `quote_cart` and
+  `create_order` rejected ("não consegui adicionar ao carrinho", "houve um problema ao processar seu pedido"). Both tools now
+  accept a name that identifies exactly one published product (case, accents and spacing ignored, or the only search match) and
+  otherwise answer with the candidates (`productId`, name, price) so the model can pick; unpublished or foreign products are
+  still refused. The prompt and the tool descriptions tell the model to search again in each message.
+- **Customers left without an answer**: when an AI job gives up (`dead`) and the customer's last message is still unanswered,
+  the customer now gets "Vou chamar um atendente para continuar com você…" and the conversation is handed to a person (the staff
+  e-mail alert is unchanged). A rate-limit refusal from the model ("Rate limit exceeded", 429) is retried after at least about a
+  minute instead of the short backoff, so per-minute limits (e.g. 5 requests/minute on a free AI Gateway tier) do not burn all
+  the attempts.
+- **Markdown in WhatsApp**: replies are converted to WhatsApp formatting (`*   item` → `- item`, `**bold**` → `*bold*`,
+  headings → bold line, `[label](url)` → `label: url`), and the prompt asks for plain text.
+
+### Added
+
+- **The WhatsApp agent sends product photos**: a new tool, `send_product_photos`, comes with `search_catalog` (no new toggle;
+  existing agents get it). Asked for photos, the agent queues up to 5 products and, right after its reply, the platform sends
+  **every photo of each product, grouped by product**, the first one with the name and price as caption (at most 20 photos per
+  reply; products without photos or beyond the limit are reported to the model). Photos go out as WhatsApp images through
+  Evolution (`POST /message/sendMedia`, new `MessagingGateway.sendImage`); one the gateway cannot deliver is sent as a link at
+  the end. Each photo is stored in the conversation as "📷 <name · price> (n/total)". `search_catalog` returns each product's
+  `brand` and its number of `photos` (no links, so the model does not paste them).
+- When the catalog has no match, the agent offers a custom order request (wholesale included) instead of only saying the
+  product is unavailable.
+
 ## [0.3.0] - 2026-12-11
 
 No migration and no new environment variable.

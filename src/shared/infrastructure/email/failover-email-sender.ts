@@ -1,8 +1,25 @@
 import type { EmailMessage, EmailSendResult, EmailSender } from '../../application/email-sender.port';
+import type { IntegrationStatusRecorder } from '../../application/integration-status.port';
 import type { EmailProvider } from './smtp-provider';
 
 const EMAIL_RE = /^[^\s@<>,;]+@[^\s@<>,;]+\.[^\s@<>,;]+$/;
 const MAX_RECIPIENTS = 20;
+
+/** Reports each send of `provider` as the `email` integration's outcome; the failure message names the provider. */
+export function recordEmailOutcomes(provider: EmailProvider, recorder: IntegrationStatusRecorder): EmailProvider {
+  return {
+    name: provider.name,
+    async send(message) {
+      try {
+        await provider.send(message);
+        recorder.recordSuccess('email');
+      } catch (error) {
+        recorder.recordFailure('email', new Error(`${provider.name}: ${error instanceof Error ? error.message : 'send failed'}`));
+        throw error;
+      }
+    },
+  };
+}
 
 /**
  * Tries providers in order and returns the first success (like the nheva SMTP chain).

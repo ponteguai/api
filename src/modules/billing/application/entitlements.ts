@@ -1,9 +1,9 @@
 import type { EntitlementChecker } from '../../../shared/application/entitlements.port';
 import type { TenantTransactionRunner } from '../../../shared/application/tenant-transaction-runner.port';
 import { PlanLimitError } from '../../../shared/domain/errors';
-import { effectivePlan } from '../domain/subscription';
+import { resolvePlan } from '../domain/plan-grant';
 import { usageMonthStart } from '../domain/plans';
-import type { PlanCatalog, SubscriptionRepository, UsageRepository } from './ports';
+import type { PlanCatalog, PlanGrantRepository, SubscriptionRepository, UsageRepository } from './ports';
 
 /** Used when billing is not enabled: no plan limits apply. */
 export class AllowAllEntitlements implements EntitlementChecker {
@@ -31,17 +31,19 @@ export class PlanEntitlements implements EntitlementChecker {
     private readonly subscriptions: SubscriptionRepository,
     private readonly usage: UsageRepository,
     private readonly catalog: PlanCatalog,
+    private readonly grants: PlanGrantRepository,
     private readonly now: () => Date = () => new Date(),
   ) {}
 
-  private async plan() {
-    return effectivePlan(await this.subscriptions.find(), await this.catalog.list());
+  /** An active plan grant wins over the subscription and the default plan (see resolvePlan). */
+  private async plan(tenantId: string) {
+    return resolvePlan(await this.subscriptions.find(), await this.grants.findOpen(tenantId), await this.catalog.list(), this.now()).plan;
   }
 
   assertCanAddStore(tenantId: string): Promise<void> {
     return this.runner.run(tenantId, async () => {
       await this.usage.lockTenant();
-      const plan = await this.plan();
+      const plan = await this.plan(tenantId);
       const limit = plan.limits.stores;
       if (limit !== null && (await this.usage.countStores()) >= limit) {
         throw new PlanLimitError(`the ${plan.name} plan allows ${plural(limit, 'store')}: upgrade to add more`);
@@ -52,7 +54,7 @@ export class PlanEntitlements implements EntitlementChecker {
   assertCanAddMember(tenantId: string): Promise<void> {
     return this.runner.run(tenantId, async () => {
       await this.usage.lockTenant();
-      const plan = await this.plan();
+      const plan = await this.plan(tenantId);
       const limit = plan.limits.members;
       if (limit === null) return;
       // Pending invitations hold a seat, otherwise a plan could be exceeded by inviting before anyone accepts
@@ -66,7 +68,7 @@ export class PlanEntitlements implements EntitlementChecker {
   assertCanAddChannel(tenantId: string): Promise<void> {
     return this.runner.run(tenantId, async () => {
       await this.usage.lockTenant();
-      const plan = await this.plan();
+      const plan = await this.plan(tenantId);
       const limit = plan.limits.channels;
       if (limit !== null && (await this.usage.countChannels()) >= limit) {
         throw new PlanLimitError(`the ${plan.name} plan allows ${plural(limit, 'WhatsApp number')}: upgrade to connect more`);
@@ -77,7 +79,7 @@ export class PlanEntitlements implements EntitlementChecker {
   assertCanAddAgent(tenantId: string): Promise<void> {
     return this.runner.run(tenantId, async () => {
       await this.usage.lockTenant();
-      const plan = await this.plan();
+      const plan = await this.plan(tenantId);
       const limit = plan.limits.agents;
       if (limit !== null && (await this.usage.countAgents()) >= limit) {
         throw new PlanLimitError(`the ${plan.name} plan allows ${plural(limit, 'AI agent')}: upgrade to add more`);
@@ -87,7 +89,7 @@ export class PlanEntitlements implements EntitlementChecker {
 
   aiRepliesAvailable(tenantId: string): Promise<boolean> {
     return this.runner.run(tenantId, async () => {
-      const limit = (await this.plan()).limits.aiRepliesPerMonth;
+      const limit = (await this.plan(tenantId)).limits.aiRepliesPerMonth;
       if (limit === null) return true;
       return (await this.usage.countAgentReplies(usageMonthStart(this.now()))) < limit;
     });
@@ -95,7 +97,7 @@ export class PlanEntitlements implements EntitlementChecker {
 
   assertCanRunDesign(tenantId: string): Promise<void> {
     return this.runner.run(tenantId, async () => {
-      const plan = await this.plan();
+      const plan = await this.plan(tenantId);
       const limit = plan.limits.designRunsPerMonth;
       if (limit !== null && (await this.usage.countDesignRuns(usageMonthStart(this.now()))) >= limit) {
         throw new PlanLimitError(`the ${plan.name} plan allows ${plural(limit, 'AI design run')} per month: upgrade or wait for next month`);

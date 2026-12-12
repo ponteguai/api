@@ -239,7 +239,7 @@
           {
             "name": "q",
             "in": "query",
-            "description": "Search by product name or brand (case-insensitive, part of the text)",
+            "description": "Search by product name or brand (ignoring case and accents, part of the text)",
             "schema": {
               "type": "string",
               "maxLength": 100
@@ -248,7 +248,7 @@
           {
             "name": "brand",
             "in": "query",
-            "description": "Only this brand (whole name, case-insensitive), e.g. `Dior`",
+            "description": "Only this brand (whole name, ignoring case and accents), e.g. `Dior` or `lancome` for Lancôme",
             "schema": {
               "type": "string",
               "maxLength": 80
@@ -1273,7 +1273,7 @@
             "items": {
               "$ref": "#/components/schemas/FacetCount"
             },
-            "description": "Brands of the published products (grouped case-insensitively)"
+            "description": "Brands of the published products (grouped ignoring case and accents, shown with the most used spelling)"
           },
           "tags": {
             "type": "array",

@@ -19,6 +19,7 @@ import {
   SuspendTenant,
   UnsuspendTenant,
 } from '../application/admin';
+import { GetTenantDeletion, RequestTenantDeletion } from '../application/tenant-deletion';
 import { ResolveStuckRefund } from '../../payments/application/refund-use-cases';
 import { toRefundView } from '../../payments/infrastructure/refunds.controller';
 import { PlatformAdminGuard } from './platform-admin.guard';
@@ -40,9 +41,10 @@ export const adminAuditQuery = z.object({
 export const adminAiJobsQuery = z.object({ status: z.string().max(10).optional(), ...page });
 export const adminStatusQuery = z.object({ status: z.string().max(20).optional(), ...page });
 export const suspensionBody = z.object({ reason: z.string() }).strict();
+export const deleteTenantBody = z.object({ confirmName: z.string().max(200) }).strict();
 export const resolveRefundBody = z.object({ outcome: z.string(), note: z.string() }).strict();
 
-/** The SaaS owner's back-office. No tenant header, no impersonation: aggregates, lists and the suspension switch. */
+/** The SaaS owner's back-office. No tenant header, no impersonation: aggregates, lists, the suspension switch and tenant deletion. */
 @Controller('admin')
 @UseGuards(AdminRateLimitGuard, PlatformAdminGuard)
 export class AdminController {
@@ -59,6 +61,8 @@ export class AdminController {
     @Inject(ListAdminFeePeriods) private readonly feePeriods: ListAdminFeePeriods,
     @Inject(ListAdminRefunds) private readonly refunds: ListAdminRefunds,
     @Inject(ResolveStuckRefund) private readonly resolveRefund: ResolveStuckRefund,
+    @Inject(RequestTenantDeletion) private readonly requestDeletion: RequestTenantDeletion,
+    @Inject(GetTenantDeletion) private readonly deletion: GetTenantDeletion,
   ) {}
 
   @Get('overview')
@@ -86,6 +90,17 @@ export class AdminController {
   @HttpCode(200)
   unsuspendTenant(@Param('tenantId') tenantId: string, @Body() body: unknown) {
     return this.unsuspend.execute(tenantId, parseInput(suspensionBody, body));
+  }
+
+  @Post('tenants/:tenantId/delete')
+  @HttpCode(202)
+  deleteTenant(@Param('tenantId') tenantId: string, @CurrentUser() admin: User, @Body() body: unknown) {
+    return this.requestDeletion.execute(tenantId, admin.clerkUserId, parseInput(deleteTenantBody, body));
+  }
+
+  @Get('tenants/:tenantId/deletion')
+  getTenantDeletion(@Param('tenantId') tenantId: string) {
+    return this.deletion.execute(tenantId);
   }
 
   @Get('audit-logs')

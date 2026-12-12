@@ -23,6 +23,10 @@ export class UnavailableMessagingGateway implements MessagingGateway {
     return this.fail();
   }
 
+  sendImage(): Promise<{ providerMessageId: string | null }> {
+    return this.fail();
+  }
+
   async deleteInstance(): Promise<void> {
     // nothing to delete
   }
@@ -44,6 +48,15 @@ export interface EvolutionOptions {
 const record = (value: unknown): Record<string, unknown> =>
   value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
 const str = (value: unknown): string | null => (typeof value === 'string' && value !== '' ? value : null);
+
+/** Product images are JPEG, PNG, WebP or AVIF (the upload rules); anything unknown is sent as JPEG. */
+function imageMimeType(fileName: string): string {
+  const extension = fileName.toLowerCase().split('.').pop();
+  if (extension === 'png') return 'image/png';
+  if (extension === 'webp') return 'image/webp';
+  if (extension === 'avif') return 'image/avif';
+  return 'image/jpeg';
+}
 
 type CallOptions = { allowNotFound?: boolean; headers?: Record<string, string> };
 
@@ -121,6 +134,17 @@ export class EvolutionGateway implements MessagingGateway {
 
   async sendText(instanceName: string, phone: string, text: string, token?: string | null): Promise<{ providerMessageId: string | null }> {
     const data = await this.call('POST', `/message/sendText/${encodeURIComponent(instanceName)}`, { number: phone, text }, this.instanceAuth(token));
+    return { providerMessageId: str(record(data.key).id) };
+  }
+
+  async sendImage(instanceName: string, phone: string, imageUrl: string, caption: string | null, token?: string | null): Promise<{ providerMessageId: string | null }> {
+    const fileName = decodeURIComponent(new URL(imageUrl).pathname.split('/').pop() || 'foto.jpg');
+    const data = await this.call(
+      'POST',
+      `/message/sendMedia/${encodeURIComponent(instanceName)}`,
+      { number: phone, mediatype: 'image', mimetype: imageMimeType(fileName), media: imageUrl, fileName, ...(caption ? { caption } : {}) },
+      this.instanceAuth(token),
+    );
     return { providerMessageId: str(record(data.key).id) };
   }
 

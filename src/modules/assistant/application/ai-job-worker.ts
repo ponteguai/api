@@ -1,6 +1,6 @@
 import type { StaffAlerts } from '../../../shared/application/staff-alerts.port';
 import type { TenantTransactionRunner } from '../../../shared/application/tenant-transaction-runner.port';
-import { describeJobError, retryDelayMs, type AiJob, type FailureOutcome } from '../domain/ai-job';
+import { describeJobError, isRateLimitError, RATE_LIMIT_RETRY_MS, retryDelayMs, type AiJob, type FailureOutcome } from '../domain/ai-job';
 import type { AiJobRepository } from './ports';
 
 export interface AiJobWorkerDeps {
@@ -8,6 +8,8 @@ export interface AiJobWorkerDeps {
   jobs: AiJobRepository;
   /** One agent turn. Must be safe to repeat: it re-reads the conversation and does nothing if it was already answered. */
   runTurn: (tenantId: string, conversationId: string) => Promise<void>;
+  /** Called once when a job gives up for good (e.g. tells the customer a person will answer). Failures are only logged. */
+  onDead?: (tenantId: string, conversationId: string) => Promise<void>;
   alerts?: StaffAlerts;
   log: (message: string, error?: unknown) => void;
   /** Identifies this process in `locked_by` (unique per process). */
@@ -173,8 +175,9 @@ export class AiJobWorker {
 
   private async recordFailure(job: AiJob, error: unknown): Promise<FailureOutcome> {
     const now = this.clock();
-    const retryAt =
-      job.attempts < job.maxAttempts ? new Date(now.getTime() + retryDelayMs(job.attempts, this.deps.backoffBaseMs, this.deps.backoffMaxMs, this.random)) : null;
+    const backoff = retryDelayMs(job.attempts, this.deps.backoffBaseMs, this.deps.backoffMaxMs, this.random);
+    const delay = isRateLimitError(error) ? Math.max(backoff, RATE_LIMIT_RETRY_MS + Math.round(this.random() * 10_000)) : backoff;
+    const retryAt = job.attempts < job.maxAttempts ? new Date(now.getTime() + delay) : null;
     const outcome = await this.deps.runner.run(job.tenantId, () => this.deps.jobs.fail(job, describeJobError(error), retryAt, now));
     this.deps.log(`AI turn failed (attempt ${job.attempts}/${job.maxAttempts}, ${outcome})`, error);
     if (outcome === 'dead') this.alertDead(job.tenantId, job.conversationId, job.attempts);
@@ -190,7 +193,7 @@ export class AiJobWorker {
     }
   }
 
-  // Transition to dead happens exactly once per job, so this alerts once
+  // Transition to dead happens exactly once per job, so this alerts (and answers the customer) once
   private alertDead(tenantId: string, conversationId: string, attempts: number): void {
     void this.deps.alerts?.notify(tenantId, {
       title: 'Resposta automática não concluída',
@@ -198,6 +201,9 @@ export class AiJobWorker {
       actionPath: '/conversations',
       actionLabel: 'Abrir conversas',
     });
+    if (this.deps.onDead) {
+      this.deps.onDead(tenantId, conversationId).catch((error: unknown) => this.deps.log('could not hand over a conversation after its AI job died', error));
+    }
   }
 
   private pause(): Promise<void> {

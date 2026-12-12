@@ -1,5 +1,6 @@
 import { Global, Logger, Module } from '@nestjs/common';
 import { ENTITLEMENT_CHECKER } from '../../shared/application/entitlements.port';
+import { INTEGRATION_STATUS, type IntegrationStatusRecorder } from '../../shared/application/integration-status.port';
 import { TENANT_TRANSACTION_RUNNER, type TenantTransactionRunner } from '../../shared/application/tenant-transaction-runner.port';
 import { ENV, type Env } from '../../shared/infrastructure/config/env';
 import { IdentityModule } from '../identity/identity.module';
@@ -21,6 +22,7 @@ import {
   BILLING_WEBHOOK_VERIFIER,
   FEE_PERIOD_REPOSITORY,
   PLAN_CATALOG,
+  PLAN_GRANT_REPOSITORY,
   PLAN_REPOSITORY,
   REVENUE_REPOSITORY,
   SUBSCRIPTION_REPOSITORY,
@@ -29,12 +31,14 @@ import {
   type BillingWebhookVerifier,
   type FeePeriodRepository,
   type PlanCatalog,
+  type PlanGrantRepository,
   type PlanRepository,
   type RevenueRepository,
   type SubscriptionRepository,
   type UsageRepository,
 } from './application/ports';
 import { BillingController, STRIPE_WEBHOOK_HANDLER, StripeWebhookController } from './infrastructure/billing.controllers';
+import { DrizzlePlanGrantRepository } from './infrastructure/drizzle-plan-grant-repository';
 import { createDrizzlePlanCatalog, DrizzlePlanRepository } from './infrastructure/drizzle-plan-repository';
 import {
   DrizzleFeePeriodRepository,
@@ -44,6 +48,7 @@ import {
   DrizzleUsageRepository,
 } from './infrastructure/drizzle-repositories';
 import { StripeBillingGateway, StripeWebhookVerifier, stripeOptionsFromEnv } from './infrastructure/stripe-gateway';
+import { trackIntegration } from '../../shared/infrastructure/observability/integration-status';
 import { MetricsService } from '../../shared/infrastructure/observability/metrics';
 import { TenantDatabase } from '../../shared/infrastructure/persistence/tenant-database';
 
@@ -72,25 +77,27 @@ const stripeOptions = stripeOptionsFromEnv;
     },
     {
       provide: BILLING_GATEWAY,
-      inject: [ENV, MetricsService],
-      useFactory: (env: Env, metrics: MetricsService): BillingGateway | null => {
+      inject: [ENV, MetricsService, INTEGRATION_STATUS],
+      useFactory: (env: Env, metrics: MetricsService, status: IntegrationStatusRecorder): BillingGateway | null => {
         if (!billingEnabled(env)) {
           logger.log('Stripe is not configured: billing is disabled and no plan limits apply');
           return null;
         }
-        return new StripeBillingGateway({ ...stripeOptions(env), observe: (outcome, seconds) => metrics.observeProvider('stripe', outcome, seconds) });
+        const gateway = new StripeBillingGateway({ ...stripeOptions(env), observe: (outcome, seconds) => metrics.observeProvider('stripe', outcome, seconds) });
+        return trackIntegration(gateway, 'stripe', status);
       },
     },
     { provide: SUBSCRIPTION_REPOSITORY, useClass: DrizzleSubscriptionRepository },
     { provide: USAGE_REPOSITORY, useClass: DrizzleUsageRepository },
+    { provide: PLAN_GRANT_REPOSITORY, useClass: DrizzlePlanGrantRepository },
     {
       provide: ENTITLEMENT_CHECKER,
-      inject: [ENV, TENANT_TRANSACTION_RUNNER, SUBSCRIPTION_REPOSITORY, USAGE_REPOSITORY, PLAN_CATALOG],
-      useFactory: (env: Env, runner: Runner, subscriptions: SubscriptionRepository, usage: UsageRepository, catalog: PlanCatalog) =>
-        billingEnabled(env) ? new PlanEntitlements(runner, subscriptions, usage, catalog) : new AllowAllEntitlements(),
+      inject: [ENV, TENANT_TRANSACTION_RUNNER, SUBSCRIPTION_REPOSITORY, USAGE_REPOSITORY, PLAN_CATALOG, PLAN_GRANT_REPOSITORY],
+      useFactory: (env: Env, runner: Runner, subscriptions: SubscriptionRepository, usage: UsageRepository, catalog: PlanCatalog, grants: PlanGrantRepository) =>
+        billingEnabled(env) ? new PlanEntitlements(runner, subscriptions, usage, catalog, grants) : new AllowAllEntitlements(),
     },
   ],
-  exports: [ENTITLEMENT_CHECKER, PLAN_CATALOG, PLAN_REPOSITORY, BILLING_GATEWAY, SUBSCRIPTION_REPOSITORY, USAGE_REPOSITORY],
+  exports: [ENTITLEMENT_CHECKER, PLAN_CATALOG, PLAN_REPOSITORY, PLAN_GRANT_REPOSITORY, BILLING_GATEWAY, SUBSCRIPTION_REPOSITORY, USAGE_REPOSITORY],
 })
 export class EntitlementsModule {}
 
@@ -122,7 +129,7 @@ export class EntitlementsModule {}
     },
     {
       provide: GetBillingOverview,
-      inject: [ENV, TENANT_TRANSACTION_RUNNER, SUBSCRIPTION_REPOSITORY, FEE_PERIOD_REPOSITORY, REVENUE_REPOSITORY, USAGE_REPOSITORY, PLAN_CATALOG],
+      inject: [ENV, TENANT_TRANSACTION_RUNNER, SUBSCRIPTION_REPOSITORY, FEE_PERIOD_REPOSITORY, REVENUE_REPOSITORY, USAGE_REPOSITORY, PLAN_CATALOG, PLAN_GRANT_REPOSITORY],
       useFactory: (
         env: Env,
         runner: Runner,
@@ -131,7 +138,8 @@ export class EntitlementsModule {}
         revenue: RevenueRepository,
         usage: UsageRepository,
         catalog: PlanCatalog,
-      ) => new GetBillingOverview(billingEnabled(env), runner, subscriptions, fees, revenue, usage, catalog),
+        grants: PlanGrantRepository,
+      ) => new GetBillingOverview(billingEnabled(env), runner, subscriptions, fees, revenue, usage, catalog, grants),
     },
     {
       provide: StartCheckout,
@@ -179,5 +187,6 @@ export class EntitlementsModule {}
           : null,
     },
   ],
+  exports: [STRIPE_WEBHOOK_HANDLER],
 })
 export class BillingModule {}

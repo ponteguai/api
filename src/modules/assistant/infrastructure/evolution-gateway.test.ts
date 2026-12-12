@@ -128,3 +128,31 @@ describe('EvolutionGateway with the global key', () => {
     for (const call of rec.calls) assert.equal(call.headers.apikey, 'global-key');
   });
 });
+
+describe('EvolutionGateway.sendImage', () => {
+  it('sends a product photo by URL with its caption, file name and image type', async () => {
+    const rec = recorder(() => ({ status: 201, json: { key: { id: 'msg-1' } } }));
+    const gateway = new EvolutionGateway({ baseUrl: 'https://wa.example.com', apiKey: 'global-key', fetch: rec.fetch });
+
+    const sent = await gateway.sendImage('ponteguai-abc', '5511999990000', 'https://cdn.example.com/t/s/products/foto%201.webp', 'Sauvage · R$ 599,00');
+
+    assert.deepEqual(sent, { providerMessageId: 'msg-1' });
+    assert.equal(rec.calls[0]!.url, 'https://wa.example.com/message/sendMedia/ponteguai-abc');
+    assert.deepEqual(rec.calls[0]!.body, {
+      number: '5511999990000',
+      mediatype: 'image',
+      mimetype: 'image/webp',
+      media: 'https://cdn.example.com/t/s/products/foto%201.webp',
+      fileName: 'foto 1.webp',
+      caption: 'Sauvage · R$ 599,00',
+    });
+  });
+
+  it('omits the caption for the following photos of a product', async () => {
+    const rec = recorder(() => ({ status: 201, json: {} }));
+    const gateway = new EvolutionGateway({ baseUrl: 'https://wa.example.com', apiKey: 'global-key', fetch: rec.fetch });
+    await gateway.sendImage('ponteguai-abc', '5511999990000', 'https://cdn.example.com/a.jpg', null);
+    assert.equal((rec.calls[0]!.body as Record<string, unknown>).caption, undefined);
+    assert.equal((rec.calls[0]!.body as Record<string, unknown>).mimetype, 'image/jpeg');
+  });
+});

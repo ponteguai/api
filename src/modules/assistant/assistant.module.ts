@@ -1,11 +1,13 @@
 import { Inject, Logger, Module, type BeforeApplicationShutdown, type OnApplicationBootstrap } from '@nestjs/common';
 import { randomBytes } from 'node:crypto';
 import { hostname } from 'node:os';
+import { INTEGRATION_STATUS, type IntegrationStatusRecorder } from '../../shared/application/integration-status.port';
 import { STAFF_ALERTS, type StaffAlerts } from '../../shared/application/staff-alerts.port';
 import { SECRET_VAULT, type SecretVault } from '../../shared/application/secret-vault.port';
 import { ENTITLEMENT_CHECKER, type EntitlementChecker } from '../../shared/application/entitlements.port';
 import { TENANT_TRANSACTION_RUNNER, type TenantTransactionRunner } from '../../shared/application/tenant-transaction-runner.port';
 import { ENV, type Env } from '../../shared/infrastructure/config/env';
+import { trackIntegration } from '../../shared/infrastructure/observability/integration-status';
 import { MetricsService } from '../../shared/infrastructure/observability/metrics';
 import type { TenantDatabase } from '../../shared/infrastructure/persistence/tenant-database';
 import { CUSTOMER_REPOSITORY, type CustomerRepository } from '../customers/application/ports';
@@ -99,24 +101,32 @@ const log = (message: string, error?: unknown) => logger.error(error === undefin
     { provide: ORDER_REQUEST_REPOSITORY, useClass: DrizzleOrderRequestRepository },
     {
       provide: MESSAGING_GATEWAY,
-      inject: [ENV, MetricsService],
-      useFactory: (env: Env, metrics: MetricsService): MessagingGateway =>
+      inject: [ENV, MetricsService, INTEGRATION_STATUS],
+      useFactory: (env: Env, metrics: MetricsService, status: IntegrationStatusRecorder): MessagingGateway =>
         env.EVOLUTION_API_URL && env.EVOLUTION_API_KEY
-          ? new EvolutionGateway({
-              baseUrl: env.EVOLUTION_API_URL,
-              apiKey: env.EVOLUTION_API_KEY,
-              instancePrefix: env.EVOLUTION_INSTANCE_PREFIX,
-              fetch: metrics.instrumentFetch('evolution'),
-            })
+          ? trackIntegration(
+              new EvolutionGateway({
+                baseUrl: env.EVOLUTION_API_URL,
+                apiKey: env.EVOLUTION_API_KEY,
+                instancePrefix: env.EVOLUTION_INSTANCE_PREFIX,
+                fetch: metrics.instrumentFetch('evolution'),
+              }),
+              'evolution',
+              status,
+            )
           : new UnavailableMessagingGateway(),
     },
     { provide: INSTANCE_TOKENS, inject: [SECRET_VAULT], useFactory: (vault: SecretVault): InstanceTokens => new VaultInstanceTokens(vault) },
     {
       provide: LLM_PROVIDER,
-      inject: [ENV, MetricsService],
-      useFactory: (env: Env, metrics: MetricsService): LlmProvider | null =>
+      inject: [ENV, MetricsService, INTEGRATION_STATUS],
+      useFactory: (env: Env, metrics: MetricsService, status: IntegrationStatusRecorder): LlmProvider | null =>
         env.LLM_API_KEY
-          ? new OpenAiCompatibleProvider({ apiKey: env.LLM_API_KEY, baseUrl: env.LLM_API_URL, defaultModel: env.LLM_MODEL, fetch: metrics.instrumentFetch('llm') })
+          ? trackIntegration(
+              new OpenAiCompatibleProvider({ apiKey: env.LLM_API_KEY, baseUrl: env.LLM_API_URL, defaultModel: env.LLM_MODEL, fetch: metrics.instrumentFetch('llm') }),
+              'llm',
+              status,
+            )
           : null,
     },
     {
@@ -174,6 +184,7 @@ const log = (message: string, error?: unknown) => logger.error(error === undefin
           runner,
           jobs,
           runTurn: (tenantId, conversationId) => turn.execute(tenantId, conversationId),
+          onDead: (tenantId, conversationId) => turn.giveUp(tenantId, conversationId),
           alerts,
           log,
           workerId: `${hostname()}-${process.pid}-${randomBytes(3).toString('hex')}`,
@@ -256,7 +267,7 @@ const log = (message: string, error?: unknown) => logger.error(error === undefin
       useFactory: (r: Runner, o: OrderRequestRepository, audit: AuditLogger) => new RejectOrderRequest(r, o, undefined, audit),
     },
   ],
-  exports: [ListOrderRequests, GetOrderRequest, ApproveOrderRequest, RejectOrderRequest],
+  exports: [ListOrderRequests, GetOrderRequest, ApproveOrderRequest, RejectOrderRequest, MESSAGING_GATEWAY],
 })
 export class AssistantModule implements OnApplicationBootstrap, BeforeApplicationShutdown {
   constructor(@Inject(AI_JOB_WORKER) private readonly worker: AiJobWorker | null) {}

@@ -6,7 +6,7 @@ import { agentMayReply } from './conversation';
 import { MAX_INBOUND_TEXT, parseEvolutionEvent } from './evolution-events';
 import { normalizePhone, phoneFromJid } from './phone';
 import { buildSystemPrompt } from './prompt';
-import { isAgentTool, toolArguments, toolSpecs } from './tools';
+import { isRuntimeTool, runtimeTools, toolArguments, toolSpecs } from './tools';
 
 describe('phone helpers', () => {
   it('normalizes to digits and enforces the length', () => {
@@ -112,13 +112,14 @@ describe('parseEvolutionEvent', () => {
 describe('tools', () => {
   it('exposes a JSON schema for each enabled tool and nothing else', () => {
     const specs = toolSpecs(['search_catalog', 'handoff_to_human']);
-    assert.deepEqual(specs.map((spec) => spec.name), ['search_catalog', 'handoff_to_human']);
+    assert.deepEqual(specs.map((spec) => spec.name), ['search_catalog', 'handoff_to_human', 'send_product_photos'], 'photos come with the catalog search');
     for (const spec of specs) {
       assert.equal((spec.parameters as any).type, 'object');
       assert.ok(!('$schema' in spec.parameters));
       assert.ok(spec.description.length > 20);
     }
     assert.deepEqual(toolSpecs([]), []);
+    assert.deepEqual(runtimeTools(['quote_cart']), ['quote_cart'], 'no catalog search, no photos');
   });
 
   it('never lets the model choose tenant, store or customer', () => {
@@ -134,8 +135,12 @@ describe('tools', () => {
     assert.ok(!toolArguments.quote_cart.safeParse({ items: [{ productId: 'p', quantity: 0 }] }).success);
     assert.ok(!toolArguments.search_catalog.safeParse({ limit: 500 }).success);
     assert.ok(toolArguments.handoff_to_human.safeParse({ reason: 'refund' }).success);
-    assert.equal(isAgentTool('create_order'), true);
-    assert.equal(isAgentTool('drop_tables'), false);
+    assert.ok(toolArguments.send_product_photos.safeParse({ products: ['a', 'b'] }).success);
+    assert.ok(!toolArguments.send_product_photos.safeParse({ products: ['1', '2', '3', '4', '5', '6'] }).success, 'at most 5 products');
+    assert.equal(isRuntimeTool('create_order'), true);
+    assert.equal(isRuntimeTool('send_product_photos'), true);
+    assert.equal(isRuntimeTool('drop_tables'), false);
+    assert.equal(isRuntimeTool('toString'), false);
   });
 });
 
@@ -160,6 +165,14 @@ describe('buildSystemPrompt', () => {
     const full = buildSystemPrompt({ ...base, tools: AGENT_TOOLS });
     assert.match(full, /Before creating an order/);
     assert.match(full, /custom request/);
+  });
+
+  it('tells the model to search again for product ids, to write plain text and to share photo links', () => {
+    const full = buildSystemPrompt({ ...base, tools: AGENT_TOOLS });
+    assert.match(full, /call search_catalog again/);
+    assert.match(full, /no Markdown/);
+    assert.match(full, /send_product_photos/);
+    assert.match(full, /do not just say it is unavailable/);
   });
 });
 

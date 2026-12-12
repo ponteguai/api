@@ -58,6 +58,7 @@ export const AUDITED_ROUTES: Record<string, readonly AuditAction[]> = {
 
   'POST /v1/admin/tenants/{tenantId}/suspend': [A.tenantSuspended],
   'POST /v1/admin/tenants/{tenantId}/unsuspend': [A.tenantUnsuspended],
+  'POST /v1/admin/tenants/{tenantId}/delete': [A.adminTenantDeletionRequested, A.adminTenantDeleted],
   'POST /v1/admin/ai-jobs/{jobId}/retry': [A.adminAiJobRetried],
   'POST /v1/admin/refunds/{refundId}/resolve': [A.adminRefundResolved],
   'POST /v1/admin/billing/plans': [A.adminBillingPlanCreated],
@@ -65,6 +66,12 @@ export const AUDITED_ROUTES: Record<string, readonly AuditAction[]> = {
   'POST /v1/admin/billing/plans/{planId}/price': [A.adminBillingPlanPriceChanged],
   'POST /v1/admin/billing/plans/{planId}/archive': [A.adminBillingPlanArchived],
   'POST /v1/admin/billing/plans/{planId}/unarchive': [A.adminBillingPlanUnarchived],
+  'POST /v1/admin/tenants/{tenantId}/plan-grant': [A.adminBillingPlanGranted],
+  'POST /v1/admin/tenants/{tenantId}/plan-grant/revoke': [A.adminBillingPlanGrantRevoked],
+  'POST /v1/admin/announcements': [A.adminAnnouncementCreated],
+  'PATCH /v1/admin/announcements/{announcementId}': [A.adminAnnouncementUpdated],
+  'POST /v1/admin/announcements/{announcementId}/test': [A.adminAnnouncementTestSent],
+  'POST /v1/admin/announcements/{announcementId}/send': [A.adminAnnouncementSendStarted],
 };
 
 /** Mutating routes that deliberately write no entry, and why. Reviewed together with every addition. */
@@ -73,7 +80,9 @@ export const AUDIT_EXEMPT_ROUTES: Record<string, string> = {
   'POST /v1/stores/{storeId}/theme/preview': 'signs a preview link of an unsaved design; nothing is saved',
   'POST /v1/stores/{storeId}/theme/suggest': 'asks the model for suggestions; nothing is saved (publishing is audited)',
   'POST /v1/channels/{channelId}/connect': 'asks the provider for a fresh QR code and refreshes the connection status it reports; no configuration changes',
+  'POST /v1/admin/health/check/{integration}': 'platform admin live check of an integration (one cheap provider call); nothing is saved, only the in-memory last success / last error',
   'PUT /v1/dev-uploads/*key': 'development-only upload target (the signed URL is the authorization)',
+  'POST /v1/admin/announcements/{announcementId}/preview': 'renders the e-mail of a saved announcement for display; nothing is sent or saved',
 };
 
 /** Public storefront routes: anonymous buyers, covered by the order and payment records themselves. */

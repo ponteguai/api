@@ -50,9 +50,9 @@ thresholds, and `pnpm openapi:check`: the committed `openapi/*.json` must match 
 owner role, the whole suite as `platform_app`, coverage thresholds) and **docker** (builds the image without pushing and
 smoke-tests that it refuses to start without configuration and runs as a non-root user), plus **e2e** (the end-to-end API contract suite in
 `e2e/`: a `postgres:16` service, `pnpm e2e:up`, `pnpm e2e`, `pnpm e2e:down`; `e2e:typecheck` and `e2e:lint` run in **quality**). `codeql.yml` runs CodeQL for
-JavaScript/TypeScript weekly and on pull requests; Dependabot proposes weekly grouped npm minor/patch updates plus GitHub
+JavaScript/TypeScript on pushes and pull requests to `dev` only (results in the job summary and the `codeql-results` artifact: uploading to the Security tab needs GitHub Code Security on a private repository); Dependabot proposes weekly grouped npm minor/patch updates plus GitHub
 Actions and Docker updates. Action versions are pinned to major tags (Dependabot keeps them current); pin them to commit
-SHAs if your policy requires it. The pull request template lists the security checklist (RLS on new tables, authorized and
+SHAs if your policy requires it. Pull requests have no template: review them against the security checklist (RLS on new tables, authorized and
 tenant-scoped endpoints, no secrets in logs).
 
 ### Docker
@@ -109,7 +109,8 @@ src/
 | `billing` | Stripe subscriptions, plan limits and the revenue fee added to each renewal invoice. |
 | `storage` | Signed image uploads (Supabase Storage, or a local folder in development) and the rules for which image URLs a tenant may save. |
 | `audit` | The append-only audit log: who did what, when (written in the same transaction as the change), the tenant's `GET /audit-logs` and CSV export. |
-| `admin` | The platform owner's back-office API (`/v1/admin`): tenants, suspension, cross-tenant audit log, AI jobs, domains, fee periods. |
+| `admin` | The platform owner's back-office API (`/v1/admin`): tenants, global search, suspension and deletion, plans and plan grants, announcements, cross-tenant audit log, AI jobs, WhatsApp channels, AI usage, domains, fee periods, platform health. |
+| `announcements` | Service notices (maintenance, new prices) e-mailed by platform admins to the companies' owners, and the background dispatcher that sends them in batches. |
 | `mcp` | The authenticated MCP server at `/mcp`: AI clients (Claude, Cursor, VS Code) sign in with OAuth through Clerk and operate a company's shop with its role (see [Authenticated MCP](#authenticated-mcp-oauth-via-clerk)). |
 
 ### E-mail
@@ -125,6 +126,7 @@ notifications are fire and forget, and failures are only logged (without address
 | Team invitation | `POST /team/invitations` (needs `APP_URL`; the token is also returned to the inviter) |
 | Order confirmation | Online checkout, to the buyer when they gave an e-mail (once per order, not on idempotent retries). Test orders get `[TESTE] ` in the subject and a first line saying so (also on shipment and refund e-mails), see [Store test mode](#store-test-mode) |
 | Staff alert | New online order, agent hand-over to a person, new off-catalog order request. Sent individually to each owner and admin |
+| Announcement | A platform admin sends a service notice (`/v1/admin/announcements`) to the owners (or owners and admins) of the chosen companies, one e-mail per address, in the background (see [Platform admin](#platform-admin-back-office-api)) |
 
 Subjects, names and headers are single-line sanitized, forbidden headers (`Bcc`, `To`, ...) are dropped, links are
 limited to http(s), and all dynamic text is HTML-escaped.
@@ -447,7 +449,8 @@ It is on outside production and **off in production** unless `ENABLE_ADMIN_OPENA
 ### Public storefront (no authentication, rate limited)
 
 `GET /public/resolve` (host/slug -> store), `GET /public/stores/:slug` (profile), `GET /public/stores/:slug/products[/:id]`
-(`?q=` name or brand, `?brand=`, repeatable `?tag=`), `GET /public/stores/:slug/facets` (brands and tags of the published
+(`?q=` name or brand, `?brand=`, repeatable `?tag=`; brand and text search ignore case and accents, so `lancome` finds
+"Lancôme"), `GET /public/stores/:slug/facets` (brands and tags of the published
 products, with counts), `GET /public/postal-codes/:cep` (street, neighborhood, city and state of a CEP to prefill address
 forms: BrasilAPI with ViaCEP as fallback, cached in memory), `POST .../quote`, `POST .../checkout` (server-side prices, `Idempotency-Key` supported), `GET /public/orders/:token`,
 `POST /public/orders/:token/payment-link`. Prices always come from the store's published catalog; the customer's order
@@ -583,6 +586,13 @@ enabled tools (`search_catalog`, `quote_cart`, `create_order`, `get_order_status
 
 - The platform rules always precede the tenant's prompt, and tools are bound to one tenant, store and contact: the model
   only supplies products, quantities and free text, and can never reach another customer's data.
+- Tool results are not kept between customer messages, so `quote_cart` and `create_order` also accept a product **name** when it
+  identifies exactly one published product (same name ignoring case, accents and spacing, or the only search match);
+  otherwise they answer with the candidates (`productId`, name, price) for the model to pick. `search_catalog` returns the
+  brand and the number of photos; agents with `search_catalog` also get `send_product_photos`, which sends every photo of up to
+  5 products as WhatsApp images right after the reply, grouped by product with name and price on the first (20 photos per reply
+  at most; a photo the gateway cannot deliver goes as a link). Replies are converted to
+  WhatsApp formatting (Markdown bullets, bold and headings).
 - Orders from the catalog go through the same checkout as the web store. Items outside the catalog become **order
   requests**; staff price and approve them (`POST /order-requests/:id/approve`), which creates the real order.
 - A person answering (`POST /conversations/:id/messages`) takes the conversation over; `PATCH /conversations/:id`
@@ -593,7 +603,9 @@ enabled tools (`search_catalog`, `quote_cart`, `create_order`, `get_order_status
   capped at 2 minutes after the first message). A worker started with the API (`AI_WORKER_CONCURRENCY`, `AI_WORKER_POLL_MS`
   with jitter) claims due jobs with `FOR UPDATE SKIP LOCKED`, never runs two jobs of one conversation at once, and a message
   that arrives during a turn queues the next one. A failed turn is retried with exponential backoff and jitter
-  (`AI_JOB_BACKOFF_*`) up to `AI_JOB_MAX_ATTEMPTS`, then becomes `dead` and the store's staff are alerted once by e-mail.
+  (`AI_JOB_BACKOFF_*`; at least about a minute after a rate-limit refusal from the model, since providers count per minute) up to
+  `AI_JOB_MAX_ATTEMPTS`, then becomes `dead`: the store's staff are alerted once by e-mail and, if the customer's last message is
+  still unanswered, the customer gets "Vou chamar um atendente…" and the conversation is handed to a person.
   `running` jobs refresh their lock while they work; if a worker crashes, another recovers the job once the lock is older than
   `AI_JOB_LOCK_TIMEOUT_MS` (a job that keeps killing its worker still ends dead). Status `failed` marks an attempt that gave way
   to a newer queued job of the same conversation. Delivery is at-least-once: a crash between sending the reply and recording it
@@ -666,6 +678,14 @@ platform never touches its tenants' sales money. Without Stripe configured nothi
   (HTTP 402 `plan_limit_reached`; pending invitations hold a seat), and before each AI reply (see *The six limits*). `GET /billing` returns
   `usage` (`stores`, `members`, `channels`, `agents`, `aiReplies`, `designRuns`) and `monthlyPeriod` (`start`, `end`: the month the monthly counters belong to). `past_due` keeps the paid plan while Stripe retries the card; after cancellation the tenant
   falls back to the default plan, and nothing is deleted: only new additions are blocked.
+- **Plan grants (no Stripe).** The platform admin can **grant** a tenant a plan without payment (courtesy, partnership, test companies) with a required `reason` and an
+  optional expiry (`POST /v1/admin/tenants/:id/plan-grant`, table `plan_grants`, see [Platform admin](#platform-admin-back-office-api)). **Precedence of "the plan a tenant gets right
+  now"** (limits, AI replies allowance, design runs, `GET /billing`): an **active grant** (not revoked, started, not expired) **wins**, even over a bigger paid plan, then an entitled
+  Stripe subscription, then the default plan. Only an active, non-default plan can be granted; a grant whose plan is archived later keeps serving the tenant. A new grant replaces the
+  current one; expiring or revoking it drops the tenant back to its subscription or the default plan (nothing deleted, only new additions blocked). A grant **never touches Stripe**: a
+  tenant that also has a subscription keeps being billed for it, with **its subscription plan's** `feeBps`; a granted tenant without a subscription has no Stripe invoice, so **no revenue
+  fee is collected**. `GET /billing` says where the plan comes from (`planSource`: `grant | subscription | default`) and, for a grant, `grant: { planKey, startsAt, expiresAt }` (the
+  reason and the admin stay internal).
 - **Stripe setup**: a webhook endpoint with the events listed in `.env.example`, and the Billing Portal enabled (plan switching, cancellation). You do **not** create prices by hand
   any more: `POST /v1/admin/billing/plans` with `monthlyPriceCents` creates the Stripe Product and a monthly BRL Price itself (idempotency keys derived from the plan id and the
   amount), or adopts an existing price you give as `stripePriceId` after checking it (active, recurring monthly, BRL; the amount is read from Stripe). A price change adds the new
@@ -837,7 +857,8 @@ Every state change made through the dashboard API, by a provider webhook or by t
 - **Append-only**: the runtime role has only `SELECT`/`INSERT` (`UPDATE`, `DELETE`, `TRUNCATE` revoked), RLS has select+insert policies only (tenant, or the system scope), and a trigger
   refuses `UPDATE`/`DELETE`/`TRUNCATE` for **every** role. The only exit is **retention**: `pnpm audit:purge --older-than-days=730` (`--dry-run` is the default, `--apply` deletes in batches)
   runs as the **owner role** (`DATABASE_MIGRATION_URL`) and switches on `app.audit_purge` for its own transactions. `AUDIT_RETENTION_DAYS` (default 730, 30-3650) is the default period;
-  schedule the command (cron / CI); nothing in the API ever deletes entries.
+  schedule the command (cron / CI). The only other exit is the platform deletion of a whole tenant, which purges that tenant's entries through a guarded function (see
+  [Tenant deletion](#tenant-deletion-lgpd-erasure-of-a-company)); nothing else in the API ever deletes entries.
 - **Coverage and the drift test**: `audit/domain/audit-routes.ts` maps **every** `POST/PUT/PATCH/DELETE` route under `/v1` to the action(s) it writes (or to a reviewed exemption with a
   reason: signed upload URLs, theme preview/suggestions, the channel QR code, the dev upload target, and the anonymous public storefront). `audit-drift.test.ts` fails when a new route is in
   neither list, when an entry points at a route that no longer exists, and when a declared action is never written by any use case. Audited today: tenant/store/theme/product/customer
@@ -871,11 +892,16 @@ tenant is audited (`admin.tenant.viewed`, in the tenant's own trail), and every 
 |---|---|
 | `GET /v1/admin/overview` | tenants by status and plan, MRR estimate (sum of the price each `active` paid subscription actually pays, retired/grandfathered prices included), GMV of the last 30 days (net of refunds, **live orders only**), fees invoiced in 30 days, live orders in 24 h / 7 d (+ `testLast7d`), dead and failed AI jobs, pending/failed domains, overdue fee periods |
 | `GET /v1/admin/tenants?q&status&plan` | paginated (`X-Total-Count`): plan, subscription status, stores, members, last activity |
+| `GET /v1/admin/search?q` | global search for support ("who owns the store `teste`?"): `q` (2-100 characters, case-insensitive, partial) against tenant names, store slugs (current and former), store names, custom domain hostnames, allowed origins (a pasted URL is reduced to its host) and members' e-mails and names; a pasted uuid also finds the tenant, store or order. `{ query, results: [{ kind: tenant\|store\|domain\|member\|order, label, detail, tenant: { id, name, status }, store, matched: { field, value, exact } }] }`, exact matches first, each entity once, at most 20 per kind, not paginated. Plain `ILIKE` scans (no index): fine at the platform's size |
 | `GET /v1/admin/tenants/:id` | profile, members, stores with domains, `paymentsMode` (`test`/`live`/`none`) and `testOrders` per store, subscription, usage vs plan limits, live GMV by month (6) and total `testOrders`, last activity, AI job counts, recent audit entries |
-| `POST /v1/admin/tenants/:id/suspend` / `unsuspend` | `{ "reason" }` required (3-500 characters), `409` if already in that state. The suspend reason is shown to the tenant in `403 tenant_suspended` (`error.details.reason`, scrubbed, max 300 characters): write it for the customer |
+| `POST /v1/admin/tenants/:id/suspend` / `unsuspend` | `{ "reason" }` required (3-500 characters), `409` if already in that state. The suspend reason is shown to the tenant in `403 tenant_suspended` (`error.details.reason`, scrubbed, max 300 characters): write it for the customer. `unsuspend` answers `409` once a deletion of the tenant exists |
+| `POST /v1/admin/tenants/:id/delete` | `{ "confirmName" }` (the exact company name): **irreversible** deletion of a **suspended** tenant (`422` if active), `202` with the progress; the steps run in the background. See [Tenant deletion](#tenant-deletion-lgpd-erasure-of-a-company) |
+| `GET /v1/admin/tenants/:id/deletion` | progress or record of a deletion (`running \| failed \| completed`, steps, counts, `lastError`, `resumable`); `404` if none was ever requested |
 | `GET /v1/admin/audit-logs` | the audit log across tenants (same filters plus `tenantId`) |
 | `GET /v1/admin/ai-jobs?status=dead\|failed`, `POST /v1/admin/ai-jobs/:id/retry` | inspect and re-queue (`409` if the conversation already has a queued job) |
 | `GET /v1/admin/domains?status` | custom domains (default: pending and failed) |
+| `GET /v1/admin/channels?status&attention&q` | every WhatsApp channel across tenants, the ones needing attention first (`X-Total-Count`): tenant, store, integration, stored status, agent (name, active), last inbound / outbound (agent or staff) message, conversations waiting for a person (`human`), and `attentionReasons` (`disconnected`, `no_agent`, `agent_inactive`, `agent_not_answering` = a contact message of the last 24 h in an agent-handled conversation unanswered for 15+ minutes). `attention=true` keeps only those. Agents, conversations and messages are read in each tenant's own scope (one short transaction per tenant with channels); instance credentials and contact numbers are never returned |
+| `GET /v1/admin/ai-usage?month=YYYY-MM` | AI usage per tenant for a Brazilian calendar month (default: current; never future), heaviest first (`X-Total-Count` = tenants): agent replies and design runs (the counters the plan allowance uses) vs the **current** plan's limits with `percentUsed`, AI jobs that ended dead/failed in the month, and `estimatedCostCents` (an **estimate**: R$ 0,02 per reply + R$ 0,30 per design run, constants in `src/modules/admin/domain/insights.ts`); `totals` cover every tenant. Reads each tenant in its own scope |
 | `GET /v1/admin/billing/fee-periods?status` | `invoiced \| paid \| waived \| overdue` (overdue = invoiced and unpaid 14+ days after the period ended) |
 | `GET /v1/admin/refunds?status` | refunds across tenants (default `pending`, oldest first, `X-Total-Count`; `resolvable` = pending for 15+ minutes) |
 | `POST /v1/admin/refunds/:id/resolve` | `{ "outcome": "succeeded" \| "failed", "note" }`: closes a refund stuck in `pending` (see [Refunds](#refunds-pagarme-with-the-tenants-own-key)); audited `admin.refund.resolved` |
@@ -884,18 +910,86 @@ tenant is audited (`admin.tenant.viewed`, in the tenant's own trail), and every 
 | `PATCH /v1/admin/billing/plans/:id` | `{ name?, description?, feeBps?, limits?, trialDays?, sortOrder? }` (`limits`, when sent, replaces all six: send every key; the `key` is immutable; the default plan has no trial). Audited `admin.billing.plan.updated` |
 | `POST /v1/admin/billing/plans/:id/price` | `{ monthlyPriceCents }`: new Stripe price, the old one retired but kept by its subscribers; answers `{ plan, subscribersOnRetiredPrices, portalSync: "done" \| "manual" }`. Audited `admin.billing.plan.price_changed` |
 | `POST /v1/admin/billing/plans/:id/archive` / `unarchive` | archived plans cannot be chosen by new subscribers but keep serving theirs; the default plan cannot be archived (`422`). Audited `admin.billing.plan.archived` / `unarchived`. There is no delete |
+| `GET /v1/admin/tenants/:id/plan-grant` | `{ active, history }`: the active plan grant (or `null`) and the last 50 grants, newest first, each with `status` (`scheduled \| active \| expired \| revoked`), `reason`, `grantedBy` (Clerk id), `startsAt`, `expiresAt`, `revokedAt`/`revokedBy` |
+| `POST /v1/admin/tenants/:id/plan-grant` | `{ planKey, reason, expiresAt? }`: gives the tenant an **active, non-default** plan without Stripe, until `expiresAt` (ISO date-time with a time zone, future, within 5 years; omit/`null` = until revoked). Replaces the current grant. `201` with the grant; `400` unknown/default/archived plan or bad date; `404` unknown tenant. Audited `admin.billing.plan_granted` in the tenant's trail. See *Plan grants* in [Billing](#billing-stripe-plans-in-the-database-subscription--revenue-fee) |
+| `POST /v1/admin/tenants/:id/plan-grant/revoke` | ends the active grant now (`409` when there is none). Audited `admin.billing.plan_grant_revoked` |
+
+The tenant list and detail show the **effective** plan (`planKey`/`planName` in rows, `plan` in the detail) with its `planSource` / `plan.source` (`grant | subscription | default`);
+rows carry `grantExpiresAt` and the detail the active `planGrant`. The `plan` filter of the list and the overview's `byPlan` count the effective plan too.
+| `GET /v1/admin/announcements?status`, `GET .../announcements/:id` | service notices to the companies (`draft \| sending \| sent \| failed`) with `counts: { recipients, sent, failed, pending }`; the detail adds `audienceSize: { companies, emails }` for a draft and up to 100 `failures` (company, e-mail, attempts, provider error) |
+| `POST /v1/admin/announcements`, `PATCH .../:id` | `{ subject, body, audience: "all_active" \| "plan" \| "tenants", planKeys?, tenantIds?, recipientRoles?: "owners" \| "owners_admins", includeSuspended? }` (optional `Idempotency-Key` on create); only drafts change (`409` after sending). Audited `admin.announcement.created` / `updated` (the body is never audited) |
+| `POST /v1/admin/announcements/:id/preview` | `{ subject, html, text }` exactly as sent; sends nothing |
+| `POST /v1/admin/announcements/:id/test` | sends it (subject `[TESTE] `) only to the calling admin's own e-mail; no delivery is recorded. Audited `admin.announcement.test_sent` |
+| `POST /v1/admin/announcements/:id/send` | `{ expectedRecipients }` (the e-mails the admin confirmed; `409` when the audience changed since): records one pending delivery per address and answers at once with status `sending`; a second call changes nothing (`Idempotent-Replayed: true`). Audited `admin.announcement.send_started` |
+| `GET /v1/admin/health` | platform health (see below): `status` `ok \| degraded \| down` with `reasons`, API version and uptime, migrations applied vs shipped, every integration (configured, details, state, last success / last error), MCP server reachability, AI jobs dead/failed in 24 h with the latest error, failed domains, overdue fee periods |
+| `POST /v1/admin/health/check/:integration` | live check of `llm` (one tiny **paid** model call) or `evolution` (the doctor's harmless request): `{ integration, ok, detail, latencyMs, checkedAt }`, updates its last success / last error; once a minute per integration and process (`429` + `Retry-After`), `404` for other integrations, `422` when not configured |
 
 Plan writes call Stripe first (idempotent), then write the plan, its prices and the audit entry in **one transaction**; if the insert fails after Stripe succeeded, the Stripe ids are logged loudly
 (the orphaned product/price is harmless and can be adopted with `stripePriceId`). See [Billing](#billing-stripe-plans-in-the-database-subscription--revenue-fee) for what each edit means for subscribers.
 
+**Announcements** (tables `announcements` and `announcement_deliveries`, platform-level: only the system scope reads or writes them, nothing is ever deleted). The audience
+is resolved once, when sending: owners (or owners and admins) with an e-mail of every active company, of the companies whose effective plan is in `planKeys`, or of the
+companies in `tenantIds`; suspended companies are excluded unless `includeSuspended` (never for "all active"); an address shared by several companies gets **one** e-mail
+(`unique (announcement_id, email)`). A background dispatcher in every API process (started at boot, so a send interrupted by a restart resumes; replicas share the work
+with `FOR UPDATE SKIP LOCKED` and a 5-minute claim) sends 10 e-mails, pauses 2 s, and so on; a failed address is retried after 10 minutes, up to 3 attempts, then listed
+as failed. The announcement ends `sent` (some deliveries may have failed) or `failed` (none went out). Delivery is at-least-once only across a crash between the
+provider accepting a message and the row being updated. The body is plain text with a few markdown-lite rules (paragraphs, `- ` bullets, `# ` headings, `**bold**`,
+bare http(s) links), escaped first; every e-mail ends with "Você recebe este aviso por ser responsável por uma loja na Ponteguai." (service notices: no unsubscribe link).
+
 Gaps, on purpose: **Stripe webhook failures are not listed**, because the platform only records the events it processed (`webhook_events`), not the ones that failed. Fee periods have no
 `failed` status either, hence `overdue`.
+
+**Platform health** (`GET /v1/admin/health`): a misconfigured provider (e.g. the AI Gateway refusing every call) shows up here instead of only in the logs.
+- **Last success / last error** of the language model (`llm`), the design model (`design_llm`), WhatsApp (`evolution`), e-mail (`email`, the message names the provider) and Stripe
+  (`stripe`) are recorded **in memory by each API process** where the calls happen (the adapters are wrapped by `trackIntegration`, the e-mail providers by `recordEmailOutcomes`): they
+  reset on restart and, with several replicas, each answers with what it saw. Our own refusals (validation, not found, plan limits) are not provider failures. Messages are scrubbed
+  (secrets, e-mail addresses, phone numbers) and cut at ~300 characters. State: `failing` when the last call failed (no success since), `ok`, `unknown` (configured, not called yet),
+  `disabled` (not configured), `down` (checked now and unreachable).
+- Database and Redis come from the readiness probes on every call, migrations are compared with the files of this build, and the public MCP server is asked at
+  `MCP_HEALTH_URL` (default `http://mcp:3100/health`, the compose service; `off` to skip) at most every 30 s; its `version` is shown when its `/health` reports one.
+- `status`: `down` when the database is unreachable or migrations are pending; `degraded` when Redis or the MCP server is unreachable, an integration is `failing`, the health
+  queries failed or AI jobs died in the last 24 h; otherwise `ok`. Configuration is reported as hosts, model ids, provider names and switches, **never secrets**. No paid call
+  is made by this route: the live checks are explicit (`POST .../check/:integration`). Pagar.me is per store (tenant credentials) and is not listed.
 
 **Suspension** (`tenants.status`): the dashboard API answers `403 tenant_suspended` (except `GET /billing`), the storefront, the order pages and the custom domains of its stores
 answer 404 (resolution joins the tenant), checkout is blocked, the AI worker does not claim its jobs (they wait and run again when reinstated), buyer e-mails are skipped and nothing about
 Stripe billing changes. It is reversible and the reason is kept in the audit log. Database side: the runtime role may update only the four suspension columns, a trigger refuses to change them
 outside the system scope, and the admin queries read through narrow system-scope `SELECT` policies (`tenants`, `billing_fee_periods`, `refunds` were added; the rest existed): without the
 system flag a session still sees nothing outside its own tenant (proved in the database suite).
+
+### Tenant deletion (LGPD erasure of a company)
+
+There is no self-service deletion: a company that asks to be deleted (including an LGPD erasure request for the whole company) writes to the platform, and a platform
+admin **suspends** it, then calls `POST /v1/admin/tenants/:id/delete` with `{ "confirmName": "<exact company name>" }` (the dashboard's *Zona de perigo* on the company page).
+It is **irreversible**: once a deletion exists the suspension can no longer be lifted. The request answers `202` at once and the steps run in the background, in this order,
+each recorded in `tenant_deletions.completed_steps` as soon as it is done:
+
+1. `billing`: the Stripe subscription is cancelled **now**, without proration credit and without an extra invoice; then the revenue fee earned since the last renewal is billed
+   through the **existing final settlement** (`final:<subscription>` ledger key, the same path a cancellation webhook takes: nothing is forfeited, except when the subscription
+   currency is not BRL, which is logged). Stripe keeps the customer and its invoices (fiscal records; the final invoice is still collected). Skipped without Stripe.
+2. `secrets`: payment gateway and carrier credentials (`payment_credentials`) and the sealed WhatsApp instance tokens are deleted first, so no secret survives a later failure.
+3. `whatsapp`: the Evolution instance of every channel is deleted (404 counts as deleted).
+4. `domains`: every custom domain is removed from the Vercel project.
+5. `storage`: every object under the tenant's prefix (`<tenantId>/...`: product images, logos, banners) is deleted.
+6. `data`: **one transaction** in the tenant's own scope (RLS applies): every row of every tenant table, children first (`TENANT_TABLES_IN_DELETE_ORDER` in
+   `drizzle-tenant-deletion.repository.ts`: orders, items, shipments and events, payments, refunds, customers, catalog, stores and slugs, conversations, messages, AI jobs, agents,
+   channels, members, invitations, subscription, fee ledger, notification ledger, design runs, webhook events...), then the tenant's **audit entries** and the `tenants` row.
+
+A step that fails stops the run (`status: failed`, `lastError` = step + a safe message; unexpected errors are only logged); calling `POST .../delete` again (same `confirmName`)
+**resumes** from that step. Every step is idempotent. A run interrupted by a restart stays `running` and becomes resumable after 15 minutes without progress. Until `data`
+commits, the tenant still exists (suspended).
+
+**Kept on purpose**, platform-level and without personal data: the `tenant_deletions` row (tenant id and name, the admin's Clerk user id, when it was requested and finished,
+counts) and two audit entries with `tenant_id` NULL (`admin.tenant.deletion_requested`, `admin.tenant.deleted`). **Clerk users and their `users` rows are not deleted**:
+a person may belong to other companies (or create one); only their memberships go. Released slugs and hostnames become available to others.
+
+Database side (`0005_tenant_deletion.sql`): the audit log stays append-only for the runtime role; the tenant's entries are removed only by `purge_tenant_audit_logs(tenant)`, a
+`SECURITY DEFINER` function that switches on `app.audit_purge` for its own statement and refuses unless it is called from that tenant's scope while its deletion is `running` and
+the tenant is suspended. A trigger refuses to delete a `tenants` row in any other situation. `tenant_deletions` has forced RLS (system scope writes, a tenant reads only its own
+row) and the runtime role cannot delete from it. A unit test fails when a table of `schema.ts` has a `tenant_id` and is not in the delete order.
+
+Not built (follow-up): a JSON **export** of a tenant's data before deletion (`GET /v1/admin/tenants/:id/export`); export what the company needs from the dashboard
+(order and audit CSVs) before deleting. **Per-customer** erasure inside a store (a buyer's own LGPD request) is still a manual platform request.
 
 ## Observability
 
@@ -924,7 +1018,8 @@ system flag a session still sees nothing outside its own tenant (proved in the d
 - **Health**: `GET /health/live` (and the alias `GET /health`) says the process is up and touches nothing else. `GET /health/ready`
   checks the database (`select 1`, bounded by `HEALTH_CHECK_TIMEOUT_MS`), Redis when configured, and that every migration shipped with
   this build is applied; answers 200/503 with per-check `status`, `latencyMs` and a short `detail` (error code or class: never
-  connection strings). It turns 503 as soon as shutdown begins. Use *ready* for load-balancer routing and *live* for restarts.
+  connection strings). It turns 503 as soon as shutdown begins. Use *ready* for load-balancer routing and *live* for restarts. The platform
+  admin sees a fuller picture (integrations, last errors, versions) at `GET /v1/admin/health` ([Platform admin](#platform-admin-back-office-api)).
 - **Shutdown and crashes**: on SIGTERM/SIGINT the API reports not ready, stops accepting connections and drains in-flight requests,
   stops the AI worker (waiting for running jobs), closes the pool and Redis, flushes Sentry and exits 0; `SHUTDOWN_TIMEOUT_MS` (15 s)
   is the hard limit (exit 1). `unhandledRejection`/`uncaughtException` are logged, reported, flushed and followed by exit 1.
@@ -993,7 +1088,7 @@ registration, with the exact Clerk Dashboard steps printed as hints, no secrets)
   against a real project: run `pnpm run doctor` and one upload from the dashboard against your bucket before go-live. There is no per-plan storage quota;
   images uploaded but never saved are removed by `pnpm storage:sweep` (run it from a cron, see "Supabase Storage setup").
 - Buyer shipment e-mails are at most once (no retry) and have no "out for delivery" step; the order page link is not included (the token is not recoverable).
-- LGPD data export and deletion endpoints for customers do not exist yet.
+- LGPD data export and deletion endpoints for customers (buyers of a store) do not exist yet; a whole company is deleted by the platform admin (see [Tenant deletion](#tenant-deletion-lgpd-erasure-of-a-company)).
 - Delivery of AI turns is at-least-once (see the queue notes above): a crash between sending a WhatsApp reply and recording it
   can repeat that reply. Dead jobs need a person (the staff alert says so); there is no dashboard view of the queue yet.
 - Redis (rate limiting) was verified against a fake (the Lua script runs on an in-process Redis implementation), not against a live service: run `pnpm run doctor` against a real one before go-live.

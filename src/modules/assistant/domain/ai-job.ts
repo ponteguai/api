@@ -31,4 +31,12 @@ export function describeJobError(error: unknown): string {
   return text.replace(/\s+/g, ' ').replace(/\d{8,}/g, '#').slice(0, 500);
 }
 
+/** Providers count rate limits per minute: retrying sooner only burns attempts. */
+export const RATE_LIMIT_RETRY_MS = 60_000;
+
+/** The language model (or its gateway) refused because of a rate limit ("Rate limit exceeded", HTTP 429, "Too Many Requests"). */
+export function isRateLimitError(error: unknown): boolean {
+  return error instanceof Error && /rate.?limit|too many requests|\b429\b/i.test(error.message);
+}
+
 export type FailureOutcome = 'retry' | 'dead' | 'superseded' | 'lost';

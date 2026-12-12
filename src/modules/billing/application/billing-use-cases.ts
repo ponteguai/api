@@ -4,6 +4,7 @@ import { BusinessRuleError, ValidationError } from '../../../shared/domain/error
 import { feeCents, feeDescription, feeWindow, type FeeWindow } from '../domain/fees';
 import { currentPrice, isPurchasable, legacyPrice, priceOf, UNLIMITED_PLAN, usageMonthEnd, usageMonthStart, type Plan } from '../domain/plans';
 import { effectivePlan, isEntitled, type Subscription } from '../domain/subscription';
+import { resolvePlan, type PlanSource, type ResolvedPlan } from '../domain/plan-grant';
 import {
   InvoiceNotEditableError,
   type BillingGateway,
@@ -11,6 +12,7 @@ import {
   type FeePeriod,
   type FeePeriodRepository,
   type PlanCatalog,
+  type PlanGrantRepository,
   type RevenueRepository,
   type StripeSubscriptionView,
   type SubscriptionRepository,
@@ -69,7 +71,12 @@ const toPlanView = (plan: Plan, subscribedPriceId: string | null | undefined = u
 export interface BillingOverview {
   enabled: boolean;
   plans: PlanView[];
+  /** The plan the tenant gets right now: an active plan grant first, then the subscription, then the default plan. */
   currentPlan: PlanView;
+  /** Where `currentPlan` comes from. */
+  planSource: PlanSource;
+  /** The active plan grant (given by the platform, no payment), when it decides `currentPlan`. */
+  grant: { planKey: string; startsAt: Date; expiresAt: Date | null } | null;
   subscription: {
     status: Subscription['status'];
     planKey: string | null;
@@ -93,6 +100,7 @@ export class GetBillingOverview {
     private readonly revenue: RevenueRepository,
     private readonly usage: UsageRepository,
     private readonly catalog: PlanCatalog,
+    private readonly grants: PlanGrantRepository,
     private readonly clock: Clock = defaultClock,
   ) {}
 
@@ -102,10 +110,16 @@ export class GetBillingOverview {
       const subscription = await this.subscriptions.find();
       // Without billing there is a single plan with no limits and no fee
       const catalogPlans = this.enabled ? await this.catalog.list() : [UNLIMITED_PLAN];
-      const plan = this.enabled ? effectivePlan(subscription, catalogPlans) : UNLIMITED_PLAN;
-      const offered = catalogPlans.filter((candidate) => candidate.status === 'active' || candidate.key === plan.key);
+      const resolved: ResolvedPlan = this.enabled
+        ? resolvePlan(subscription, await this.grants.findOpen(tenantId), catalogPlans, now)
+        : { plan: UNLIMITED_PLAN, source: 'default', grant: null };
+      const plan = resolved.plan;
+      // The Stripe subscription keeps its own plan (price, fee) while a grant decides the limits
+      const subscriptionPlan = this.enabled ? effectivePlan(subscription, catalogPlans) : UNLIMITED_PLAN;
+      const offered = catalogPlans.filter((candidate) => candidate.status === 'active' || candidate.key === plan.key || candidate.key === subscriptionPlan.key);
       // undefined = the tenant has no paid subscription (every plan shows its current price)
       const subscribedPriceId = this.enabled && subscription && isEntitled(subscription) ? subscription.stripePriceId : undefined;
+      const priceIdOf = (candidate: Plan) => (candidate.key === subscriptionPlan.key ? subscribedPriceId : undefined);
       const monthStart = usageMonthStart(now);
       const [stores, members, pending, channels, agents, aiReplies, designRuns] = await Promise.all([
         this.usage.countStores(),
@@ -125,8 +139,8 @@ export class GetBillingOverview {
           upcomingFee = {
             periodStart: window.start,
             revenueCents,
-            feeBps: plan.feeBps,
-            estimatedFeeCents: feeCents(revenueCents, plan.feeBps),
+            feeBps: subscriptionPlan.feeBps,
+            estimatedFeeCents: feeCents(revenueCents, subscriptionPlan.feeBps),
             renewsAt: subscription.currentPeriodEnd,
           };
         }
@@ -134,8 +148,10 @@ export class GetBillingOverview {
 
       return {
         enabled: this.enabled,
-        plans: offered.map((candidate) => toPlanView(candidate, candidate.key === plan.key ? subscribedPriceId : undefined)),
-        currentPlan: toPlanView(plan, subscribedPriceId),
+        plans: offered.map((candidate) => toPlanView(candidate, priceIdOf(candidate))),
+        currentPlan: toPlanView(plan, priceIdOf(plan)),
+        planSource: resolved.source,
+        grant: resolved.grant ? { planKey: resolved.grant.planKey, startsAt: resolved.grant.startsAt, expiresAt: resolved.grant.expiresAt } : null,
         subscription: subscription
           ? {
               status: subscription.status,
@@ -369,6 +385,23 @@ export class HandleStripeWebhook {
 
   private toOutcome(result: SyncResult): StripeWebhookOutcome {
     return 'reason' in result ? { handled: false, reason: result.reason } : { handled: true };
+  }
+
+  /**
+   * Platform deletion of a tenant: ends its Stripe subscription now (no proration credit) and settles the revenue fee earned since
+   * the last renewal through the same final-settlement path a cancellation webhook takes (`final:<subscription>`, idempotent).
+   * Safe to retry. The Stripe customer and its invoices stay in Stripe (fiscal records, collection of the final invoice).
+   */
+  async closeForDeletion(tenantId: string): Promise<'none' | 'canceled'> {
+    return this.runner.run(tenantId, async () => {
+      const subscription = await this.subscriptions.findForUpdate();
+      if (!subscription?.stripeSubscriptionId) return 'none';
+      const view = await this.gateway.getSubscription(subscription.stripeSubscriptionId);
+      if (view.status !== 'canceled' && view.status !== 'incomplete_expired') await this.gateway.cancelSubscription(view.id);
+      const synced = await this.sync(subscription, view.id, this.clock.now());
+      if ('reason' in synced) throw new BusinessRuleError(`the Stripe subscription could not be settled (${synced.reason})`);
+      return 'canceled';
+    });
   }
 
   /** The plan a Stripe price belongs to, current or retired. A miss refreshes the cache once: the plan may have been created on another instance. */

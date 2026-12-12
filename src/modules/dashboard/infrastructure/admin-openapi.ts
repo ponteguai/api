@@ -16,6 +16,17 @@ import { AdminController } from '../../admin/infrastructure/admin.controller';
 import * as adminHttp from '../../admin/infrastructure/admin.controller';
 import { AdminPlansController } from '../../admin/infrastructure/admin-plans.controller';
 import * as adminPlansHttp from '../../admin/infrastructure/admin-plans.controller';
+import { AdminPlanGrantsController } from '../../admin/infrastructure/admin-plan-grants.controller';
+import * as adminPlanGrantsHttp from '../../admin/infrastructure/admin-plan-grants.controller';
+import { AdminAnnouncementsController } from '../../admin/infrastructure/admin-announcements.controller';
+import * as adminAnnouncementsHttp from '../../admin/infrastructure/admin-announcements.controller';
+import { AdminHealthController } from '../../admin/infrastructure/admin-health.controller';
+import { INTEGRATION_NAMES, PROBED_INTEGRATIONS } from '../../admin/application/admin-health';
+import { AdminInsightsController } from '../../admin/infrastructure/admin-insights.controller';
+import * as adminInsightsHttp from '../../admin/infrastructure/admin-insights.controller';
+import { AdminSearchController } from '../../admin/infrastructure/admin-search.controller';
+import * as adminSearchHttp from '../../admin/infrastructure/admin-search.controller';
+import { ADMIN_SEARCH_FIELDS, ADMIN_SEARCH_KINDS } from '../../admin/application/admin-search';
 import { AuditLogsController } from '../../audit/infrastructure/audit-logs.controller';
 import * as auditHttp from '../../audit/infrastructure/audit-logs.controller';
 import { AUDITED_ROUTES } from '../../audit/domain/audit-routes';
@@ -69,6 +80,11 @@ export const ADMIN_CONTROLLERS: readonly ControllerClass[] = [
   AuditLogsController,
   AdminController,
   AdminPlansController,
+  AdminPlanGrantsController,
+  AdminAnnouncementsController,
+  AdminHealthController,
+  AdminInsightsController,
+  AdminSearchController,
 ];
 
 const TAGS = ['Account', 'Team', 'Stores', 'Catalog', 'Customers', 'Orders', 'Payments', 'Domains', 'Storefront', 'Design', 'Uploads', 'WhatsApp', 'Billing', 'Dashboard', 'Audit', 'Admin'] as const;
@@ -82,7 +98,7 @@ interface Doc {
   body?: z.ZodType;
   query?: z.ZodType;
   /** Success status code; default 200. */
-  status?: 200 | 201 | 204;
+  status?: 200 | 201 | 202 | 204;
   /** JSON Schema of the success body. Omit for 204. */
   response?: Json;
   /** The success body is CSV text, not JSON. */
@@ -195,7 +211,7 @@ function schemas(): Record<string, Json> {
       sku: text,
       name: text,
       description: nullable(text),
-      brand: { ...nullable(text), description: 'Brand or manufacturer as typed; filters compare it case-insensitively' },
+      brand: { ...nullable(text), description: 'Brand or manufacturer as typed; filters compare it ignoring case and accents (Lancôme = lancome)' },
       tags: { ...array(text), description: 'Lowercase, unique labels (at most 20)' },
       retailPriceCents: int,
       wholesalePriceCents: nullable(int),
@@ -204,7 +220,7 @@ function schemas(): Record<string, Json> {
       createdAt: dateTime,
     }),
     CatalogFacets: object({
-      brands: { ...array(object({ name: text, productCount: int })), description: 'Brands in use (grouped case-insensitively), most used first' },
+      brands: { ...array(object({ name: text, productCount: int })), description: 'Brands in use (grouped ignoring case and accents, shown with the most used spelling), most used first' },
       tags: { ...array(object({ name: text, productCount: int })), description: 'Tags in use, most used first' },
     }),
     StoreProduct: object({
@@ -456,7 +472,9 @@ function schemas(): Record<string, Json> {
     BillingOverview: object({
       enabled: bool,
       plans: array(ref('BillingPlan')),
-      currentPlan: ref('BillingPlan'),
+      currentPlan: { ...ref('BillingPlan'), description: 'The plan the tenant gets right now: an active plan grant first, then the entitled subscription, then the default plan' },
+      planSource: { ...enumOf('grant', 'subscription', 'default'), description: 'Where `currentPlan` comes from. `grant`: given by the platform without payment (see `grant`)' },
+      grant: { ...nullable(object({ planKey: text, startsAt: dateTime, expiresAt: { ...nullable(dateTime), description: 'null = until the platform revokes it' } })), description: 'The active plan grant, when it decides `currentPlan`. A grant does not change the Stripe subscription; without one there is no invoice, so no revenue fee' },
       subscription: nullable(
         object({ status: text, planKey: nullable(text), startedAt: nullable(dateTime), currentPeriodEnd: nullable(dateTime), cancelAtPeriodEnd: bool }),
       ),
@@ -469,7 +487,7 @@ function schemas(): Record<string, Json> {
         designRuns: { ...int, description: 'AI design generations in the current month (`monthlyPeriod`)' },
       }),
       monthlyPeriod: { ...object({ start: dateTime, end: dateTime }), description: 'The calendar month (Brazil, UTC-3) the monthly limits `aiRepliesPerMonth` and `designRunsPerMonth` count in' },
-      upcomingFee: nullable(object({ periodStart: dateTime, revenueCents: int, feeBps: int, estimatedFeeCents: int, renewsAt: nullable(dateTime) })),
+      upcomingFee: { ...nullable(object({ periodStart: dateTime, revenueCents: int, feeBps: int, estimatedFeeCents: int, renewsAt: nullable(dateTime) })), description: 'Only with an entitled Stripe subscription; `feeBps` is the subscription plan\'s (a plan grant does not change it)' },
     }),
     FeePeriod: object({
       id: uuid,
@@ -550,8 +568,10 @@ function schemas(): Record<string, Json> {
       id: uuid,
       name: text,
       status: enumOf('active', 'suspended'),
-      planKey: text,
+      planKey: { ...text, description: 'The effective plan: an active plan grant, else the entitled subscription\'s plan, else the default plan' },
       planName: text,
+      planSource: enumOf('grant', 'subscription', 'default'),
+      grantExpiresAt: { ...nullable(dateTime), description: 'Expiry of the active plan grant; null without a grant or when it never expires' },
       subscriptionStatus: text,
       stores: int,
       members: int,
@@ -563,7 +583,8 @@ function schemas(): Record<string, Json> {
       members: array(object({ userId: uuid, role: enumOf(...ROLES), email: nullable(text), name: nullable(text), joinedAt: dateTime })),
       stores: array(object({ id: uuid, name: text, slug: text, status: enumOf('active', 'suspended'), createdAt: dateTime, paymentsMode: enumOf('test', 'live', 'none'), testOrders: int, domains: array(object({ hostname: text, status: enumOf('pending', 'active', 'failed') })) })),
       subscription: nullable(object({ status: text, planKey: nullable(text), currentPeriodEnd: nullable(dateTime), cancelAtPeriodEnd: bool })),
-      plan: object({ key: text, name: text }),
+      plan: { ...object({ key: text, name: text, source: enumOf('grant', 'subscription', 'default') }), description: 'The effective plan; the `usage` limits are its limits' },
+      planGrant: { ...nullable(object({ id: uuid, planKey: text, planName: text, reason: text, grantedBy: { ...text, description: 'Clerk user id of the platform admin' }, startsAt: dateTime, expiresAt: nullable(dateTime), createdAt: dateTime })), description: 'The active plan grant, when there is one' },
       usage: object({
         stores: object({ used: int, limit: nullable(int) }),
         members: object({ used: { ...int, description: 'Members plus pending invitations' }, limit: nullable(int) }),
@@ -578,9 +599,74 @@ function schemas(): Record<string, Json> {
       aiJobs: { type: 'object', additionalProperties: int, description: 'AI jobs of the tenant by status' },
       recentAudit: array(ref('AdminAuditLog')),
     }),
+    AdminPlanGrant: object({
+      id: uuid,
+      planKey: text,
+      planName: { ...text, description: 'The plan\'s current name' },
+      reason: text,
+      grantedBy: { ...text, description: 'Clerk user id of the platform admin' },
+      startsAt: dateTime,
+      expiresAt: { ...nullable(dateTime), description: 'null = until revoked' },
+      revokedAt: { ...nullable(dateTime), description: 'Also set when a newer grant replaced this one' },
+      revokedBy: nullable(text),
+      createdAt: dateTime,
+      status: { ...enumOf('scheduled', 'active', 'expired', 'revoked'), description: '`expired` when the expiry came first (even if a newer grant closed it later)' },
+    }),
+    AdminTenantPlanGrants: object({ active: nullable(ref('AdminPlanGrant')), history: { ...array(ref('AdminPlanGrant')), description: 'Newest first, at most 50, the active one included' } }),
     AdminTenantSuspension: object({ id: uuid, status: enumOf('active', 'suspended') }),
+    AdminTenantDeletion: object({
+      tenantId: uuid,
+      tenantName: { ...text, description: 'Kept after the deletion: the platform-level record of which company was deleted' },
+      requestedBy: { ...text, description: 'Clerk user id of the platform admin who asked' },
+      status: { ...enumOf('running', 'failed', 'completed'), description: '`failed`: a step failed (see `lastError`); `POST .../delete` again resumes from that step' },
+      steps: {
+        ...array(object({ key: enumOf('billing', 'secrets', 'whatsapp', 'domains', 'storage', 'data'), done: bool })),
+        description: 'In order: cancel the Stripe subscription and settle the last revenue fee; delete gateway/carrier credentials and WhatsApp instance tokens; delete the WhatsApp (Evolution) instances; remove the custom domains from Vercel; delete the uploaded files; delete every row of the tenant, its audit entries and the tenant itself (one transaction)',
+      },
+      completedSteps: array(enumOf('billing', 'secrets', 'whatsapp', 'domains', 'storage', 'data')),
+      report: { type: 'object', additionalProperties: { type: ['integer', 'string'] }, description: 'Counts per step (`secrets`, `whatsappInstances`, `customDomains`, `storageObjects`, `rows`, `auditEntries`) and `subscription` (`none`, `canceled`, `billing_not_configured`). No personal data' },
+      lastError: nullable(text),
+      attempts: int,
+      requestedAt: dateTime,
+      updatedAt: dateTime,
+      completedAt: nullable(dateTime),
+      resumable: { ...bool, description: '`failed`, or `running` without progress for 15 minutes (interrupted): `POST .../delete` resumes it' },
+    }),
     AdminAiJob: object({ id: uuid, tenantId: uuid, conversationId: uuid, status: text, attempts: int, maxAttempts: int, lastError: nullable(text), updatedAt: dateTime }),
     AdminDomain: object({ id: uuid, tenantId: uuid, storeId: uuid, hostname: text, status: enumOf('pending', 'active', 'failed'), lastError: nullable(text), updatedAt: dateTime }),
+    AdminChannel: object({
+      id: uuid,
+      tenant: object({ id: uuid, name: text }),
+      store: object({ id: uuid, name: text, slug: text }),
+      name: text,
+      integration: enumOf('baileys', 'cloud'),
+      status: { ...enumOf('created', 'connecting', 'connected', 'disconnected'), description: 'As last stored from the WhatsApp provider\'s events (not re-checked live)' },
+      phoneNumber: { ...nullable(text), description: 'The channel\'s own WhatsApp number, when known. Contact numbers are never listed.' },
+      createdAt: dateTime,
+      agent: nullable(object({ id: uuid, name: text, active: bool })),
+      lastInboundAt: { ...nullable(dateTime), description: 'Last message received from a contact' },
+      lastOutboundAt: { ...nullable(dateTime), description: 'Last message sent by the agent or the staff' },
+      humanConversations: { ...int, description: 'Conversations waiting for a person (status `human`)' },
+      unansweredConversations: { ...int, description: 'Agent-handled conversations whose last contact message (last 24 h) has had no reply for more than 15 minutes' },
+      attention: bool,
+      attentionReasons: { ...array(enumOf('disconnected', 'no_agent', 'agent_inactive', 'agent_not_answering')), description: 'Most severe first; empty when the channel is fine' },
+    }),
+    AdminAiUsageRow: object({
+      tenant: object({ id: uuid, name: text, status: enumOf('active', 'suspended') }),
+      plan: { ...object({ key: text, name: text }), description: 'The tenant\'s plan today, also for past months (plan history is not kept)' },
+      aiReplies: object({ used: int, limit: { ...nullable(int), description: 'null = unlimited' }, percentUsed: { ...nullable(int), description: 'Floored whole percent of the limit; null when unlimited' } }),
+      designRuns: object({ used: int, limit: nullable(int), percentUsed: nullable(int) }),
+      aiJobs: { ...object({ dead: int, failed: int }), description: 'AI jobs that ended dead/failed (last updated) in the month' },
+      estimatedCostCents: { ...int, description: 'ESTIMATE: aiReplies x unitCostCents.aiReply + designRuns x unitCostCents.designRun' },
+    }),
+    AdminAiUsage: object({
+      month: { ...text, description: 'YYYY-MM (Brazil, UTC-3)' },
+      periodStart: dateTime,
+      periodEnd: dateTime,
+      unitCostCents: { ...object({ aiReply: int, designRun: int }), description: 'Assumed unit costs behind the estimate (BRL cents)' },
+      totals: object({ tenants: int, aiReplies: int, designRuns: int, aiJobsDead: int, aiJobsFailed: int, estimatedCostCents: int }),
+      items: array(ref('AdminAiUsageRow')),
+    }),
     AdminFeePeriod: object({ id: uuid, tenantId: uuid, kind: enumOf('renewal', 'final'), periodStart: dateTime, periodEnd: dateTime, revenueCents: int, feeCents: int, status: enumOf('invoiced', 'paid', 'waived'), createdAt: dateTime }),
     AdminRefund: object({
       id: uuid,
@@ -598,6 +684,15 @@ function schemas(): Record<string, Json> {
       resolvable: { ...bool, description: '`pending` and requested more than 15 minutes ago: `POST /v1/admin/refunds/{refundId}/resolve` accepts it' },
     }),
     AdminResolvedRefund: { allOf: [ref('Refund'), object({ tenantId: uuid })] },
+    AdminSearchResult: object({
+      kind: enumOf(...ADMIN_SEARCH_KINDS),
+      label: { ...text, description: 'Tenant or store name, hostname or origin, `Name <e-mail>` of a member, order id' },
+      detail: { ...nullable(text), description: 'The member\'s role, the domain\'s or the order\'s status' },
+      tenant: object({ id: uuid, name: text, status: enumOf('active', 'suspended') }),
+      store: nullable(object({ id: uuid, name: text, slug: { ...text, description: 'Current slug' } })),
+      matched: object({ field: enumOf(...ADMIN_SEARCH_FIELDS), value: text, exact: { ...bool, description: 'Case-insensitive equality (hostnames also ignoring the URL scheme and path)' } }),
+    }),
+    AdminSearch: object({ query: { ...text, description: 'The normalized query (trimmed, lower-case)' }, results: array(ref('AdminSearchResult')) }),
     AdminPlanPrice: object({
       id: uuid,
       stripePriceId: text,
@@ -626,6 +721,71 @@ function schemas(): Record<string, Json> {
       subscribersOnRetiredPrices: { ...int, description: 'Subscribers still paying a retired (grandfathered) price' },
       portalSync: { ...enumOf('done', 'manual'), description: '`done`: the new price was added to the Stripe Billing Portal\'s allowed subscription updates. `manual`: add it in the Stripe dashboard (Billing > Customer portal > Subscriptions > Customers can switch plans)' },
     }),
+    AdminAnnouncement: object({
+      id: uuid,
+      subject: text,
+      body: { ...text, description: 'Plain text with a few markdown-lite rules: blank lines separate paragraphs, `- ` lines are bullets, a `# ` line is a heading, `**bold**`, bare http(s) URLs become links. Everything else is escaped' },
+      audience: { ...enumOf('all_active', 'plan', 'tenants'), description: '`all_active`: every active company; `plan`: companies whose effective plan is in `planKeys`; `tenants`: the companies in `tenantIds`' },
+      planKeys: array(text),
+      tenantIds: array(uuid),
+      recipientRoles: { ...enumOf('owners', 'owners_admins'), description: 'Who in each company: owners only, or owners and admins' },
+      includeSuspended: { ...bool, description: 'Suspended companies are excluded unless this is true (`plan` and `tenants` only)' },
+      status: { ...enumOf('draft', 'sending', 'sent', 'failed'), description: '`failed`: nothing could be delivered; `sent` may still have some failed deliveries (`counts.failed`)' },
+      createdBy: { ...text, description: 'Clerk user id of the admin who wrote it' },
+      sendRequestedAt: nullable(dateTime),
+      sentAt: { ...nullable(dateTime), description: 'When the last delivery finished' },
+      createdAt: dateTime,
+      updatedAt: dateTime,
+      counts: object({ recipients: int, sent: int, failed: int, pending: int }),
+    }),
+    AdminAnnouncementDetail: {
+      allOf: [
+        ref('AdminAnnouncement'),
+        object({
+          audienceSize: { ...nullable(object({ companies: int, emails: int })), description: 'Drafts only: who would receive it right now (send it with `expectedRecipients = emails`)' },
+          failures: {
+            ...array(object({ tenantId: uuid, tenantName: nullable(text), email: text, status: enumOf('pending', 'failed'), attempts: int, error: nullable(text), updatedAt: dateTime })),
+            description: 'Up to 100 failed deliveries (and pending ones that already failed an attempt and will be retried), most recent first',
+          },
+        }),
+      ],
+    },
+    AdminAnnouncementPreview: object({ subject: text, html: text, text }),
+    AdminAnnouncementTest: object({ sentTo: { ...text, description: 'The calling admin\'s own e-mail' } }),
+    AdminIntegrationHealth: object({
+      name: enumOf(...INTEGRATION_NAMES),
+      configured: bool,
+      state: { ...enumOf('ok', 'failing', 'down', 'disabled', 'unknown'), description: '`failing`: the last call this API process made failed (no success since); `down`: checked right now and unreachable; `unknown`: configured but not called since the process started (or never checked)' },
+      observed: { ...bool, description: 'The state comes from real calls (or a live check), not only from the configuration' },
+      details: { type: 'object', additionalProperties: { type: ['string', 'number', 'boolean', 'null'] }, description: 'Configuration facts only (hosts, model ids, provider names, switches); never a secret' },
+      lastSuccessAt: nullable(dateTime),
+      lastFailureAt: nullable(dateTime),
+      lastError: { ...nullable(text), description: 'Scrubbed of secrets, e-mail addresses and phone numbers; at most ~300 characters' },
+      consecutiveFailures: int,
+    }),
+    AdminHealth: object({
+      generatedAt: dateTime,
+      status: enumOf('ok', 'degraded', 'down'),
+      reasons: array(object({
+        code: enumOf('database_unreachable', 'migrations_pending', 'signals_unavailable', 'redis_unreachable', 'integration_failing', 'mcp_unreachable', 'ai_jobs_dead'),
+        severity: enumOf('degraded', 'down'),
+        integration: nullable(enumOf(...INTEGRATION_NAMES)),
+        message: text,
+      })),
+      api: object({ version: { ...text, description: 'package.json version of the running API' }, nodeVersion: text, environment: text, startedAt: dateTime, uptimeSeconds: int }),
+      migrations: nullable(object({ applied: int, available: { ...int, description: 'Migration files shipped with this build' }, pending: array(text) })),
+      mcpServer: object({ configured: bool, reachable: nullable(bool), version: { ...nullable(text), description: 'Only when the MCP server reports it on /health' } }),
+      integrations: array(ref('AdminIntegrationHealth')),
+      aiJobs: nullable(object({
+        dead24h: int,
+        failed24h: int,
+        retrying: { ...int, description: 'Queued jobs whose previous attempt failed (waiting for their backoff)' },
+        latestError: nullable(object({ message: text, at: dateTime })),
+      })),
+      domains: nullable(object({ failed: int })),
+      feePeriodsOverdue: nullable(int),
+    }),
+    AdminIntegrationCheck: object({ integration: enumOf(...PROBED_INTEGRATIONS), ok: bool, detail: text, latencyMs: int, checkedAt: dateTime }),
     ThemePreview: object({ token: text, expiresAt: dateTime, theme: ref('StoreTheme'), slug: text }),
     ThemeSuggestions: object({
       suggestions: array(object({ name: text, rationale: text, theme: ref('StoreTheme'), previewToken: text })),
@@ -705,7 +865,7 @@ export const ADMIN_OPERATIONS: Record<string, Doc> = {
     id: 'listProducts',
     tag: 'Catalog',
     summary: 'List products',
-    description: '`q` matches name, sku or brand; `brand` matches the whole brand case-insensitively; `tag` (repeatable) requires every tag.',
+    description: '`q` matches name, sku or brand; `brand` matches the whole brand ignoring case and accents (name and brand in `q` too); `tag` (repeatable) requires every tag.',
     query: catalogHttp.listQuery,
     response: list('Product'),
     paginated: true,
@@ -852,6 +1012,16 @@ export const ADMIN_OPERATIONS: Record<string, Doc> = {
 
   'GET /v1/admin/overview': { id: 'adminOverview', tag: 'Admin', summary: 'Platform health: tenants, MRR estimate, GMV, orders, dead jobs, domains', response: ref('AdminOverview'), notes: 'Platform admins only (Clerk `publicMetadata.role = "admin"`). Anyone else who is signed in gets 404, so the admin API\'s existence is not revealed; 503 `service_unavailable` when Clerk cannot be asked (fails closed).' },
   'GET /v1/admin/tenants': { id: 'adminListTenants', tag: 'Admin', summary: 'Tenants with plan, usage and last activity', query: adminHttp.adminTenantsQuery, response: list('AdminTenantRow'), paginated: true },
+  'GET /v1/admin/search': {
+    id: 'adminSearch',
+    tag: 'Admin',
+    summary: 'Global search: who owns a store, domain, origin, e-mail or id',
+    description:
+      '`q` (2-100 characters, case-insensitive, partial matches) is matched against tenant names, store slugs (current and **former** ones), store names, custom domain hostnames, stores\' allowed origins (a pasted URL such as `https://loja.vercel.app/x` is reduced to its host), and members\' e-mails and names. A pasted uuid also finds the tenant, store or order with that id. Exact matches come first (then prefix, then partial); at most 20 results per `kind`, each entity once (with its best match). Not paginated.',
+    query: adminSearchHttp.adminSearchQuery,
+    response: ref('AdminSearch'),
+    notes: 'Members\' e-mails are personal data: the route is for platform admins only, like every `/v1/admin` route.',
+  },
   'GET /v1/admin/tenants/{tenantId}': { id: 'adminGetTenant', tag: 'Admin', summary: 'One tenant: profile, members, stores and domains, subscription, usage vs plan limits, GMV by month, recent audit', response: ref('AdminTenantDetail'), notes: 'Reading it is audited (`admin.tenant.viewed`). There is no impersonation: admins never act inside a tenant.' },
   'POST /v1/admin/tenants/{tenantId}/suspend': {
     id: 'adminSuspendTenant',
@@ -862,11 +1032,56 @@ export const ADMIN_OPERATIONS: Record<string, Doc> = {
     status: 200,
     response: ref('AdminTenantSuspension'),
   },
-  'POST /v1/admin/tenants/{tenantId}/unsuspend': { id: 'adminUnsuspendTenant', tag: 'Admin', summary: 'Reinstate a suspended tenant', body: adminHttp.suspensionBody, response: ref('AdminTenantSuspension'), notes: '`reason` is required. 409 when the tenant is not suspended.' },
+  'GET /v1/admin/tenants/{tenantId}/plan-grant': { id: 'adminGetPlanGrants', tag: 'Admin', summary: 'The tenant\'s active plan grant and the grant history', response: ref('AdminTenantPlanGrants'), notes: '404 unknown tenant.' },
+  'POST /v1/admin/tenants/{tenantId}/plan-grant': {
+    id: 'adminGrantPlan',
+    tag: 'Admin',
+    summary: 'Grant a plan to a tenant without Stripe (courtesy, partnership, tests)',
+    description:
+      'An active grant decides the tenant\'s plan (limits, AI replies) **ahead of** its Stripe subscription and of the default plan, until `expiresAt` (ISO date-time with a time zone, in the future, within 5 years; omit or null for no expiry) or until revoked. It replaces the tenant\'s current grant. Only an **active, non-default** plan can be granted (a grant whose plan is archived later keeps working). The Stripe subscription is not touched: it keeps being billed (with its own plan\'s revenue fee) if there is one; a tenant without a subscription has no invoice, so no fee is collected. `reason` (3-500 characters) is required. Audited as `admin.billing.plan_granted` in the tenant\'s own trail.',
+    body: adminPlanGrantsHttp.grantPlanBody,
+    status: 201,
+    response: ref('AdminPlanGrant'),
+    notes: '400 unknown, default or archived plan, or a bad `expiresAt`; 404 unknown tenant; 409 when a concurrent grant won.',
+  },
+  'POST /v1/admin/tenants/{tenantId}/plan-grant/revoke': { id: 'adminRevokePlanGrant', tag: 'Admin', summary: 'End the tenant\'s active plan grant now', description: 'The tenant goes back to its subscription\'s plan or the default plan (nothing is deleted: only new additions are blocked). Audited as `admin.billing.plan_grant_revoked`.', status: 200, response: ref('AdminPlanGrant'), notes: '404 unknown tenant; 409 when there is no active grant.' },
+  'POST /v1/admin/tenants/{tenantId}/unsuspend': { id: 'adminUnsuspendTenant', tag: 'Admin', summary: 'Reinstate a suspended tenant', body: adminHttp.suspensionBody, response: ref('AdminTenantSuspension'), notes: '`reason` is required. 409 when the tenant is not suspended, or when its deletion has started (there is no way back).' },
+  'POST /v1/admin/tenants/{tenantId}/delete': {
+    id: 'adminDeleteTenant',
+    tag: 'Admin',
+    summary: 'Delete a tenant and all its data (irreversible)',
+    description:
+      'Also how an LGPD erasure request for a whole company is served. Preconditions: the tenant is **suspended** (422 `business_rule_violation` otherwise) and `confirmName` is its exact name (400 otherwise). Answers **202** with the progress at once; the steps run in the background (follow them with `GET .../deletion`): cancel the Stripe subscription now (no proration credit) and bill the revenue fee earned since the last renewal through the final settlement; delete gateway/carrier credentials and WhatsApp instance tokens; delete the Evolution instances of every channel; remove the custom domains from the Vercel project; delete every uploaded file under the tenant\'s storage prefix; then, in one transaction, every row of the tenant (stores, catalog, customers, orders, payments, refunds, conversations, agents, channels, members, invitations, subscription, fee ledger, usage...), its audit entries and the tenant itself. Clerk users are not deleted (they may belong to other companies): only their memberships. Kept on purpose: the platform-level record (`tenant_deletions`: id, name, who asked, when, counts) and two platform audit entries (`admin.tenant.deletion_requested`, `admin.tenant.deleted`, no tenant id); the Stripe customer and its invoices stay in Stripe. Every step is idempotent: a failed or interrupted deletion is resumed by calling this again (same `confirmName`). The suspension can no longer be lifted once a deletion exists.',
+    body: adminHttp.deleteTenantBody,
+    status: 202,
+    response: ref('AdminTenantDeletion'),
+    notes: '404 unknown tenant; 409 already deleted; while it is running, a repeat returns the current progress without starting a second run.',
+  },
+  'GET /v1/admin/tenants/{tenantId}/deletion': { id: 'adminGetTenantDeletion', tag: 'Admin', summary: 'Progress (or record) of a tenant deletion', response: ref('AdminTenantDeletion'), notes: '404 when no deletion was ever requested for this tenant. Still answers after the tenant is gone (`status: completed`).' },
   'GET /v1/admin/audit-logs': { id: 'adminListAuditLogs', tag: 'Admin', summary: 'Audit log across tenants', description: 'Same filters as the tenant audit log plus `tenantId`.', query: adminHttp.adminAuditQuery, response: list('AdminAuditLog'), paginated: true },
   'GET /v1/admin/ai-jobs': { id: 'adminListAiJobs', tag: 'Admin', summary: 'Dead or failed AI jobs (default `dead`)', query: adminHttp.adminAiJobsQuery, response: list('AdminAiJob'), paginated: true },
   'POST /v1/admin/ai-jobs/{jobId}/retry': { id: 'adminRetryAiJob', tag: 'Admin', summary: 'Queue a dead or failed AI job again', status: 200, response: ref('AdminAiJob'), notes: '404 when the job is not dead/failed; 409 when its conversation already has a queued job.' },
   'GET /v1/admin/domains': { id: 'adminListDomains', tag: 'Admin', summary: 'Custom domains by status (default: pending and failed)', query: adminHttp.adminStatusQuery, response: list('AdminDomain'), paginated: true },
+  'GET /v1/admin/channels': {
+    id: 'adminListChannels',
+    tag: 'Admin',
+    summary: 'WhatsApp channels of every tenant, the ones needing attention first',
+    description:
+      '`attentionReasons`: `disconnected` (stored status), `no_agent`, `agent_inactive`, `agent_not_answering` (a contact message of the last 24 h in an agent-handled conversation has had no reply, from the agent or the staff, for more than 15 minutes). Filters: `status`, `attention=true` (only channels needing attention), `q` (tenant, store or channel name, store slug, tenant id). Instance credentials and contact numbers are never returned.',
+    query: adminInsightsHttp.adminChannelsQuery,
+    response: list('AdminChannel'),
+    paginated: true,
+  },
+  'GET /v1/admin/ai-usage': {
+    id: 'adminAiUsage',
+    tag: 'Admin',
+    summary: 'AI usage per tenant for a month, heaviest first, with month totals',
+    description:
+      '`month` = `YYYY-MM` (default: the current month, Brazil UTC-3; never a future one). AI replies and design runs are the counters the plan allowance uses; `estimatedCostCents` is an **estimate** from assumed unit costs (`unitCostCents`), not a provider bill. `totals` cover every tenant; `items` is the requested page and `X-Total-Count` the number of tenants.',
+    query: adminInsightsHttp.adminAiUsageQuery,
+    response: ref('AdminAiUsage'),
+    paginated: true,
+  },
   'GET /v1/admin/refunds': {
     id: 'adminListRefunds',
     tag: 'Admin',
@@ -920,6 +1135,69 @@ export const ADMIN_OPERATIONS: Record<string, Doc> = {
   },
   'POST /v1/admin/billing/plans/{planId}/archive': { id: 'adminArchivePlan', tag: 'Admin', summary: 'Archive a plan', description: 'New subscribers can no longer choose it; existing subscribers keep it (fee, limits, price). Plans are never deleted. 422 for the default plan; 409 when already archived.', status: 200, response: ref('AdminPlan') },
   'POST /v1/admin/billing/plans/{planId}/unarchive': { id: 'adminUnarchivePlan', tag: 'Admin', summary: 'Make an archived plan available again', status: 200, response: ref('AdminPlan'), notes: '409 when the plan is not archived.' },
+  'GET /v1/admin/announcements': { id: 'adminListAnnouncements', tag: 'Admin', summary: 'Announcements (service notices e-mailed to the companies), newest first', query: adminAnnouncementsHttp.announcementsQuery, response: list('AdminAnnouncement'), paginated: true, notes: '`status`: `draft | sending | sent | failed`.' },
+  'GET /v1/admin/announcements/{announcementId}': {
+    id: 'adminGetAnnouncement',
+    tag: 'Admin',
+    summary: 'One announcement with its delivery progress and failures',
+    description: 'For a draft, `audienceSize` says how many companies and e-mails it would reach right now (the number to confirm when sending).',
+    response: ref('AdminAnnouncementDetail'),
+  },
+  'POST /v1/admin/announcements': {
+    id: 'adminCreateAnnouncement',
+    tag: 'Admin',
+    summary: 'Write an announcement draft',
+    description:
+      '`audience`: `all_active` (every active company), `plan` (`planKeys`: companies whose effective plan is one of them) or `tenants` (`tenantIds`, at most 500). `recipientRoles`: `owners` (default) or `owners_admins`. Suspended companies are excluded unless `includeSuspended: true` (never for `all_active`). Unknown plans or companies are a 400. With the same `Idempotency-Key` a retry returns the draft it created (`Idempotent-Replayed: true`).',
+    body: adminAnnouncementsHttp.createAnnouncementBody,
+    status: 201,
+    response: ref('AdminAnnouncement'),
+    headerParams: [{ name: 'Idempotency-Key', description: '8-128 characters (letters, digits, `. _ : -`); optional', optional: true }],
+  },
+  'PATCH /v1/admin/announcements/{announcementId}': { id: 'adminUpdateAnnouncement', tag: 'Admin', summary: 'Edit a draft', body: adminAnnouncementsHttp.updateAnnouncementBody, response: ref('AdminAnnouncement'), notes: '409 once the announcement was sent (only drafts change).' },
+  'POST /v1/admin/announcements/{announcementId}/preview': {
+    id: 'adminPreviewAnnouncement',
+    tag: 'Admin',
+    summary: 'Render the e-mail (subject, HTML, text) as recipients will get it',
+    description: 'Sends and saves nothing. The body is escaped, then the markdown-lite rules apply; every e-mail ends with the line "Você recebe este aviso por ser responsável por uma loja na Ponteguai."',
+    status: 200,
+    response: ref('AdminAnnouncementPreview'),
+  },
+  'POST /v1/admin/announcements/{announcementId}/test': {
+    id: 'adminTestAnnouncement',
+    tag: 'Admin',
+    summary: 'Send the announcement only to the calling admin\'s own e-mail',
+    description: 'The subject is prefixed with `[TESTE] `. No delivery is recorded and nobody else is e-mailed. 422 when the admin has no e-mail or no e-mail provider accepted the message.',
+    status: 200,
+    response: ref('AdminAnnouncementTest'),
+  },
+  'POST /v1/admin/announcements/{announcementId}/send': {
+    id: 'adminSendAnnouncement',
+    tag: 'Admin',
+    summary: 'Send a draft to its audience (in the background)',
+    description:
+      '`expectedRecipients` is the number of e-mails the admin confirmed (`audienceSize.emails` of the draft): when the audience changed since, the answer is 409 and nothing is sent. The recipients are resolved once (owners, or owners and admins, with an e-mail; one e-mail per address even when it belongs to several companies) and recorded one row per address; the status becomes `sending` and a background dispatcher sends small batches with a pause in between (each address is tried up to 3 times). It survives restarts (pending deliveries are picked up at boot) and never e-mails an address twice. Calling it again once started changes nothing and returns the announcement (`Idempotent-Replayed: true`). 422 when the audience has nobody.',
+    body: adminAnnouncementsHttp.sendAnnouncementBody,
+    status: 200,
+    response: ref('AdminAnnouncement'),
+  },
+  'GET /v1/admin/health': {
+    id: 'adminHealth',
+    tag: 'Admin',
+    summary: 'Platform health: status with reasons, integrations (configured, last success, last error), versions, migrations, AI job failures',
+    description:
+      '`status` is `down` when the database is unreachable or migrations of this build are pending, `degraded` when Redis or the MCP server is unreachable, an integration\'s last call failed or AI jobs died in the last 24 h, `ok` otherwise. Last success / last error of the language model, design model, WhatsApp (Evolution), e-mail and Stripe are kept **in memory by the API process that answers** (they reset on restart; with several replicas each one reports its own). Database and Redis are probed on each call, the MCP server at most every 30 s (`MCP_HEALTH_URL`). No paid call is ever made here. Pagar.me credentials are per store and are not listed.',
+    response: ref('AdminHealth'),
+  },
+  'POST /v1/admin/health/check/{integration}': {
+    id: 'adminCheckIntegration',
+    tag: 'Admin',
+    summary: 'Run a live check of one integration (`llm` or `evolution`)',
+    description: '`llm` makes one tiny real model call (it costs money), `evolution` the same harmless request as `pnpm doctor`. The outcome updates the integration\'s last success / last error. At most once a minute per integration and API process: 429 `rate_limited` (with `Retry-After`) otherwise. A failed check still answers 200 with `ok: false`.',
+    status: 200,
+    response: ref('AdminIntegrationCheck'),
+    notes: '404 for an integration without a live check; 422 when it is not configured.',
+  },
 };
 
 // ------------------------------------------------------------------ builder
@@ -999,7 +1277,7 @@ export function buildAdminOpenApi(serverUrl: string | null): Json {
     ];
     const responses: Record<string, Json> = {
       [String(status)]: {
-        description: status === 204 ? 'Done' : 'OK',
+        description: status === 204 ? 'Done' : status === 202 ? 'Accepted' : 'OK',
         ...(doc.paginated ? { headers: { 'X-Total-Count': { $ref: '#/components/headers/XTotalCount' } } } : {}),
         ...(doc.csv ? { headers: { 'X-Export-Truncated': { description: '`true` when more rows matched than the export cap', schema: { type: 'string', enum: ['true', 'false'] } } } } : {}),
         ...(doc.response ? { content: { 'application/json': { schema: doc.response } } } : {}),

@@ -5,6 +5,7 @@ import { assertUuid, requireText } from '../../../shared/domain/validation';
 import { NO_AUDIT, parseAuditFilter, parsePaging, type AuditLogFilter, type AuditLogReader, type AuditLogger, type StoredAuditLog } from '../../audit/application/audit';
 import { AUDIT_ACTIONS } from '../../audit/domain/audit';
 import type { PlanCatalog } from '../../billing/application/ports';
+import type { PlanSource } from '../../billing/domain/plan-grant';
 import type { Plan } from '../../billing/domain/plans';
 import { STUCK_REFUND_AFTER_MS } from '../../payments/application/refund-use-cases';
 
@@ -32,8 +33,12 @@ export interface AdminTenantRow {
   id: string;
   name: string;
   status: TenantStatus;
+  /** The effective plan: an active plan grant, else the entitled subscription's plan, else the default plan. */
   planKey: string;
   planName: string;
+  planSource: PlanSource;
+  /** Expiry of the active plan grant (null when there is none or it never expires). */
+  grantExpiresAt: Date | null;
   subscriptionStatus: string;
   stores: number;
   members: number;
@@ -46,7 +51,10 @@ export interface AdminTenantDetail {
   members: { userId: string; role: string; email: string | null; name: string | null; joinedAt: Date }[];
   stores: { id: string; name: string; slug: string; status: string; createdAt: Date; paymentsMode: 'test' | 'live' | 'none'; testOrders: number; domains: { hostname: string; status: string }[] }[];
   subscription: { status: string; planKey: string | null; currentPeriodEnd: Date | null; cancelAtPeriodEnd: boolean } | null;
-  plan: { key: string; name: string };
+  /** The effective plan (see AdminTenantRow.planKey). */
+  plan: { key: string; name: string; source: PlanSource };
+  /** The active plan grant, when there is one. */
+  planGrant: { id: string; planKey: string; planName: string; reason: string; grantedBy: string; startsAt: Date; expiresAt: Date | null; createdAt: Date } | null;
   usage: {
     stores: { used: number; limit: number | null };
     members: { used: number; limit: number | null };
@@ -122,10 +130,18 @@ export interface AdminListInput {
 }
 
 /** Read side of the platform back-office. Runs in the system scope: aggregate queries, never row dumps of one tenant's data. */
+export interface TenantOwnUsage {
+  agents: number;
+  aiReplies: number;
+  designRuns: number;
+}
+
 export interface AdminReader {
   overview(plans: readonly Plan[]): Promise<AdminOverview>;
   listTenants(filter: { q?: string; status?: TenantStatus; planKey?: string }, paging: AdminListInput, plans: readonly Plan[]): Promise<{ items: AdminTenantRow[]; total: number }>;
   tenantDetail(tenantId: string, plans: readonly Plan[]): Promise<Omit<AdminTenantDetail, 'recentAudit'> | null>;
+  /** Agents, AI replies and design runs this month. The only method called in the TENANT's scope: those tables are tenant-only. */
+  tenantOwnUsage(tenantId: string): Promise<TenantOwnUsage>;
   /** `active -> suspended`; false when the tenant was already suspended. */
   suspend(tenantId: string, reason: string, by: string, now: Date): Promise<boolean>;
   unsuspend(tenantId: string): Promise<boolean>;
@@ -195,7 +211,7 @@ export class GetAdminTenant {
 
   async execute(tenantId: string): Promise<AdminTenantDetail> {
     assertUuid(tenantId, 'tenantId');
-    return this.runner.runAsSystem(async () => {
+    const result = await this.runner.runAsSystem(async () => {
       const detail = await this.reader.tenantDetail(tenantId, await this.catalog.list());
       if (!detail) throw new NotFoundError('Tenant', tenantId);
       await this.audit.record({
@@ -208,6 +224,18 @@ export class GetAdminTenant {
       const recentAudit = await this.logs.list({ tenantId }, { limit: 20, offset: 0 });
       return { ...detail, recentAudit };
     });
+    // Counts only: read in the tenant's own scope, where its agents, messages and design runs are visible
+    const own = await this.runner.run(tenantId, () => this.reader.tenantOwnUsage(tenantId));
+    const { usage } = result;
+    return {
+      ...result,
+      usage: {
+        ...usage,
+        agents: { ...usage.agents, used: own.agents },
+        aiReplies: { ...usage.aiReplies, used: own.aiReplies },
+        designRuns: { ...usage.designRuns, used: own.designRuns },
+      },
+    };
   }
 }
 
@@ -244,6 +272,7 @@ export class UnsuspendTenant {
     private readonly runner: TenantTransactionRunner,
     private readonly reader: AdminReader,
     private readonly audit: AuditLogger = NO_AUDIT,
+    private readonly deletions: { find(tenantId: string): Promise<{ status: string } | null> } | null = null,
   ) {}
 
   async execute(tenantId: string, input: { reason?: unknown }): Promise<{ id: string; status: TenantStatus }> {
@@ -251,6 +280,8 @@ export class UnsuspendTenant {
     const reason = requireText(input.reason, 'reason', 3, 500);
     return this.runner.runAsSystem(async () => {
       if (!(await this.reader.tenantStatus(tenantId))) throw new NotFoundError('Tenant', tenantId);
+      // A deletion may already have cancelled the subscription and removed files and domains: there is no way back
+      if (await this.deletions?.find(tenantId)) throw new ConflictError('the tenant is being deleted and can no longer be reinstated');
       if (!(await this.reader.unsuspend(tenantId))) throw new ConflictError('the tenant is not suspended');
       await this.audit.record({
         tenantId,

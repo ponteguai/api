@@ -100,6 +100,12 @@ describe('postal code providers', () => {
     await assert.rejects(new ViaCepPostalCodes({ fetch: failing }).lookup('01310100'), (error: unknown) => error instanceof GatewayError && error.message === 'viacep unreachable');
     const hanging = ((_url: string, init: RequestInit) =>
       new Promise((_resolve, reject) => init.signal!.addEventListener('abort', () => reject(new DOMException('timed out', 'TimeoutError'))))) as unknown as typeof fetch;
-    await assert.rejects(new BrasilApiPostalCodes({ fetch: hanging, timeoutMs: 10 }).lookup('01310100'), (error: unknown) => error instanceof GatewayError && error.message === 'brasilapi timed out');
+    // AbortSignal.timeout does not keep the event loop alive: hold it until the timeout fired
+    const keepAlive = setTimeout(() => undefined, 5_000);
+    try {
+      await assert.rejects(new BrasilApiPostalCodes({ fetch: hanging, timeoutMs: 10 }).lookup('01310100'), (error: unknown) => error instanceof GatewayError && error.message === 'brasilapi timed out');
+    } finally {
+      clearTimeout(keepAlive);
+    }
   });
 });

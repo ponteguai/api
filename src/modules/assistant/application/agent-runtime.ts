@@ -22,7 +22,8 @@ import {
   type OrderRequest,
 } from '../domain/conversation';
 import { buildSystemPrompt } from '../domain/prompt';
-import { isAgentTool, toolArguments, toolSpecs } from '../domain/tools';
+import { isRuntimeTool, MAX_PHOTOS_PER_REPLY, runtimeTools, toolArguments, toolSpecs, type RuntimeTool } from '../domain/tools';
+import { toWhatsAppText } from '../domain/whatsapp-text';
 import { MEDIA_PLACEHOLDER } from './inbound-use-cases';
 import type { InstanceTokens } from './instance-tokens';
 import type {
@@ -73,10 +74,27 @@ export interface ToolboxDeps {
   log: (message: string, error?: unknown) => void;
 }
 
-type Args<K extends AgentTool> = z.infer<(typeof toolArguments)[K]>;
+type Args<K extends RuntimeTool> = z.infer<(typeof toolArguments)[K]>;
+
+/** One product's photos, queued by send_product_photos and delivered after the reply text. */
+export interface ProductPhotos {
+  productId: string;
+  /** Sent with the first photo: name and price. */
+  caption: string;
+  imageUrls: string[];
+}
 
 const contactLabel = (ctx: Pick<ToolContext, 'contactName' | 'contactPhone'>) =>
   `${ctx.contactName ?? 'Cliente'} (+${ctx.contactPhone})`;
+
+interface ResolvedItems {
+  resolved: { productId: string; quantity: number }[];
+  unresolved: { reference: string; candidates: { productId: string; name: string; price: string }[] }[];
+}
+
+/** Case, accent and spacing insensitive name comparison ("Perfume 1" = "perfume  1"). */
+const nameKey = (value: string) => value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
+const sameName = (a: string, b: string) => nameKey(a) === nameKey(b);
 
 /**
  * The agent's hands. It is bound to one tenant, store and contact: the model only supplies the values in the tool
@@ -86,6 +104,8 @@ const contactLabel = (ctx: Pick<ToolContext, 'contactName' | 'contactPhone'>) =>
 export class AgentToolbox {
   /** Set when the agent transferred the conversation, so its closing message is still delivered. */
   handedOff = false;
+  /** Photos to send after the reply, grouped by product, in the order the model asked for them. */
+  readonly photos: ProductPhotos[] = [];
   private readonly clock: Clock;
 
   constructor(
@@ -107,7 +127,7 @@ export class AgentToolbox {
   }
 
   private async run(call: LlmToolCall): Promise<unknown> {
-    if (!isAgentTool(call.name) || !this.enabled.includes(call.name)) return { error: `tool ${call.name} is not available` };
+    if (!isRuntimeTool(call.name) || !runtimeTools(this.enabled).includes(call.name)) return { error: `tool ${call.name} is not available` };
 
     let raw: unknown;
     try {
@@ -133,6 +153,8 @@ export class AgentToolbox {
         return this.requestCustomOrder(parsed.data as Args<'request_custom_order'>);
       case 'handoff_to_human':
         return this.handoff(parsed.data as Args<'handoff_to_human'>);
+      case 'send_product_photos':
+        return this.queuePhotos(parsed.data as Args<'send_product_photos'>);
     }
   }
 
@@ -144,32 +166,74 @@ export class AgentToolbox {
       products: products.map((product) => ({
         productId: product.productId,
         name: product.name,
+        brand: product.brand,
         price: money(product.priceCents),
         description: product.description?.slice(0, 200) ?? null,
+        photos: product.imageUrls.length,
       })),
       note: products.length === 0 ? 'no matching products' : undefined,
     };
   }
 
-  private async quoteCart(args: Args<'quote_cart'>) {
-    const entries = await this.deps.runner.run(this.ctx.tenantId, () =>
-      this.deps.catalog.findPublished(this.ctx.storeId, [...new Set(args.items.map((item) => item.productId).filter(isUuid))]),
-    );
-    const cart = priceCart(args.items, new Map(entries.map((entry) => [entry.productId, entry])));
+  /**
+   * Maps what the model sent as productId to published products. Models lose the ids between messages and often send
+   * the product name instead: a name is accepted when it identifies exactly one product (exact name, or the only match).
+   */
+  private async resolveItems(items: readonly { productId: string; quantity: number }[]): Promise<ResolvedItems> {
+    return this.deps.runner.run(this.ctx.tenantId, async () => {
+      const references = items.map((item) => item.productId.trim());
+      const found = await this.deps.catalog.findPublished(this.ctx.storeId, [...new Set(references.filter(isUuid))]);
+      const byId = new Map(found.map((entry) => [entry.productId, entry]));
+      const resolved: { productId: string; quantity: number }[] = [];
+      const unresolved: ResolvedItems['unresolved'] = [];
+      for (const [index, item] of items.entries()) {
+        const reference = references[index]!;
+        if (byId.has(reference)) {
+          resolved.push({ productId: reference, quantity: item.quantity });
+          continue;
+        }
+        const search = reference.replace(/\s+/g, ' ');
+        const matches = isUuid(reference) ? [] : await this.deps.catalog.listPublished(this.ctx.storeId, { limit: 5, offset: 0, search });
+        const exact = matches.filter((entry) => sameName(entry.name, reference));
+        const pick = exact.length === 1 ? exact[0] : matches.length === 1 ? matches[0] : undefined;
+        if (pick) resolved.push({ productId: pick.productId, quantity: item.quantity });
+        else unresolved.push({ reference, candidates: matches.map((entry) => ({ productId: entry.productId, name: entry.name, price: money(entry.priceCents) })) });
+      }
+      return { resolved, unresolved };
+    });
+  }
+
+  private unresolvedResult(unresolved: ResolvedItems['unresolved']) {
     return {
-      lines: cart.lines.map((line) => ({ name: line.name, quantity: line.quantity, unitPrice: money(line.unitPriceCents), total: money(line.lineTotalCents) })),
+      error: 'some products are not available in this store or were not identified',
+      unresolved,
+      hint: 'Call again with the productId of one of the candidates, or call search_catalog. If none fits, ask the customer which product they mean.',
+    };
+  }
+
+  private async quoteCart(args: Args<'quote_cart'>) {
+    const { resolved, unresolved } = await this.resolveItems(args.items);
+    if (unresolved.length > 0) return this.unresolvedResult(unresolved);
+    const entries = await this.deps.runner.run(this.ctx.tenantId, () =>
+      this.deps.catalog.findPublished(this.ctx.storeId, [...new Set(resolved.map((item) => item.productId))]),
+    );
+    const cart = priceCart(resolved, new Map(entries.map((entry) => [entry.productId, entry])));
+    return {
+      lines: cart.lines.map((line) => ({ productId: line.productId, name: line.name, quantity: line.quantity, unitPrice: money(line.unitPriceCents), total: money(line.lineTotalCents) })),
       total: money(cart.totalCents),
     };
   }
 
   private async createOrder(args: Args<'create_order'>) {
+    const { resolved, unresolved } = await this.resolveItems(args.items);
+    if (unresolved.length > 0) return this.unresolvedResult(unresolved);
     // Repeating the same call within a short window returns the same order instead of creating another
     const bucket = Math.floor(this.clock.now().getTime() / (10 * 60_000));
-    const signature = JSON.stringify([...args.items].sort((a, b) => a.productId.localeCompare(b.productId)));
+    const signature = JSON.stringify([...resolved].sort((a, b) => a.productId.localeCompare(b.productId)));
     const idempotencyKey = createHash('sha256').update(`${this.ctx.conversationId}:${bucket}:${signature}`).digest('hex').slice(0, 40);
 
     const result = await this.deps.checkout.execute(this.ctx.storeSlug, {
-      items: args.items,
+      items: resolved,
       customer: { name: args.customerName ?? this.ctx.contactName ?? 'Cliente WhatsApp', phone: this.ctx.contactPhone },
       idempotencyKey,
     });
@@ -181,6 +245,45 @@ export class AgentToolbox {
       note: result.checkoutUrl
         ? 'Share the payment link with the customer.'
         : 'The order was registered but the payment link is not available yet; tell the customer a team member will send it.',
+    };
+  }
+
+  private async queuePhotos(args: Args<'send_product_photos'>) {
+    const { resolved, unresolved } = await this.resolveItems(args.products.map((product) => ({ productId: product, quantity: 1 })));
+    if (unresolved.length > 0) return this.unresolvedResult(unresolved);
+    const ids = [...new Set(resolved.map((item) => item.productId))];
+    const entries = await this.deps.runner.run(this.ctx.tenantId, () => this.deps.catalog.findPublished(this.ctx.storeId, ids));
+    const byId = new Map(entries.map((entry) => [entry.productId, entry]));
+
+    const queued: { name: string; photos: number }[] = [];
+    const noPhoto: string[] = [];
+    const skipped: string[] = [];
+    let total = this.photos.reduce((sum, group) => sum + group.imageUrls.length, 0);
+    for (const id of ids) {
+      const entry = byId.get(id);
+      if (!entry) continue;
+      if (this.photos.some((group) => group.productId === id)) continue;
+      if (entry.imageUrls.length === 0) {
+        noPhoto.push(entry.name);
+        continue;
+      }
+      if (total + entry.imageUrls.length > MAX_PHOTOS_PER_REPLY) {
+        skipped.push(entry.name);
+        continue;
+      }
+      total += entry.imageUrls.length;
+      this.photos.push({ productId: id, caption: `${entry.name} · ${money(entry.priceCents)}`, imageUrls: [...entry.imageUrls] });
+      queued.push({ name: entry.name, photos: entry.imageUrls.length });
+    }
+    return {
+      queued,
+      noPhoto: noPhoto.length > 0 ? noPhoto : undefined,
+      skipped: skipped.length > 0 ? skipped : undefined,
+      note:
+        queued.length > 0
+          ? 'The photos are sent right after your reply, grouped by product with name and price. Write a short message to go with them; do not paste links.'
+          : 'No photo will be sent.',
+      ...(skipped.length > 0 ? { limit: `At most ${MAX_PHOTOS_PER_REPLY} photos per reply: offer to send the skipped products next.` } : {}),
     };
   }
 
@@ -357,7 +460,65 @@ export class RunAgentTurn {
       await this.reply(tenantId, conversationId, HANDOFF_REPLY, { handoff: 'O agente não conseguiu concluir a resposta.' });
       return;
     }
-    await this.reply(tenantId, conversationId, finalText, { allowHandedOff: toolbox.handedOff });
+    await this.reply(tenantId, conversationId, toWhatsAppText(finalText), { allowHandedOff: toolbox.handedOff });
+    if (toolbox.photos.length > 0) await this.sendPhotos(tenantId, conversationId, toolbox.photos, toolbox.handedOff);
+  }
+
+  /**
+   * Delivers the queued product photos after the reply, grouped by product (the first photo of each carries its name and
+   * price). A photo the gateway cannot send is replaced by its link at the end, so the customer still gets it.
+   */
+  private async sendPhotos(tenantId: string, conversationId: string, groups: readonly ProductPhotos[], allowHandedOff: boolean): Promise<void> {
+    const failed: string[] = [];
+    for (const group of groups) {
+      for (const [index, url] of group.imageUrls.entries()) {
+        const delivered = await this.deps.runner.run(tenantId, async () => {
+          const conversation = await this.deps.conversations.findById(conversationId);
+          if (!conversation || (conversation.status !== 'ai' && !allowHandedOff)) return 'stop' as const;
+          const channel = await this.deps.channels.findById(conversation.channelId);
+          if (!channel) return 'stop' as const;
+          try {
+            const sent = await this.deps.gateway.sendImage(channel.instanceName, conversation.contactPhone, url, index === 0 ? group.caption : null, await this.deps.tokens?.open(channel));
+            const now = this.clock.now();
+            const position = group.imageUrls.length > 1 ? ` (${index + 1}/${group.imageUrls.length})` : '';
+            await this.deps.conversations.insertMessage({
+              id: this.clock.newId(),
+              tenantId,
+              conversationId,
+              direction: 'out',
+              sender: 'agent',
+              body: `📷 ${group.caption}${position}`,
+              providerMessageId: sent.providerMessageId,
+              createdAt: now,
+            });
+            await this.deps.conversations.touch(conversationId, now);
+            return 'sent' as const;
+          } catch (error) {
+            this.deps.log('could not send a product photo', error);
+            return 'failed' as const;
+          }
+        });
+        if (delivered === 'stop') return;
+        if (delivered === 'failed') failed.push(`${group.caption}: ${url}`);
+      }
+    }
+    if (failed.length > 0) await this.reply(tenantId, conversationId, `Fotos:\n${failed.join('\n')}`, { allowHandedOff });
+  }
+
+  /**
+   * The turn failed for good (e.g. the language model kept rejecting it): tell the customer a person will answer and
+   * hand the conversation to the team, instead of leaving the last message unanswered. The worker already alerts the staff.
+   */
+  async giveUp(tenantId: string, conversationId: string): Promise<void> {
+    const pending = await this.deps.runner.run(tenantId, async () => {
+      const conversation = await this.deps.conversations.findById(conversationId);
+      if (!conversation || conversation.status !== 'ai') return false;
+      const [last] = (await this.deps.conversations.listMessages(conversationId, 1)).slice(-1);
+      return last?.direction === 'in';
+    });
+    if (!pending) return;
+    await this.reply(tenantId, conversationId, HANDOFF_REPLY);
+    await this.deps.runner.run(tenantId, () => this.deps.conversations.setStatus(conversationId, 'human'));
   }
 
   private async load(tenantId: string, conversationId: string): Promise<TurnContext | 'rate_limited' | null> {
