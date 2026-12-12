@@ -1,6 +1,19 @@
 import { z } from 'zod';
 import type { AgentTool } from './agent';
 
+/**
+ * Tools that come with another one instead of being a choice of their own: an agent that can search the catalog can also
+ * send the products' photos. No new toggle, and existing agents get it.
+ */
+export const BUNDLED_TOOLS = { send_product_photos: 'search_catalog' } as const satisfies Record<string, AgentTool>;
+export type BundledTool = keyof typeof BUNDLED_TOOLS;
+/** What the model can call in a turn: the agent's tools plus the ones bundled with them. */
+export type RuntimeTool = AgentTool | BundledTool;
+
+/** Most products sent per call and photos per reply, so a customer is not flooded. */
+export const MAX_PHOTO_PRODUCTS = 5;
+export const MAX_PHOTOS_PER_REPLY = 20;
+
 const cartItem = z.object({
   productId: z
     .string()
@@ -36,11 +49,18 @@ export const toolArguments = {
     notes: z.string().max(500).optional(),
   }),
   handoff_to_human: z.object({ reason: z.string().max(300).describe('Why a person should take over') }),
-} satisfies Record<AgentTool, z.ZodType>;
+  send_product_photos: z.object({
+    products: z
+      .array(z.string().min(1).max(200))
+      .min(1)
+      .max(MAX_PHOTO_PRODUCTS)
+      .describe('productIds returned by search_catalog (a product name is accepted when it matches exactly one product)'),
+  }),
+} satisfies Record<RuntimeTool, z.ZodType>;
 
-const DESCRIPTIONS: Record<AgentTool, string> = {
+const DESCRIPTIONS: Record<RuntimeTool, string> = {
   search_catalog:
-    'Search the store catalog by product name or brand. Returns products with their productId, current price, brand and a photo link (imageUrl). Call it in every message before quoting or creating an order: product ids are not kept between messages.',
+    'Search the store catalog by product name or brand. Returns products with their productId, current price, brand and how many photos they have. Call it in every message before quoting, creating an order or sending photos: product ids are not kept between messages.',
   quote_cart: 'Compute the total of a list of catalog products and quantities without creating anything.',
   create_order:
     'Create an order for the current customer from catalog products and return the payment link. Call it only after the customer confirmed the items and quantities.',
@@ -48,21 +68,29 @@ const DESCRIPTIONS: Record<AgentTool, string> = {
   request_custom_order:
     'Register a request for items that are not in the catalog. A team member will confirm availability and price; never promise either.',
   handoff_to_human: 'Transfer the conversation to a human team member (e.g. complaints, refunds, anything you cannot answer from tool data).',
+  send_product_photos:
+    'Send the photos of up to 5 catalog products to the customer on WhatsApp: every photo of each product, grouped by product, the first with the name and price as caption. They are delivered right after your reply, so write a short message to go with them and never paste image links.',
 };
 
 export interface ToolSpec {
-  name: AgentTool;
+  name: RuntimeTool;
   description: string;
   parameters: Record<string, unknown>;
 }
 
+/** The agent's tools plus the bundled ones whose base tool it has. */
+export function runtimeTools(enabled: readonly AgentTool[]): RuntimeTool[] {
+  const bundled = (Object.keys(BUNDLED_TOOLS) as BundledTool[]).filter((tool) => enabled.includes(BUNDLED_TOOLS[tool]));
+  return [...enabled, ...bundled];
+}
+
 export function toolSpecs(enabled: readonly AgentTool[]): ToolSpec[] {
-  return enabled.map((name) => {
+  return runtimeTools(enabled).map((name) => {
     const { $schema: _ignored, ...parameters } = z.toJSONSchema(toolArguments[name]) as Record<string, unknown>;
     return { name, description: DESCRIPTIONS[name], parameters };
   });
 }
 
-export function isAgentTool(name: string): name is AgentTool {
-  return name in toolArguments;
+export function isRuntimeTool(name: string): name is RuntimeTool {
+  return Object.hasOwn(toolArguments, name);
 }

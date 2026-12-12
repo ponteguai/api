@@ -586,7 +586,9 @@ enabled tools (`search_catalog`, `quote_cart`, `create_order`, `get_order_status
 - Tool results are not kept between customer messages, so `quote_cart` and `create_order` also accept a product **name** when it
   identifies exactly one published product (same name ignoring case, accents and spacing, or the only search match);
   otherwise they answer with the candidates (`productId`, name, price) for the model to pick. `search_catalog` returns the
-  brand and the first photo (`imageUrl`), which the agent sends as a link when asked for a photo. Replies are converted to
+  brand and the number of photos; agents with `search_catalog` also get `send_product_photos`, which sends every photo of up to
+  5 products as WhatsApp images right after the reply, grouped by product with name and price on the first (20 photos per reply
+  at most; a photo the gateway cannot deliver goes as a link). Replies are converted to
   WhatsApp formatting (Markdown bullets, bold and headings).
 - Orders from the catalog go through the same checkout as the web store. Items outside the catalog become **order
   requests**; staff price and approve them (`POST /order-requests/:id/approve`), which creates the real order.

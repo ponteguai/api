@@ -1104,6 +1104,10 @@ describe('database: RLS and repositories', { skip: url ? false : 'TEST_DATABASE_
         this.sent.push({ instanceName, phone, text });
         return { providerMessageId: `out-${this.sent.length}` };
       }
+      async sendImage(instanceName: string, phone: string, url: string, caption: string | null) {
+        this.sent.push({ instanceName, phone, text: `[image] ${url}${caption ? ` ${caption}` : ''}` });
+        return { providerMessageId: `out-${this.sent.length}` };
+      }
       async deleteInstance(instanceName: string) {
         this.deleted.push(instanceName);
       }
@@ -1276,6 +1280,7 @@ describe('database: RLS and repositories', { skip: url ? false : 'TEST_DATABASE_
         connect: async (_name, token) => (seen.push(token), { qrBase64: 'QR', pairingCode: null }),
         getState: async (_name, token) => (seen.push(token), 'connecting' as const),
         sendText: async () => ({ providerMessageId: null }),
+        sendImage: async () => ({ providerMessageId: null }),
         deleteInstance: async () => undefined,
       };
 

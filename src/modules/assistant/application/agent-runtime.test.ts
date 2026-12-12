@@ -3,10 +3,10 @@ import { beforeEach, describe, it } from 'node:test';
 import type { EntitlementChecker } from '../../../shared/application/entitlements.port';
 import type { StaffAlert } from '../../../shared/application/staff-alerts.port';
 import { PlanLimitError } from '../../../shared/domain/errors';
-import type { Agent } from '../domain/agent';
+import type { Agent, AgentTool } from '../domain/agent';
 import type { ChatMessage, Conversation, ConversationStatus } from '../domain/conversation';
 import type { CatalogEntry } from '../../storefront/domain/cart';
-import { AgentToolbox, HANDOFF_REPLY, RunAgentTurn } from './agent-runtime';
+import { AgentToolbox, HANDOFF_REPLY, RunAgentTurn, type ProductPhotos } from './agent-runtime';
 import { CreateAgent, CreateChannel } from './management-use-cases';
 import type { LlmProvider, MessagingGateway } from './ports';
 
@@ -26,6 +26,9 @@ const runner = {
 class World {
   status: ConversationStatus = 'ai';
   sent: string[] = [];
+  images: [string, string | null][] = [];
+  failImage: string | null = null;
+  photos: ProductPhotos[] = [];
   stored: ChatMessage[] = [];
   alerts: StaffAlert[] = [];
   llmCalls = 0;
@@ -41,6 +44,11 @@ class World {
   gateway = {
     sendText: async (_instance: string, _phone: string, text: string) => {
       this.sent.push(text);
+      return { providerMessageId: null };
+    },
+    sendImage: async (_instance: string, _phone: string, url: string, caption: string | null) => {
+      if (url === this.failImage) throw new Error('media download failed');
+      this.images.push([url, caption]);
       return { providerMessageId: null };
     },
   } as unknown as MessagingGateway;
@@ -66,7 +74,7 @@ class World {
       stores: { findById: async () => ({ id: STORE, name: 'Loja Foz', slug: 'loja-foz' }) } as never,
       llm: this.llm,
       gateway: this.gateway,
-      toolbox: () => ({ handedOff: false, execute: async () => '{}' }) as unknown as AgentToolbox,
+      toolbox: () => ({ handedOff: false, photos: this.photos, execute: async () => '{}' }) as unknown as AgentToolbox,
       alerts: { notify: async (_tenantId, alert) => void this.alerts.push(alert) },
       entitlements,
       clock: { newId: () => 'new-message-id', now: () => NOW },
@@ -228,9 +236,9 @@ describe('agent tools with products the model names instead of ids', () => {
     );
   const call = async (name: string, args: unknown) => JSON.parse(await toolbox().execute({ id: 'c1', name, arguments: JSON.stringify(args) }));
 
-  it('searches with brand and a photo link', async () => {
+  it('searches with brand and the number of photos (no links for the model to paste)', async () => {
     const result = await call('search_catalog', { query: 'perfume 1' });
-    assert.deepEqual(result.products[0], { productId: P1, name: 'Perfume 1', brand: 'Dior', price: result.products[0].price, description: null, imageUrl: 'https://cdn.example.com/Perfume 1.jpg' });
+    assert.deepEqual(result.products[0], { productId: P1, name: 'Perfume 1', brand: 'Dior', price: result.products[0].price, description: null, photos: 1 });
     assert.match(result.products[0].price, /^R\$\s10,00$/);
   });
 
@@ -252,5 +260,91 @@ describe('agent tools with products the model names instead of ids', () => {
 
     const unknown = await call('create_order', { items: [{ productId: 'iPhone', quantity: 10 }] });
     assert.deepEqual(unknown.unresolved, [{ reference: 'iPhone', candidates: [] }]);
+  });
+});
+
+describe('product photos on WhatsApp', () => {
+  let w: World;
+  beforeEach(() => {
+    w = new World();
+  });
+
+  it('sends the reply, then every photo grouped by product with name and price on the first one', async () => {
+    w.photos = [
+      { productId: 'p1', caption: 'Sauvage · R$ 599,00', imageUrls: ['https://cdn.example.com/s1.jpg', 'https://cdn.example.com/s2.jpg'] },
+      { productId: 'p2', caption: 'Bleu · R$ 699,00', imageUrls: ['https://cdn.example.com/b1.webp'] },
+    ];
+    await w.turn().execute(TENANT, CONVERSATION);
+    assert.deepEqual(w.sent, ['Olá! Como posso ajudar?']);
+    assert.deepEqual(w.images, [
+      ['https://cdn.example.com/s1.jpg', 'Sauvage · R$ 599,00'],
+      ['https://cdn.example.com/s2.jpg', null],
+      ['https://cdn.example.com/b1.webp', 'Bleu · R$ 699,00'],
+    ]);
+    assert.deepEqual(w.stored.slice(1).map((message) => message.body), ['📷 Sauvage · R$ 599,00 (1/2)', '📷 Sauvage · R$ 599,00 (2/2)', '📷 Bleu · R$ 699,00']);
+  });
+
+  it('sends the link of a photo the gateway could not deliver', async () => {
+    w.photos = [{ productId: 'p1', caption: 'Sauvage · R$ 599,00', imageUrls: ['https://cdn.example.com/s1.jpg', 'https://cdn.example.com/broken.jpg'] }];
+    w.failImage = 'https://cdn.example.com/broken.jpg';
+    await w.turn().execute(TENANT, CONVERSATION);
+    assert.deepEqual(w.images, [['https://cdn.example.com/s1.jpg', 'Sauvage · R$ 599,00']]);
+    assert.deepEqual(w.sent, ['Olá! Como posso ajudar?', 'Fotos:\nSauvage · R$ 599,00: https://cdn.example.com/broken.jpg']);
+  });
+
+  it('sends nothing once a person took the conversation over', async () => {
+    w.photos = [{ productId: 'p1', caption: 'Sauvage', imageUrls: ['https://cdn.example.com/s1.jpg'] }];
+    w.status = 'human';
+    await w.turn().execute(TENANT, CONVERSATION);
+    assert.deepEqual([w.sent, w.images], [[], []]);
+  });
+});
+
+describe('send_product_photos tool', () => {
+  const id = (n: number) => `77777777-7777-4777-8777-${String(n).padStart(12, '0')}`;
+  const images = (count: number, name: string) => Array.from({ length: count }, (_, i) => `https://cdn.example.com/${name}-${i + 1}.jpg`);
+  const product = (n: number, name: string, photos: number): CatalogEntry => ({ productId: id(n), sku: name, name, description: null, brand: null, tags: [], imageUrls: images(photos, name), priceCents: 10_000 * n });
+  const catalog = [product(1, 'Sauvage', 3), product(2, 'Bleu', 0), ...Array.from({ length: 5 }, (_, i) => product(3 + i, `Big ${i}`, 8))];
+
+  const make = (enabled: AgentTool[]) =>
+    new AgentToolbox(
+      {
+        runner,
+        catalog: {
+          listPublished: async (_store: string, page: { search?: string }) => catalog.filter((entry) => !page.search || entry.name.toLowerCase().includes(page.search.toLowerCase())),
+          findPublished: async (_store: string, ids: string[]) => catalog.filter((entry) => ids.includes(entry.productId)),
+        } as never,
+        checkout: {} as never,
+        customers: {} as never,
+        orders: {} as never,
+        orderRequests: {} as never,
+        conversations: {} as never,
+        log: () => undefined,
+      },
+      { tenantId: TENANT, storeId: STORE, storeSlug: 'loja-foz', conversationId: CONVERSATION, contactPhone: '5511999990000', contactName: 'Maria' },
+      enabled,
+    );
+
+  it('comes with search_catalog and queues every photo of each product, grouped, by id or exact name', async () => {
+    const box = make(['search_catalog']);
+    const result = JSON.parse(await box.execute({ id: 'c1', name: 'send_product_photos', arguments: JSON.stringify({ products: [id(1), 'bleu'] }) }));
+    assert.deepEqual(result.queued, [{ name: 'Sauvage', photos: 3 }]);
+    assert.deepEqual(result.noPhoto, ['Bleu']);
+    assert.deepEqual(box.photos.map((group) => [group.caption.startsWith('Sauvage · R$'), group.imageUrls]), [[true, images(3, 'Sauvage')]]);
+  });
+
+  it('stops at the per-reply photo limit and says which products were left out', async () => {
+    const box = make(['search_catalog']);
+    const result = JSON.parse(await box.execute({ id: 'c1', name: 'send_product_photos', arguments: JSON.stringify({ products: [id(3), id(4), id(5)] }) }));
+    assert.deepEqual(result.queued.map((entry: { name: string }) => entry.name), ['Big 0', 'Big 1']);
+    assert.deepEqual(result.skipped, ['Big 2']);
+    assert.equal(box.photos.reduce((sum, group) => sum + group.imageUrls.length, 0), 16);
+  });
+
+  it('is not available to an agent without search_catalog', async () => {
+    const box = make(['quote_cart']);
+    const result = JSON.parse(await box.execute({ id: 'c1', name: 'send_product_photos', arguments: JSON.stringify({ products: [id(1)] }) }));
+    assert.match(result.error, /not available/);
+    assert.equal(box.photos.length, 0);
   });
 });

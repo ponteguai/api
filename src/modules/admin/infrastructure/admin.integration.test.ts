@@ -48,6 +48,7 @@ const gateway: MessagingGateway = {
   connect: () => Promise.resolve({ qrBase64: null, pairingCode: null }),
   getState: () => Promise.resolve('open'),
   sendText: () => Promise.resolve({ providerMessageId: null }),
+  sendImage: () => Promise.resolve({ providerMessageId: null }),
   deleteInstance: () => Promise.resolve(),
 };
 

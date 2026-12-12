@@ -33,6 +33,8 @@ export interface MessagingGateway {
   connect(instanceName: string, token?: string | null): Promise<{ qrBase64: string | null; pairingCode: string | null }>;
   getState(instanceName: string, token?: string | null): Promise<ConnectionState>;
   sendText(instanceName: string, phone: string, text: string, token?: string | null): Promise<{ providerMessageId: string | null }>;
+  /** Sends an image by public URL (the gateway downloads it), with an optional caption. */
+  sendImage(instanceName: string, phone: string, imageUrl: string, caption: string | null, token?: string | null): Promise<{ providerMessageId: string | null }>;
   deleteInstance(instanceName: string): Promise<void>;
 }
 

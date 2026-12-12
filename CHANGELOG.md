@@ -25,8 +25,14 @@ No migration and no new environment variable.
 
 ### Added
 
-- `search_catalog` returns each product's `brand` and first photo (`imageUrl`); asked for a photo, the agent sends the link.
-  When the catalog has no match, the agent offers a custom order request (wholesale included) instead of only saying the
+- **The WhatsApp agent sends product photos**: a new tool, `send_product_photos`, comes with `search_catalog` (no new toggle;
+  existing agents get it). Asked for photos, the agent queues up to 5 products and, right after its reply, the platform sends
+  **every photo of each product, grouped by product**, the first one with the name and price as caption (at most 20 photos per
+  reply; products without photos or beyond the limit are reported to the model). Photos go out as WhatsApp images through
+  Evolution (`POST /message/sendMedia`, new `MessagingGateway.sendImage`); one the gateway cannot deliver is sent as a link at
+  the end. Each photo is stored in the conversation as "📷 <name · price> (n/total)". `search_catalog` returns each product's
+  `brand` and its number of `photos` (no links, so the model does not paste them).
+- When the catalog has no match, the agent offers a custom order request (wholesale included) instead of only saying the
   product is unavailable.
 
 ## [0.3.0] - 2026-12-11

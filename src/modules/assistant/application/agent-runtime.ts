@@ -22,7 +22,7 @@ import {
   type OrderRequest,
 } from '../domain/conversation';
 import { buildSystemPrompt } from '../domain/prompt';
-import { isAgentTool, toolArguments, toolSpecs } from '../domain/tools';
+import { isRuntimeTool, MAX_PHOTOS_PER_REPLY, runtimeTools, toolArguments, toolSpecs, type RuntimeTool } from '../domain/tools';
 import { toWhatsAppText } from '../domain/whatsapp-text';
 import { MEDIA_PLACEHOLDER } from './inbound-use-cases';
 import type { InstanceTokens } from './instance-tokens';
@@ -74,7 +74,15 @@ export interface ToolboxDeps {
   log: (message: string, error?: unknown) => void;
 }
 
-type Args<K extends AgentTool> = z.infer<(typeof toolArguments)[K]>;
+type Args<K extends RuntimeTool> = z.infer<(typeof toolArguments)[K]>;
+
+/** One product's photos, queued by send_product_photos and delivered after the reply text. */
+export interface ProductPhotos {
+  productId: string;
+  /** Sent with the first photo: name and price. */
+  caption: string;
+  imageUrls: string[];
+}
 
 const contactLabel = (ctx: Pick<ToolContext, 'contactName' | 'contactPhone'>) =>
   `${ctx.contactName ?? 'Cliente'} (+${ctx.contactPhone})`;
@@ -96,6 +104,8 @@ const sameName = (a: string, b: string) => nameKey(a) === nameKey(b);
 export class AgentToolbox {
   /** Set when the agent transferred the conversation, so its closing message is still delivered. */
   handedOff = false;
+  /** Photos to send after the reply, grouped by product, in the order the model asked for them. */
+  readonly photos: ProductPhotos[] = [];
   private readonly clock: Clock;
 
   constructor(
@@ -117,7 +127,7 @@ export class AgentToolbox {
   }
 
   private async run(call: LlmToolCall): Promise<unknown> {
-    if (!isAgentTool(call.name) || !this.enabled.includes(call.name)) return { error: `tool ${call.name} is not available` };
+    if (!isRuntimeTool(call.name) || !runtimeTools(this.enabled).includes(call.name)) return { error: `tool ${call.name} is not available` };
 
     let raw: unknown;
     try {
@@ -143,6 +153,8 @@ export class AgentToolbox {
         return this.requestCustomOrder(parsed.data as Args<'request_custom_order'>);
       case 'handoff_to_human':
         return this.handoff(parsed.data as Args<'handoff_to_human'>);
+      case 'send_product_photos':
+        return this.queuePhotos(parsed.data as Args<'send_product_photos'>);
     }
   }
 
@@ -157,7 +169,7 @@ export class AgentToolbox {
         brand: product.brand,
         price: money(product.priceCents),
         description: product.description?.slice(0, 200) ?? null,
-        imageUrl: product.imageUrls[0] ?? null,
+        photos: product.imageUrls.length,
       })),
       note: products.length === 0 ? 'no matching products' : undefined,
     };
@@ -233,6 +245,45 @@ export class AgentToolbox {
       note: result.checkoutUrl
         ? 'Share the payment link with the customer.'
         : 'The order was registered but the payment link is not available yet; tell the customer a team member will send it.',
+    };
+  }
+
+  private async queuePhotos(args: Args<'send_product_photos'>) {
+    const { resolved, unresolved } = await this.resolveItems(args.products.map((product) => ({ productId: product, quantity: 1 })));
+    if (unresolved.length > 0) return this.unresolvedResult(unresolved);
+    const ids = [...new Set(resolved.map((item) => item.productId))];
+    const entries = await this.deps.runner.run(this.ctx.tenantId, () => this.deps.catalog.findPublished(this.ctx.storeId, ids));
+    const byId = new Map(entries.map((entry) => [entry.productId, entry]));
+
+    const queued: { name: string; photos: number }[] = [];
+    const noPhoto: string[] = [];
+    const skipped: string[] = [];
+    let total = this.photos.reduce((sum, group) => sum + group.imageUrls.length, 0);
+    for (const id of ids) {
+      const entry = byId.get(id);
+      if (!entry) continue;
+      if (this.photos.some((group) => group.productId === id)) continue;
+      if (entry.imageUrls.length === 0) {
+        noPhoto.push(entry.name);
+        continue;
+      }
+      if (total + entry.imageUrls.length > MAX_PHOTOS_PER_REPLY) {
+        skipped.push(entry.name);
+        continue;
+      }
+      total += entry.imageUrls.length;
+      this.photos.push({ productId: id, caption: `${entry.name} · ${money(entry.priceCents)}`, imageUrls: [...entry.imageUrls] });
+      queued.push({ name: entry.name, photos: entry.imageUrls.length });
+    }
+    return {
+      queued,
+      noPhoto: noPhoto.length > 0 ? noPhoto : undefined,
+      skipped: skipped.length > 0 ? skipped : undefined,
+      note:
+        queued.length > 0
+          ? 'The photos are sent right after your reply, grouped by product with name and price. Write a short message to go with them; do not paste links.'
+          : 'No photo will be sent.',
+      ...(skipped.length > 0 ? { limit: `At most ${MAX_PHOTOS_PER_REPLY} photos per reply: offer to send the skipped products next.` } : {}),
     };
   }
 
@@ -410,6 +461,48 @@ export class RunAgentTurn {
       return;
     }
     await this.reply(tenantId, conversationId, toWhatsAppText(finalText), { allowHandedOff: toolbox.handedOff });
+    if (toolbox.photos.length > 0) await this.sendPhotos(tenantId, conversationId, toolbox.photos, toolbox.handedOff);
+  }
+
+  /**
+   * Delivers the queued product photos after the reply, grouped by product (the first photo of each carries its name and
+   * price). A photo the gateway cannot send is replaced by its link at the end, so the customer still gets it.
+   */
+  private async sendPhotos(tenantId: string, conversationId: string, groups: readonly ProductPhotos[], allowHandedOff: boolean): Promise<void> {
+    const failed: string[] = [];
+    for (const group of groups) {
+      for (const [index, url] of group.imageUrls.entries()) {
+        const delivered = await this.deps.runner.run(tenantId, async () => {
+          const conversation = await this.deps.conversations.findById(conversationId);
+          if (!conversation || (conversation.status !== 'ai' && !allowHandedOff)) return 'stop' as const;
+          const channel = await this.deps.channels.findById(conversation.channelId);
+          if (!channel) return 'stop' as const;
+          try {
+            const sent = await this.deps.gateway.sendImage(channel.instanceName, conversation.contactPhone, url, index === 0 ? group.caption : null, await this.deps.tokens?.open(channel));
+            const now = this.clock.now();
+            const position = group.imageUrls.length > 1 ? ` (${index + 1}/${group.imageUrls.length})` : '';
+            await this.deps.conversations.insertMessage({
+              id: this.clock.newId(),
+              tenantId,
+              conversationId,
+              direction: 'out',
+              sender: 'agent',
+              body: `📷 ${group.caption}${position}`,
+              providerMessageId: sent.providerMessageId,
+              createdAt: now,
+            });
+            await this.deps.conversations.touch(conversationId, now);
+            return 'sent' as const;
+          } catch (error) {
+            this.deps.log('could not send a product photo', error);
+            return 'failed' as const;
+          }
+        });
+        if (delivered === 'stop') return;
+        if (delivered === 'failed') failed.push(`${group.caption}: ${url}`);
+      }
+    }
+    if (failed.length > 0) await this.reply(tenantId, conversationId, `Fotos:\n${failed.join('\n')}`, { allowHandedOff });
   }
 
   /**
