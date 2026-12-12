@@ -149,7 +149,7 @@ export class DrizzleTenantDeletionRepository implements TenantDeletionRepository
   async eraseData(tenantId: string): Promise<{ rows: number; auditEntries: number }> {
     let rows = 0;
     for (const table of TENANT_TABLES_IN_DELETE_ORDER) rows += await this.count(sql`delete from ${sql.identifier(table)} where tenant_id = ${tenantId}::uuid`);
-    // Plan grants and announcement deliveries cannot be deleted by the runtime role: a guarded function does it (0008)
+    // Plan grants and announcement deliveries cannot be deleted by the runtime role: a guarded function does it (0005)
     const [platformRows] = await this.rows(sql`select purge_tenant_platform_rows(${tenantId}::uuid)::int as n`);
     rows += Number(platformRows?.n ?? 0);
     const [purged] = await this.rows(sql`select purge_tenant_audit_logs(${tenantId}::uuid)::int as n`);

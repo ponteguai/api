@@ -1180,6 +1180,7 @@ export const ADMIN_OPERATIONS: Record<string, Doc> = {
     body: adminAnnouncementsHttp.sendAnnouncementBody,
     status: 200,
     response: ref('AdminAnnouncement'),
+  },
   'GET /v1/admin/health': {
     id: 'adminHealth',
     tag: 'Admin',

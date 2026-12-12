@@ -130,10 +130,18 @@ export interface AdminListInput {
 }
 
 /** Read side of the platform back-office. Runs in the system scope: aggregate queries, never row dumps of one tenant's data. */
+export interface TenantOwnUsage {
+  agents: number;
+  aiReplies: number;
+  designRuns: number;
+}
+
 export interface AdminReader {
   overview(plans: readonly Plan[]): Promise<AdminOverview>;
   listTenants(filter: { q?: string; status?: TenantStatus; planKey?: string }, paging: AdminListInput, plans: readonly Plan[]): Promise<{ items: AdminTenantRow[]; total: number }>;
   tenantDetail(tenantId: string, plans: readonly Plan[]): Promise<Omit<AdminTenantDetail, 'recentAudit'> | null>;
+  /** Agents, AI replies and design runs this month. The only method called in the TENANT's scope: those tables are tenant-only. */
+  tenantOwnUsage(tenantId: string): Promise<TenantOwnUsage>;
   /** `active -> suspended`; false when the tenant was already suspended. */
   suspend(tenantId: string, reason: string, by: string, now: Date): Promise<boolean>;
   unsuspend(tenantId: string): Promise<boolean>;
@@ -203,7 +211,7 @@ export class GetAdminTenant {
 
   async execute(tenantId: string): Promise<AdminTenantDetail> {
     assertUuid(tenantId, 'tenantId');
-    return this.runner.runAsSystem(async () => {
+    const result = await this.runner.runAsSystem(async () => {
       const detail = await this.reader.tenantDetail(tenantId, await this.catalog.list());
       if (!detail) throw new NotFoundError('Tenant', tenantId);
       await this.audit.record({
@@ -216,6 +224,18 @@ export class GetAdminTenant {
       const recentAudit = await this.logs.list({ tenantId }, { limit: 20, offset: 0 });
       return { ...detail, recentAudit };
     });
+    // Counts only: read in the tenant's own scope, where its agents, messages and design runs are visible
+    const own = await this.runner.run(tenantId, () => this.reader.tenantOwnUsage(tenantId));
+    const { usage } = result;
+    return {
+      ...result,
+      usage: {
+        ...usage,
+        agents: { ...usage.agents, used: own.agents },
+        aiReplies: { ...usage.aiReplies, used: own.aiReplies },
+        designRuns: { ...usage.designRuns, used: own.designRuns },
+      },
+    };
   }
 }
 

@@ -109,13 +109,8 @@ src/
 | `billing` | Stripe subscriptions, plan limits and the revenue fee added to each renewal invoice. |
 | `storage` | Signed image uploads (Supabase Storage, or a local folder in development) and the rules for which image URLs a tenant may save. |
 | `audit` | The append-only audit log: who did what, when (written in the same transaction as the change), the tenant's `GET /audit-logs` and CSV export. |
-| `admin` | The platform owner's back-office API (`/v1/admin`): tenants, suspension, plan grants, cross-tenant audit log, AI jobs, domains, fee periods. |
-| `admin` | The platform owner's back-office API (`/v1/admin`): tenants, suspension, cross-tenant audit log, AI jobs, domains, fee periods, plans, announcements. |
+| `admin` | The platform owner's back-office API (`/v1/admin`): tenants, global search, suspension and deletion, plans and plan grants, announcements, cross-tenant audit log, AI jobs, WhatsApp channels, AI usage, domains, fee periods, platform health. |
 | `announcements` | Service notices (maintenance, new prices) e-mailed by platform admins to the companies' owners, and the background dispatcher that sends them in batches. |
-| `admin` | The platform owner's back-office API (`/v1/admin`): tenants, suspension and deletion, cross-tenant audit log, AI jobs, domains, fee periods. |
-| `admin` | The platform owner's back-office API (`/v1/admin`): tenants, suspension, cross-tenant audit log, AI jobs, domains, fee periods, platform health. |
-| `admin` | The platform owner's back-office API (`/v1/admin`): tenants, suspension, cross-tenant audit log, AI jobs, domains, fee periods, WhatsApp channels, AI usage. |
-| `admin` | The platform owner's back-office API (`/v1/admin`): tenants, global search, suspension, cross-tenant audit log, AI jobs, domains, fee periods. |
 | `mcp` | The authenticated MCP server at `/mcp`: AI clients (Claude, Cursor, VS Code) sign in with OAuth through Clerk and operate a company's shop with its role (see [Authenticated MCP](#authenticated-mcp-oauth-via-clerk)). |
 
 ### E-mail
@@ -987,7 +982,7 @@ commits, the tenant still exists (suspended).
 counts) and two audit entries with `tenant_id` NULL (`admin.tenant.deletion_requested`, `admin.tenant.deleted`). **Clerk users and their `users` rows are not deleted**:
 a person may belong to other companies (or create one); only their memberships go. Released slugs and hostnames become available to others.
 
-Database side (`0008_tenant_deletion.sql`): the audit log stays append-only for the runtime role; the tenant's entries are removed only by `purge_tenant_audit_logs(tenant)`, a
+Database side (`0005_tenant_deletion.sql`): the audit log stays append-only for the runtime role; the tenant's entries are removed only by `purge_tenant_audit_logs(tenant)`, a
 `SECURITY DEFINER` function that switches on `app.audit_purge` for its own statement and refuses unless it is called from that tenant's scope while its deletion is `running` and
 the tenant is suspended. A trigger refuses to delete a `tenants` row in any other situation. `tenant_deletions` has forced RLS (system scope writes, a tenant reads only its own
 row) and the runtime role cannot delete from it. A unit test fails when a table of `schema.ts` has a `tenant_id` and is not in the delete order.

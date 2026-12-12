@@ -257,6 +257,540 @@
         "x-permission-granted-to": "platform staff: Clerk users with publicMetadata.role = \"admin\" (no x-tenant-id)"
       }
     },
+    "/v1/admin/announcements": {
+      "get": {
+        "operationId": "adminListAnnouncements",
+        "tags": [
+          "Admin"
+        ],
+        "summary": "Announcements (service notices e-mailed to the companies), newest first",
+        "description": "`status`: `draft | sending | sent | failed`.",
+        "parameters": [
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 20
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 5
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 9
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "headers": {
+              "X-Total-Count": {
+                "$ref": "#/components/headers/XTotalCount"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AdminAnnouncement"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidInput"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        },
+        "security": [
+          {
+            "clerkBearer": []
+          }
+        ],
+        "x-required-permission": "platform_admin",
+        "x-permission-granted-to": "platform staff: Clerk users with publicMetadata.role = \"admin\" (no x-tenant-id)"
+      },
+      "post": {
+        "operationId": "adminCreateAnnouncement",
+        "tags": [
+          "Admin"
+        ],
+        "summary": "Write an announcement draft",
+        "description": "`audience`: `all_active` (every active company), `plan` (`planKeys`: companies whose effective plan is one of them) or `tenants` (`tenantIds`, at most 500). `recipientRoles`: `owners` (default) or `owners_admins`. Suspended companies are excluded unless `includeSuspended: true` (never for `all_active`). Unknown plans or companies are a 400. With the same `Idempotency-Key` a retry returns the draft it created (`Idempotent-Replayed: true`).",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "8-128 characters (letters, digits, `. _ : -`); optional",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "subject": {
+                    "type": "string",
+                    "minLength": 3,
+                    "maxLength": 150
+                  },
+                  "body": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 20000
+                  },
+                  "audience": {
+                    "type": "string",
+                    "enum": [
+                      "all_active",
+                      "plan",
+                      "tenants"
+                    ]
+                  },
+                  "planKeys": {
+                    "maxItems": 20,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "pattern": "^[a-z0-9][a-z0-9_-]{1,30}$"
+                    }
+                  },
+                  "tenantIds": {
+                    "maxItems": 500,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                    }
+                  },
+                  "recipientRoles": {
+                    "type": "string",
+                    "enum": [
+                      "owners",
+                      "owners_admins"
+                    ]
+                  },
+                  "includeSuspended": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "subject",
+                  "body",
+                  "audience"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminAnnouncement"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidInput"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        },
+        "security": [
+          {
+            "clerkBearer": []
+          }
+        ],
+        "x-required-permission": "platform_admin",
+        "x-permission-granted-to": "platform staff: Clerk users with publicMetadata.role = \"admin\" (no x-tenant-id)",
+        "x-audit-actions": [
+          "admin.announcement.created"
+        ]
+      }
+    },
+    "/v1/admin/announcements/{announcementId}": {
+      "get": {
+        "operationId": "adminGetAnnouncement",
+        "tags": [
+          "Admin"
+        ],
+        "summary": "One announcement with its delivery progress and failures",
+        "description": "For a draft, `audienceSize` says how many companies and e-mails it would reach right now (the number to confirm when sending).",
+        "parameters": [
+          {
+            "name": "announcementId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminAnnouncementDetail"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidInput"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "security": [
+          {
+            "clerkBearer": []
+          }
+        ],
+        "x-required-permission": "platform_admin",
+        "x-permission-granted-to": "platform staff: Clerk users with publicMetadata.role = \"admin\" (no x-tenant-id)"
+      },
+      "patch": {
+        "operationId": "adminUpdateAnnouncement",
+        "tags": [
+          "Admin"
+        ],
+        "summary": "Edit a draft",
+        "description": "409 once the announcement was sent (only drafts change).",
+        "parameters": [
+          {
+            "name": "announcementId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "subject": {
+                    "type": "string",
+                    "minLength": 3,
+                    "maxLength": 150
+                  },
+                  "body": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 20000
+                  },
+                  "audience": {
+                    "type": "string",
+                    "enum": [
+                      "all_active",
+                      "plan",
+                      "tenants"
+                    ]
+                  },
+                  "planKeys": {
+                    "maxItems": 20,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "pattern": "^[a-z0-9][a-z0-9_-]{1,30}$"
+                    }
+                  },
+                  "tenantIds": {
+                    "maxItems": 500,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                    }
+                  },
+                  "recipientRoles": {
+                    "type": "string",
+                    "enum": [
+                      "owners",
+                      "owners_admins"
+                    ]
+                  },
+                  "includeSuspended": {
+                    "type": "boolean"
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminAnnouncement"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidInput"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "security": [
+          {
+            "clerkBearer": []
+          }
+        ],
+        "x-required-permission": "platform_admin",
+        "x-permission-granted-to": "platform staff: Clerk users with publicMetadata.role = \"admin\" (no x-tenant-id)",
+        "x-audit-actions": [
+          "admin.announcement.updated"
+        ]
+      }
+    },
+    "/v1/admin/announcements/{announcementId}/preview": {
+      "post": {
+        "operationId": "adminPreviewAnnouncement",
+        "tags": [
+          "Admin"
+        ],
+        "summary": "Render the e-mail (subject, HTML, text) as recipients will get it",
+        "description": "Sends and saves nothing. The body is escaped, then the markdown-lite rules apply; every e-mail ends with the line \"Você recebe este aviso por ser responsável por uma loja na Ponteguai.\"",
+        "parameters": [
+          {
+            "name": "announcementId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminAnnouncementPreview"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidInput"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "security": [
+          {
+            "clerkBearer": []
+          }
+        ],
+        "x-required-permission": "platform_admin",
+        "x-permission-granted-to": "platform staff: Clerk users with publicMetadata.role = \"admin\" (no x-tenant-id)"
+      }
+    },
+    "/v1/admin/announcements/{announcementId}/send": {
+      "post": {
+        "operationId": "adminSendAnnouncement",
+        "tags": [
+          "Admin"
+        ],
+        "summary": "Send a draft to its audience (in the background)",
+        "description": "`expectedRecipients` is the number of e-mails the admin confirmed (`audienceSize.emails` of the draft): when the audience changed since, the answer is 409 and nothing is sent. The recipients are resolved once (owners, or owners and admins, with an e-mail; one e-mail per address even when it belongs to several companies) and recorded one row per address; the status becomes `sending` and a background dispatcher sends small batches with a pause in between (each address is tried up to 3 times). It survives restarts (pending deliveries are picked up at boot) and never e-mails an address twice. Calling it again once started changes nothing and returns the announcement (`Idempotent-Replayed: true`). 422 when the audience has nobody.",
+        "parameters": [
+          {
+            "name": "announcementId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "expectedRecipients": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 1000000
+                  }
+                },
+                "required": [
+                  "expectedRecipients"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminAnnouncement"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidInput"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "security": [
+          {
+            "clerkBearer": []
+          }
+        ],
+        "x-required-permission": "platform_admin",
+        "x-permission-granted-to": "platform staff: Clerk users with publicMetadata.role = \"admin\" (no x-tenant-id)",
+        "x-audit-actions": [
+          "admin.announcement.send_started"
+        ]
+      }
+    },
+    "/v1/admin/announcements/{announcementId}/test": {
+      "post": {
+        "operationId": "adminTestAnnouncement",
+        "tags": [
+          "Admin"
+        ],
+        "summary": "Send the announcement only to the calling admin's own e-mail",
+        "description": "The subject is prefixed with `[TESTE] `. No delivery is recorded and nobody else is e-mailed. 422 when the admin has no e-mail or no e-mail provider accepted the message.",
+        "parameters": [
+          {
+            "name": "announcementId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminAnnouncementTest"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidInput"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "security": [
+          {
+            "clerkBearer": []
+          }
+        ],
+        "x-required-permission": "platform_admin",
+        "x-permission-granted-to": "platform staff: Clerk users with publicMetadata.role = \"admin\" (no x-tenant-id)",
+        "x-audit-actions": [
+          "admin.announcement.test_sent"
+        ]
+      }
+    },
     "/v1/admin/audit-logs": {
       "get": {
         "operationId": "adminListAuditLogs",
@@ -1786,6 +2320,332 @@
         "x-permission-granted-to": "platform staff: Clerk users with publicMetadata.role = \"admin\" (no x-tenant-id)"
       }
     },
+    "/v1/admin/tenants/{tenantId}/delete": {
+      "post": {
+        "operationId": "adminDeleteTenant",
+        "tags": [
+          "Admin"
+        ],
+        "summary": "Delete a tenant and all its data (irreversible)",
+        "description": "Also how an LGPD erasure request for a whole company is served. Preconditions: the tenant is **suspended** (422 `business_rule_violation` otherwise) and `confirmName` is its exact name (400 otherwise). Answers **202** with the progress at once; the steps run in the background (follow them with `GET .../deletion`): cancel the Stripe subscription now (no proration credit) and bill the revenue fee earned since the last renewal through the final settlement; delete gateway/carrier credentials and WhatsApp instance tokens; delete the Evolution instances of every channel; remove the custom domains from the Vercel project; delete every uploaded file under the tenant's storage prefix; then, in one transaction, every row of the tenant (stores, catalog, customers, orders, payments, refunds, conversations, agents, channels, members, invitations, subscription, fee ledger, usage...), its audit entries and the tenant itself. Clerk users are not deleted (they may belong to other companies): only their memberships. Kept on purpose: the platform-level record (`tenant_deletions`: id, name, who asked, when, counts) and two platform audit entries (`admin.tenant.deletion_requested`, `admin.tenant.deleted`, no tenant id); the Stripe customer and its invoices stay in Stripe. Every step is idempotent: a failed or interrupted deletion is resumed by calling this again (same `confirmName`). The suspension can no longer be lifted once a deletion exists.\n\n404 unknown tenant; 409 already deleted; while it is running, a repeat returns the current progress without starting a second run.",
+        "parameters": [
+          {
+            "name": "tenantId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "confirmName": {
+                    "type": "string",
+                    "maxLength": 200
+                  }
+                },
+                "required": [
+                  "confirmName"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Accepted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminTenantDeletion"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidInput"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "security": [
+          {
+            "clerkBearer": []
+          }
+        ],
+        "x-required-permission": "platform_admin",
+        "x-permission-granted-to": "platform staff: Clerk users with publicMetadata.role = \"admin\" (no x-tenant-id)",
+        "x-audit-actions": [
+          "admin.tenant.deletion_requested",
+          "admin.tenant.deleted"
+        ]
+      }
+    },
+    "/v1/admin/tenants/{tenantId}/deletion": {
+      "get": {
+        "operationId": "adminGetTenantDeletion",
+        "tags": [
+          "Admin"
+        ],
+        "summary": "Progress (or record) of a tenant deletion",
+        "description": "404 when no deletion was ever requested for this tenant. Still answers after the tenant is gone (`status: completed`).",
+        "parameters": [
+          {
+            "name": "tenantId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminTenantDeletion"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidInput"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "security": [
+          {
+            "clerkBearer": []
+          }
+        ],
+        "x-required-permission": "platform_admin",
+        "x-permission-granted-to": "platform staff: Clerk users with publicMetadata.role = \"admin\" (no x-tenant-id)"
+      }
+    },
+    "/v1/admin/tenants/{tenantId}/plan-grant": {
+      "get": {
+        "operationId": "adminGetPlanGrants",
+        "tags": [
+          "Admin"
+        ],
+        "summary": "The tenant's active plan grant and the grant history",
+        "description": "404 unknown tenant.",
+        "parameters": [
+          {
+            "name": "tenantId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminTenantPlanGrants"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidInput"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "security": [
+          {
+            "clerkBearer": []
+          }
+        ],
+        "x-required-permission": "platform_admin",
+        "x-permission-granted-to": "platform staff: Clerk users with publicMetadata.role = \"admin\" (no x-tenant-id)"
+      },
+      "post": {
+        "operationId": "adminGrantPlan",
+        "tags": [
+          "Admin"
+        ],
+        "summary": "Grant a plan to a tenant without Stripe (courtesy, partnership, tests)",
+        "description": "An active grant decides the tenant's plan (limits, AI replies) **ahead of** its Stripe subscription and of the default plan, until `expiresAt` (ISO date-time with a time zone, in the future, within 5 years; omit or null for no expiry) or until revoked. It replaces the tenant's current grant. Only an **active, non-default** plan can be granted (a grant whose plan is archived later keeps working). The Stripe subscription is not touched: it keeps being billed (with its own plan's revenue fee) if there is one; a tenant without a subscription has no invoice, so no fee is collected. `reason` (3-500 characters) is required. Audited as `admin.billing.plan_granted` in the tenant's own trail.\n\n400 unknown, default or archived plan, or a bad `expiresAt`; 404 unknown tenant; 409 when a concurrent grant won.",
+        "parameters": [
+          {
+            "name": "tenantId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "planKey": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 60
+                  },
+                  "reason": {
+                    "type": "string",
+                    "maxLength": 500
+                  },
+                  "expiresAt": {
+                    "description": "ISO date-time with a time zone; omit or null for no expiry",
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "maxLength": 40
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "planKey",
+                  "reason"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminPlanGrant"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidInput"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "security": [
+          {
+            "clerkBearer": []
+          }
+        ],
+        "x-required-permission": "platform_admin",
+        "x-permission-granted-to": "platform staff: Clerk users with publicMetadata.role = \"admin\" (no x-tenant-id)",
+        "x-audit-actions": [
+          "admin.billing.plan_granted"
+        ]
+      }
+    },
+    "/v1/admin/tenants/{tenantId}/plan-grant/revoke": {
+      "post": {
+        "operationId": "adminRevokePlanGrant",
+        "tags": [
+          "Admin"
+        ],
+        "summary": "End the tenant's active plan grant now",
+        "description": "The tenant goes back to its subscription's plan or the default plan (nothing is deleted: only new additions are blocked). Audited as `admin.billing.plan_grant_revoked`.\n\n404 unknown tenant; 409 when there is no active grant.",
+        "parameters": [
+          {
+            "name": "tenantId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminPlanGrant"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidInput"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "security": [
+          {
+            "clerkBearer": []
+          }
+        ],
+        "x-required-permission": "platform_admin",
+        "x-permission-granted-to": "platform staff: Clerk users with publicMetadata.role = \"admin\" (no x-tenant-id)",
+        "x-audit-actions": [
+          "admin.billing.plan_grant_revoked"
+        ]
+      }
+    },
     "/v1/admin/tenants/{tenantId}/suspend": {
       "post": {
         "operationId": "adminSuspendTenant",
@@ -1867,7 +2727,7 @@
           "Admin"
         ],
         "summary": "Reinstate a suspended tenant",
-        "description": "`reason` is required. 409 when the tenant is not suspended.",
+        "description": "`reason` is required. 409 when the tenant is not suspended, or when its deletion has started (there is no way back).",
         "parameters": [
           {
             "name": "tenantId",
@@ -9826,6 +10686,8 @@
           "enabled",
           "plans",
           "currentPlan",
+          "planSource",
+          "grant",
           "subscription",
           "usage",
           "monthlyPeriod",
@@ -9842,7 +10704,46 @@
             }
           },
           "currentPlan": {
-            "$ref": "#/components/schemas/BillingPlan"
+            "$ref": "#/components/schemas/BillingPlan",
+            "description": "The plan the tenant gets right now: an active plan grant first, then the entitled subscription, then the default plan"
+          },
+          "planSource": {
+            "type": "string",
+            "enum": [
+              "grant",
+              "subscription",
+              "default"
+            ],
+            "description": "Where `currentPlan` comes from. `grant`: given by the platform without payment (see `grant`)"
+          },
+          "grant": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "required": [
+              "planKey",
+              "startsAt",
+              "expiresAt"
+            ],
+            "properties": {
+              "planKey": {
+                "type": "string"
+              },
+              "startsAt": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "expiresAt": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "format": "date-time",
+                "description": "null = until the platform revokes it"
+              }
+            },
+            "description": "The active plan grant, when it decides `currentPlan`. A grant does not change the Stripe subscription; without one there is no invoice, so no revenue fee"
           },
           "subscription": {
             "type": [
@@ -9970,7 +10871,8 @@
                 ],
                 "format": "date-time"
               }
-            }
+            },
+            "description": "Only with an entitled Stripe subscription; `feeBps` is the subscription plan's (a plan grant does not change it)"
           }
         }
       },
@@ -10518,6 +11420,8 @@
           "status",
           "planKey",
           "planName",
+          "planSource",
+          "grantExpiresAt",
           "subscriptionStatus",
           "stores",
           "members",
@@ -10540,10 +11444,27 @@
             ]
           },
           "planKey": {
-            "type": "string"
+            "type": "string",
+            "description": "The effective plan: an active plan grant, else the entitled subscription's plan, else the default plan"
           },
           "planName": {
             "type": "string"
+          },
+          "planSource": {
+            "type": "string",
+            "enum": [
+              "grant",
+              "subscription",
+              "default"
+            ]
+          },
+          "grantExpiresAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "Expiry of the active plan grant; null without a grant or when it never expires"
           },
           "subscriptionStatus": {
             "type": "string"
@@ -10575,6 +11496,7 @@
           "stores",
           "subscription",
           "plan",
+          "planGrant",
           "usage",
           "gmvByMonth",
           "testOrders",
@@ -10788,7 +11710,8 @@
             "type": "object",
             "required": [
               "key",
-              "name"
+              "name",
+              "source"
             ],
             "properties": {
               "key": {
@@ -10796,8 +11719,68 @@
               },
               "name": {
                 "type": "string"
+              },
+              "source": {
+                "type": "string",
+                "enum": [
+                  "grant",
+                  "subscription",
+                  "default"
+                ]
               }
-            }
+            },
+            "description": "The effective plan; the `usage` limits are its limits"
+          },
+          "planGrant": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "required": [
+              "id",
+              "planKey",
+              "planName",
+              "reason",
+              "grantedBy",
+              "startsAt",
+              "expiresAt",
+              "createdAt"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "planKey": {
+                "type": "string"
+              },
+              "planName": {
+                "type": "string"
+              },
+              "reason": {
+                "type": "string"
+              },
+              "grantedBy": {
+                "type": "string",
+                "description": "Clerk user id of the platform admin"
+              },
+              "startsAt": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "expiresAt": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "format": "date-time"
+              },
+              "createdAt": {
+                "type": "string",
+                "format": "date-time"
+              }
+            },
+            "description": "The active plan grant, when there is one"
           },
           "usage": {
             "type": "object",
@@ -10973,6 +11956,108 @@
           }
         }
       },
+      "AdminPlanGrant": {
+        "type": "object",
+        "required": [
+          "id",
+          "planKey",
+          "planName",
+          "reason",
+          "grantedBy",
+          "startsAt",
+          "expiresAt",
+          "revokedAt",
+          "revokedBy",
+          "createdAt",
+          "status"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "planKey": {
+            "type": "string"
+          },
+          "planName": {
+            "type": "string",
+            "description": "The plan's current name"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "grantedBy": {
+            "type": "string",
+            "description": "Clerk user id of the platform admin"
+          },
+          "startsAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "expiresAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "null = until revoked"
+          },
+          "revokedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "Also set when a newer grant replaced this one"
+          },
+          "revokedBy": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "scheduled",
+              "active",
+              "expired",
+              "revoked"
+            ],
+            "description": "`expired` when the expiry came first (even if a newer grant closed it later)"
+          }
+        }
+      },
+      "AdminTenantPlanGrants": {
+        "type": "object",
+        "required": [
+          "active",
+          "history"
+        ],
+        "properties": {
+          "active": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AdminPlanGrant"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "history": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AdminPlanGrant"
+            },
+            "description": "Newest first, at most 50, the active one included"
+          }
+        }
+      },
       "AdminTenantSuspension": {
         "type": "object",
         "required": [
@@ -10990,6 +12075,126 @@
               "active",
               "suspended"
             ]
+          }
+        }
+      },
+      "AdminTenantDeletion": {
+        "type": "object",
+        "required": [
+          "tenantId",
+          "tenantName",
+          "requestedBy",
+          "status",
+          "steps",
+          "completedSteps",
+          "report",
+          "lastError",
+          "attempts",
+          "requestedAt",
+          "updatedAt",
+          "completedAt",
+          "resumable"
+        ],
+        "properties": {
+          "tenantId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "tenantName": {
+            "type": "string",
+            "description": "Kept after the deletion: the platform-level record of which company was deleted"
+          },
+          "requestedBy": {
+            "type": "string",
+            "description": "Clerk user id of the platform admin who asked"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "running",
+              "failed",
+              "completed"
+            ],
+            "description": "`failed`: a step failed (see `lastError`); `POST .../delete` again resumes from that step"
+          },
+          "steps": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "key",
+                "done"
+              ],
+              "properties": {
+                "key": {
+                  "type": "string",
+                  "enum": [
+                    "billing",
+                    "secrets",
+                    "whatsapp",
+                    "domains",
+                    "storage",
+                    "data"
+                  ]
+                },
+                "done": {
+                  "type": "boolean"
+                }
+              }
+            },
+            "description": "In order: cancel the Stripe subscription and settle the last revenue fee; delete gateway/carrier credentials and WhatsApp instance tokens; delete the WhatsApp (Evolution) instances; remove the custom domains from Vercel; delete the uploaded files; delete every row of the tenant, its audit entries and the tenant itself (one transaction)"
+          },
+          "completedSteps": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "billing",
+                "secrets",
+                "whatsapp",
+                "domains",
+                "storage",
+                "data"
+              ]
+            }
+          },
+          "report": {
+            "type": "object",
+            "additionalProperties": {
+              "type": [
+                "integer",
+                "string"
+              ]
+            },
+            "description": "Counts per step (`secrets`, `whatsappInstances`, `customDomains`, `storageObjects`, `rows`, `auditEntries`) and `subscription` (`none`, `canceled`, `billing_not_configured`). No personal data"
+          },
+          "lastError": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "attempts": {
+            "type": "integer"
+          },
+          "requestedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "completedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "resumable": {
+            "type": "boolean",
+            "description": "`failed`, or `running` without progress for 15 minutes (interrupted): `POST .../delete` resumes it"
           }
         }
       },
@@ -11939,6 +13144,250 @@
               "manual"
             ],
             "description": "`done`: the new price was added to the Stripe Billing Portal's allowed subscription updates. `manual`: add it in the Stripe dashboard (Billing > Customer portal > Subscriptions > Customers can switch plans)"
+          }
+        }
+      },
+      "AdminAnnouncement": {
+        "type": "object",
+        "required": [
+          "id",
+          "subject",
+          "body",
+          "audience",
+          "planKeys",
+          "tenantIds",
+          "recipientRoles",
+          "includeSuspended",
+          "status",
+          "createdBy",
+          "sendRequestedAt",
+          "sentAt",
+          "createdAt",
+          "updatedAt",
+          "counts"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "subject": {
+            "type": "string"
+          },
+          "body": {
+            "type": "string",
+            "description": "Plain text with a few markdown-lite rules: blank lines separate paragraphs, `- ` lines are bullets, a `# ` line is a heading, `**bold**`, bare http(s) URLs become links. Everything else is escaped"
+          },
+          "audience": {
+            "type": "string",
+            "enum": [
+              "all_active",
+              "plan",
+              "tenants"
+            ],
+            "description": "`all_active`: every active company; `plan`: companies whose effective plan is in `planKeys`; `tenants`: the companies in `tenantIds`"
+          },
+          "planKeys": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "tenantIds": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "recipientRoles": {
+            "type": "string",
+            "enum": [
+              "owners",
+              "owners_admins"
+            ],
+            "description": "Who in each company: owners only, or owners and admins"
+          },
+          "includeSuspended": {
+            "type": "boolean",
+            "description": "Suspended companies are excluded unless this is true (`plan` and `tenants` only)"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "draft",
+              "sending",
+              "sent",
+              "failed"
+            ],
+            "description": "`failed`: nothing could be delivered; `sent` may still have some failed deliveries (`counts.failed`)"
+          },
+          "createdBy": {
+            "type": "string",
+            "description": "Clerk user id of the admin who wrote it"
+          },
+          "sendRequestedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "sentAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When the last delivery finished"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "counts": {
+            "type": "object",
+            "required": [
+              "recipients",
+              "sent",
+              "failed",
+              "pending"
+            ],
+            "properties": {
+              "recipients": {
+                "type": "integer"
+              },
+              "sent": {
+                "type": "integer"
+              },
+              "failed": {
+                "type": "integer"
+              },
+              "pending": {
+                "type": "integer"
+              }
+            }
+          }
+        }
+      },
+      "AdminAnnouncementDetail": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/AdminAnnouncement"
+          },
+          {
+            "type": "object",
+            "required": [
+              "audienceSize",
+              "failures"
+            ],
+            "properties": {
+              "audienceSize": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "required": [
+                  "companies",
+                  "emails"
+                ],
+                "properties": {
+                  "companies": {
+                    "type": "integer"
+                  },
+                  "emails": {
+                    "type": "integer"
+                  }
+                },
+                "description": "Drafts only: who would receive it right now (send it with `expectedRecipients = emails`)"
+              },
+              "failures": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "tenantId",
+                    "tenantName",
+                    "email",
+                    "status",
+                    "attempts",
+                    "error",
+                    "updatedAt"
+                  ],
+                  "properties": {
+                    "tenantId": {
+                      "type": "string",
+                      "format": "uuid"
+                    },
+                    "tenantName": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "email": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "pending",
+                        "failed"
+                      ]
+                    },
+                    "attempts": {
+                      "type": "integer"
+                    },
+                    "error": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "updatedAt": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                },
+                "description": "Up to 100 failed deliveries (and pending ones that already failed an attempt and will be retried), most recent first"
+              }
+            }
+          }
+        ]
+      },
+      "AdminAnnouncementPreview": {
+        "type": "object",
+        "required": [
+          "subject",
+          "html",
+          "text"
+        ],
+        "properties": {
+          "subject": {
+            "type": "string"
+          },
+          "html": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          }
+        }
+      },
+      "AdminAnnouncementTest": {
+        "type": "object",
+        "required": [
+          "sentTo"
+        ],
+        "properties": {
+          "sentTo": {
+            "type": "string",
+            "description": "The calling admin's own e-mail"
           }
         }
       },

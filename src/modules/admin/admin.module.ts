@@ -58,10 +58,8 @@ import {
   type IntegrationProbes,
   type PlatformHealthSources,
 } from './application/admin-health';
-import { AdminController } from './infrastructure/admin.controller';
 import { AdminHealthController } from './infrastructure/admin-health.controller';
 import { ADMIN_INSIGHTS_READER, GetAdminAiUsage, ListAdminChannels, type AdminInsightsReader } from './application/admin-insights';
-import { AdminController } from './infrastructure/admin.controller';
 import { AdminInsightsController } from './infrastructure/admin-insights.controller';
 import { AdminPlansController } from './infrastructure/admin-plans.controller';
 import { DrizzleAdminInsightsReader } from './infrastructure/drizzle-admin-insights.reader';
@@ -69,7 +67,6 @@ import { DrizzleAdminReader } from './infrastructure/drizzle-admin.reader';
 import { DrizzleHealthSignalsReader } from './infrastructure/drizzle-admin-health.reader';
 import { createIntegrationProbes, createPlatformHealthSources } from './infrastructure/health-sources';
 import { AdminSearchController } from './infrastructure/admin-search.controller';
-import { DrizzleAdminReader } from './infrastructure/drizzle-admin.reader';
 import { DrizzleAdminSearchReader } from './infrastructure/drizzle-admin-search.reader';
 import { ADMIN_SEARCH_READER, SearchAdmin, type AdminSearchReader } from './application/admin-search';
 import { PlatformAdminGuard } from './infrastructure/platform-admin.guard';
@@ -82,9 +79,7 @@ const deletionLogger = new Logger('TenantDeletion');
 
 @Module({
   imports: [IdentityModule, EntitlementsModule, PaymentsModule, AnnouncementsModule, BillingModule, AssistantModule, DomainsModule],
-  controllers: [AdminController, AdminPlansController, AdminPlanGrantsController, AdminAnnouncementsController],
-  imports: [IdentityModule, EntitlementsModule, PaymentsModule],
-  controllers: [AdminController, AdminPlansController, AdminHealthController],
+  controllers: [AdminController, AdminPlansController, AdminPlanGrantsController, AdminAnnouncementsController, AdminHealthController, AdminInsightsController, AdminSearchController],
   providers: [
     PlatformAdminGuard,
     { provide: ADMIN_READER, useClass: DrizzleAdminReader },
@@ -108,15 +103,7 @@ const deletionLogger = new Logger('TenantDeletion');
       useFactory: (r: Runner, deletions: DrizzleTenantDeletionRepository, run: RunTenantDeletion, audit: AuditLogger) => new RequestTenantDeletion(r, deletions, run, { audit }),
     },
     { provide: GetTenantDeletion, inject: [TENANT_TRANSACTION_RUNNER, DrizzleTenantDeletionRepository], useFactory: (r: Runner, deletions: DrizzleTenantDeletionRepository) => new GetTenantDeletion(r, deletions) },
-  controllers: [AdminController, AdminPlansController, AdminInsightsController],
-  providers: [
-    PlatformAdminGuard,
-    { provide: ADMIN_READER, useClass: DrizzleAdminReader },
     { provide: ADMIN_INSIGHTS_READER, useClass: DrizzleAdminInsightsReader },
-  controllers: [AdminController, AdminPlansController, AdminSearchController],
-  providers: [
-    PlatformAdminGuard,
-    { provide: ADMIN_READER, useClass: DrizzleAdminReader },
     { provide: ADMIN_SEARCH_READER, useClass: DrizzleAdminSearchReader },
     { provide: SearchAdmin, inject: [TENANT_TRANSACTION_RUNNER, ADMIN_SEARCH_READER], useFactory: (r: Runner, reader: AdminSearchReader) => new SearchAdmin(r, reader) },
     { provide: GetAdminOverview, inject: [TENANT_TRANSACTION_RUNNER, ADMIN_READER, PLAN_CATALOG], useFactory: (r: Runner, reader: AdminReader, catalog: PlanCatalog) => new GetAdminOverview(r, reader, catalog) },

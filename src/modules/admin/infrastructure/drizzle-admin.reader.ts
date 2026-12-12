@@ -16,6 +16,7 @@ import type {
   AdminRefund,
   AdminTenantDetail,
   AdminTenantRow,
+  TenantOwnUsage,
   TenantStatus,
 } from '../application/admin';
 
@@ -196,11 +197,20 @@ export class DrizzleAdminReader implements AdminReader {
     return row ? asStatus(row.status) : null;
   }
 
+  /** Counts of tables a system scope cannot see (agents, messages, design runs): call it in the tenant's own scope. */
+  async tenantOwnUsage(tenantId: string): Promise<TenantOwnUsage> {
+    const monthStart = usageMonthStart(new Date());
+    const [row] = await this.rows(sql`
+      select (select count(*) from agents where tenant_id = ${tenantId}::uuid)::int as agents,
+             (select count(*) from messages where tenant_id = ${tenantId}::uuid and direction = 'out' and sender = 'agent' and created_at >= ${monthStart}::timestamptz)::int as replies,
+             (select count(*) from design_runs where tenant_id = ${tenantId}::uuid and created_at >= ${monthStart}::timestamptz)::int as runs`);
+    return { agents: num(row?.agents), aiReplies: num(row?.replies), designRuns: num(row?.runs) };
+  }
+
   async tenantDetail(tenantId: string, plans: readonly Plan[]): Promise<Omit<AdminTenantDetail, 'recentAudit'> | null> {
     const [tenant] = await this.rows(sql`select id, name, status, created_at, suspended_reason, suspended_at, suspended_by from tenants where id = ${tenantId}::uuid`);
     if (!tenant) return null;
-    const monthStart = usageMonthStart(new Date());
-    const [members, stores, domains, [subscription], gmv, [activity], jobs, [pending], credentials, testCounts, [channelCount], [agentCount], [replyCount], [designCount], [grantRow]] = await this.inSequence(
+    const [members, stores, domains, [subscription], gmv, [activity], jobs, [pending], credentials, testCounts, [channelCount], [grantRow]] = await this.inSequence(
       () => this.rows(sql`
         select m.user_id, m.role, m.created_at, u.email, u.name from memberships m left join users u on u.id = m.user_id
         where m.tenant_id = ${tenantId}::uuid order by m.created_at`),
@@ -220,9 +230,6 @@ export class DrizzleAdminReader implements AdminReader {
       () => this.rows(sql`select store_id, mode from payment_credentials where tenant_id = ${tenantId}::uuid and provider = 'pagarme'`),
       () => this.rows(sql`select store_id, count(*)::int as n from orders where tenant_id = ${tenantId}::uuid and is_test group by store_id`),
       () => this.rows(sql`select count(*)::int as n from channels where tenant_id = ${tenantId}::uuid`),
-      () => this.rows(sql`select count(*)::int as n from agents where tenant_id = ${tenantId}::uuid`),
-      () => this.rows(sql`select count(*)::int as n from messages where tenant_id = ${tenantId}::uuid and direction = 'out' and sender = 'agent' and created_at >= ${monthStart}::timestamptz`),
-      () => this.rows(sql`select count(*)::int as n from design_runs where tenant_id = ${tenantId}::uuid and created_at >= ${monthStart}::timestamptz`),
       () => this.rows(sql`
         select id, tenant_id, plan_key, reason, granted_by, starts_at, expires_at, revoked_at, revoked_by, created_at
         from plan_grants where tenant_id = ${tenantId}::uuid and revoked_at is null`),
@@ -287,9 +294,10 @@ export class DrizzleAdminReader implements AdminReader {
         stores: { used: stores.length, limit: effective.limits.stores },
         members: { used: members.length + num(pending?.n), limit: effective.limits.members },
         channels: { used: num(channelCount?.n), limit: effective.limits.channels },
-        agents: { used: num(agentCount?.n), limit: effective.limits.agents },
-        aiReplies: { used: num(replyCount?.n), limit: effective.limits.aiRepliesPerMonth },
-        designRuns: { used: num(designCount?.n), limit: effective.limits.designRunsPerMonth },
+        // Filled by GetAdminTenant from tenantOwnUsage: these tables are visible only in the tenant's own scope
+        agents: { used: 0, limit: effective.limits.agents },
+        aiReplies: { used: 0, limit: effective.limits.aiRepliesPerMonth },
+        designRuns: { used: 0, limit: effective.limits.designRunsPerMonth },
       },
       gmvByMonth: months,
       testOrders: testCounts.reduce((sum, row) => sum + num(row.n), 0),

@@ -46,7 +46,6 @@ import { DrizzleTenantDeletionRepository, TENANT_TABLES_IN_DELETE_ORDER } from '
 import { GetAdminAiUsage, ListAdminChannels } from '../application/admin-insights';
 import { DrizzleAdminInsightsReader } from './drizzle-admin-insights.reader';
 import { SearchAdmin } from '../application/admin-search';
-import { DrizzleAdminReader } from './drizzle-admin.reader';
 import { DrizzleAdminSearchReader } from './drizzle-admin-search.reader';
 
 const url = process.env.TEST_DATABASE_URL;
@@ -355,6 +354,9 @@ describe('platform admin against a migrated database', { skip: url ? false : 'TE
       assert.ok(mine || usage.total > 200);
       if (mine) assert.deepEqual([mine.aiReplies.used, mine.designRuns.used, mine.estimatedCostCents], [1, 1, 32]);
       assert.ok(usage.totals.aiReplies >= 1 && usage.totals.designRuns >= 1);
+
+      const detail = await asAdmin(() => new GetAdminTenant(db, reader, logs, audit, CATALOG).execute(tenant.id));
+      assert.deepEqual([detail.usage.agents.used, detail.usage.aiReplies.used, detail.usage.designRuns.used], [1, 1, 1], 'the tenant detail counts tenant-only tables in the tenant scope');
     });
   });
 
@@ -543,6 +545,10 @@ describe('platform admin against a migrated database', { skip: url ? false : 'TE
       await asAdmin(() => suspend().execute(ctx.tenant.id, adminActor.id, { reason: 'Pedido de exclusão' }));
       await asAdmin(() => deletionUseCases([]).request.execute(ctx.tenant.id, adminActor.id, { confirmName: ctx.name }));
       await assert.rejects(asAdmin(() => new UnsuspendTenant(db, reader, audit, deletions()).execute(ctx.tenant.id, { reason: 'voltar atrás' })), /being deleted/);
+          });
+        });
+
+        describe('global search', () => {
     it('global search: finds the owner by slug (current or former), store name, domain, allowed origin, member e-mail and ids', async () => {
       const ctx = await seed();
       const other = await seed();
