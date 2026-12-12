@@ -197,6 +197,9 @@ const schema = z
     CLERK_PUBLISHABLE_KEY: z.string().optional(),
     // Longest a single MCP request may take before it is answered with a 504.
     MCP_REQUEST_TIMEOUT_MS: z.coerce.number().int().min(1_000).max(120_000).default(30_000),
+    // The platform admin health page (GET /v1/admin/health) asks the public MCP server (compose service `mcp`) whether it is
+    // up through this internal URL. `off` skips the check (deployments without that server).
+    MCP_HEALTH_URL: z.union([z.literal('off'), z.string().url()]).default('http://mcp:3100/health'),
   })
   .superRefine((env, ctx) => {
     if (env.MCP_ENABLED !== 'true') return;

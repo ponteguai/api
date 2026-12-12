@@ -1,5 +1,6 @@
 import { Global, Logger, Module } from '@nestjs/common';
 import { ENTITLEMENT_CHECKER } from '../../shared/application/entitlements.port';
+import { INTEGRATION_STATUS, type IntegrationStatusRecorder } from '../../shared/application/integration-status.port';
 import { TENANT_TRANSACTION_RUNNER, type TenantTransactionRunner } from '../../shared/application/tenant-transaction-runner.port';
 import { ENV, type Env } from '../../shared/infrastructure/config/env';
 import { IdentityModule } from '../identity/identity.module';
@@ -44,6 +45,7 @@ import {
   DrizzleUsageRepository,
 } from './infrastructure/drizzle-repositories';
 import { StripeBillingGateway, StripeWebhookVerifier, stripeOptionsFromEnv } from './infrastructure/stripe-gateway';
+import { trackIntegration } from '../../shared/infrastructure/observability/integration-status';
 import { MetricsService } from '../../shared/infrastructure/observability/metrics';
 import { TenantDatabase } from '../../shared/infrastructure/persistence/tenant-database';
 
@@ -72,13 +74,14 @@ const stripeOptions = stripeOptionsFromEnv;
     },
     {
       provide: BILLING_GATEWAY,
-      inject: [ENV, MetricsService],
-      useFactory: (env: Env, metrics: MetricsService): BillingGateway | null => {
+      inject: [ENV, MetricsService, INTEGRATION_STATUS],
+      useFactory: (env: Env, metrics: MetricsService, status: IntegrationStatusRecorder): BillingGateway | null => {
         if (!billingEnabled(env)) {
           logger.log('Stripe is not configured: billing is disabled and no plan limits apply');
           return null;
         }
-        return new StripeBillingGateway({ ...stripeOptions(env), observe: (outcome, seconds) => metrics.observeProvider('stripe', outcome, seconds) });
+        const gateway = new StripeBillingGateway({ ...stripeOptions(env), observe: (outcome, seconds) => metrics.observeProvider('stripe', outcome, seconds) });
+        return trackIntegration(gateway, 'stripe', status);
       },
     },
     { provide: SUBSCRIPTION_REPOSITORY, useClass: DrizzleSubscriptionRepository },

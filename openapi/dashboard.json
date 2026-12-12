@@ -1146,6 +1146,96 @@
         "x-permission-granted-to": "platform staff: Clerk users with publicMetadata.role = \"admin\" (no x-tenant-id)"
       }
     },
+    "/v1/admin/health": {
+      "get": {
+        "operationId": "adminHealth",
+        "tags": [
+          "Admin"
+        ],
+        "summary": "Platform health: status with reasons, integrations (configured, last success, last error), versions, migrations, AI job failures",
+        "description": "`status` is `down` when the database is unreachable or migrations of this build are pending, `degraded` when Redis or the MCP server is unreachable, an integration's last call failed or AI jobs died in the last 24 h, `ok` otherwise. Last success / last error of the language model, design model, WhatsApp (Evolution), e-mail and Stripe are kept **in memory by the API process that answers** (they reset on restart; with several replicas each one reports its own). Database and Redis are probed on each call, the MCP server at most every 30 s (`MCP_HEALTH_URL`). No paid call is ever made here. Pagar.me credentials are per store and are not listed.",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminHealth"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidInput"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        },
+        "security": [
+          {
+            "clerkBearer": []
+          }
+        ],
+        "x-required-permission": "platform_admin",
+        "x-permission-granted-to": "platform staff: Clerk users with publicMetadata.role = \"admin\" (no x-tenant-id)"
+      }
+    },
+    "/v1/admin/health/check/{integration}": {
+      "post": {
+        "operationId": "adminCheckIntegration",
+        "tags": [
+          "Admin"
+        ],
+        "summary": "Run a live check of one integration (`llm` or `evolution`)",
+        "description": "`llm` makes one tiny real model call (it costs money), `evolution` the same harmless request as `pnpm doctor`. The outcome updates the integration's last success / last error. At most once a minute per integration and API process: 429 `rate_limited` (with `Retry-After`) otherwise. A failed check still answers 200 with `ok: false`.\n\n404 for an integration without a live check; 422 when it is not configured.",
+        "parameters": [
+          {
+            "name": "integration",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminIntegrationCheck"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidInput"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "security": [
+          {
+            "clerkBearer": []
+          }
+        ],
+        "x-required-permission": "platform_admin",
+        "x-permission-granted-to": "platform staff: Clerk users with publicMetadata.role = \"admin\" (no x-tenant-id)"
+      }
+    },
     "/v1/admin/overview": {
       "get": {
         "operationId": "adminOverview",
@@ -11141,6 +11231,360 @@
               "manual"
             ],
             "description": "`done`: the new price was added to the Stripe Billing Portal's allowed subscription updates. `manual`: add it in the Stripe dashboard (Billing > Customer portal > Subscriptions > Customers can switch plans)"
+          }
+        }
+      },
+      "AdminIntegrationHealth": {
+        "type": "object",
+        "required": [
+          "name",
+          "configured",
+          "state",
+          "observed",
+          "details",
+          "lastSuccessAt",
+          "lastFailureAt",
+          "lastError",
+          "consecutiveFailures"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "enum": [
+              "database",
+              "redis",
+              "llm",
+              "design_llm",
+              "evolution",
+              "email",
+              "stripe",
+              "storage",
+              "vercel_domains",
+              "clerk",
+              "sentry",
+              "mcp_server"
+            ]
+          },
+          "configured": {
+            "type": "boolean"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "failing",
+              "down",
+              "disabled",
+              "unknown"
+            ],
+            "description": "`failing`: the last call this API process made failed (no success since); `down`: checked right now and unreachable; `unknown`: configured but not called since the process started (or never checked)"
+          },
+          "observed": {
+            "type": "boolean",
+            "description": "The state comes from real calls (or a live check), not only from the configuration"
+          },
+          "details": {
+            "type": "object",
+            "additionalProperties": {
+              "type": [
+                "string",
+                "number",
+                "boolean",
+                "null"
+              ]
+            },
+            "description": "Configuration facts only (hosts, model ids, provider names, switches); never a secret"
+          },
+          "lastSuccessAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "lastFailureAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "lastError": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Scrubbed of secrets, e-mail addresses and phone numbers; at most ~300 characters"
+          },
+          "consecutiveFailures": {
+            "type": "integer"
+          }
+        }
+      },
+      "AdminHealth": {
+        "type": "object",
+        "required": [
+          "generatedAt",
+          "status",
+          "reasons",
+          "api",
+          "migrations",
+          "mcpServer",
+          "integrations",
+          "aiJobs",
+          "domains",
+          "feePeriodsOverdue"
+        ],
+        "properties": {
+          "generatedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "degraded",
+              "down"
+            ]
+          },
+          "reasons": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "code",
+                "severity",
+                "integration",
+                "message"
+              ],
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "enum": [
+                    "database_unreachable",
+                    "migrations_pending",
+                    "signals_unavailable",
+                    "redis_unreachable",
+                    "integration_failing",
+                    "mcp_unreachable",
+                    "ai_jobs_dead"
+                  ]
+                },
+                "severity": {
+                  "type": "string",
+                  "enum": [
+                    "degraded",
+                    "down"
+                  ]
+                },
+                "integration": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "enum": [
+                    "database",
+                    "redis",
+                    "llm",
+                    "design_llm",
+                    "evolution",
+                    "email",
+                    "stripe",
+                    "storage",
+                    "vercel_domains",
+                    "clerk",
+                    "sentry",
+                    "mcp_server"
+                  ]
+                },
+                "message": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "api": {
+            "type": "object",
+            "required": [
+              "version",
+              "nodeVersion",
+              "environment",
+              "startedAt",
+              "uptimeSeconds"
+            ],
+            "properties": {
+              "version": {
+                "type": "string",
+                "description": "package.json version of the running API"
+              },
+              "nodeVersion": {
+                "type": "string"
+              },
+              "environment": {
+                "type": "string"
+              },
+              "startedAt": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "uptimeSeconds": {
+                "type": "integer"
+              }
+            }
+          },
+          "migrations": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "required": [
+              "applied",
+              "available",
+              "pending"
+            ],
+            "properties": {
+              "applied": {
+                "type": "integer"
+              },
+              "available": {
+                "type": "integer",
+                "description": "Migration files shipped with this build"
+              },
+              "pending": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "mcpServer": {
+            "type": "object",
+            "required": [
+              "configured",
+              "reachable",
+              "version"
+            ],
+            "properties": {
+              "configured": {
+                "type": "boolean"
+              },
+              "reachable": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "version": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Only when the MCP server reports it on /health"
+              }
+            }
+          },
+          "integrations": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AdminIntegrationHealth"
+            }
+          },
+          "aiJobs": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "required": [
+              "dead24h",
+              "failed24h",
+              "retrying",
+              "latestError"
+            ],
+            "properties": {
+              "dead24h": {
+                "type": "integer"
+              },
+              "failed24h": {
+                "type": "integer"
+              },
+              "retrying": {
+                "type": "integer",
+                "description": "Queued jobs whose previous attempt failed (waiting for their backoff)"
+              },
+              "latestError": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "required": [
+                  "message",
+                  "at"
+                ],
+                "properties": {
+                  "message": {
+                    "type": "string"
+                  },
+                  "at": {
+                    "type": "string",
+                    "format": "date-time"
+                  }
+                }
+              }
+            }
+          },
+          "domains": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "required": [
+              "failed"
+            ],
+            "properties": {
+              "failed": {
+                "type": "integer"
+              }
+            }
+          },
+          "feePeriodsOverdue": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        }
+      },
+      "AdminIntegrationCheck": {
+        "type": "object",
+        "required": [
+          "integration",
+          "ok",
+          "detail",
+          "latencyMs",
+          "checkedAt"
+        ],
+        "properties": {
+          "integration": {
+            "type": "string",
+            "enum": [
+              "llm",
+              "evolution"
+            ]
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "detail": {
+            "type": "string"
+          },
+          "latencyMs": {
+            "type": "integer"
+          },
+          "checkedAt": {
+            "type": "string",
+            "format": "date-time"
           }
         }
       },

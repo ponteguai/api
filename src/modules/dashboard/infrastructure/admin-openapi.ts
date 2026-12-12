@@ -16,6 +16,8 @@ import { AdminController } from '../../admin/infrastructure/admin.controller';
 import * as adminHttp from '../../admin/infrastructure/admin.controller';
 import { AdminPlansController } from '../../admin/infrastructure/admin-plans.controller';
 import * as adminPlansHttp from '../../admin/infrastructure/admin-plans.controller';
+import { AdminHealthController } from '../../admin/infrastructure/admin-health.controller';
+import { INTEGRATION_NAMES, PROBED_INTEGRATIONS } from '../../admin/application/admin-health';
 import { AuditLogsController } from '../../audit/infrastructure/audit-logs.controller';
 import * as auditHttp from '../../audit/infrastructure/audit-logs.controller';
 import { AUDITED_ROUTES } from '../../audit/domain/audit-routes';
@@ -69,6 +71,7 @@ export const ADMIN_CONTROLLERS: readonly ControllerClass[] = [
   AuditLogsController,
   AdminController,
   AdminPlansController,
+  AdminHealthController,
 ];
 
 const TAGS = ['Account', 'Team', 'Stores', 'Catalog', 'Customers', 'Orders', 'Payments', 'Domains', 'Storefront', 'Design', 'Uploads', 'WhatsApp', 'Billing', 'Dashboard', 'Audit', 'Admin'] as const;
@@ -626,6 +629,40 @@ function schemas(): Record<string, Json> {
       subscribersOnRetiredPrices: { ...int, description: 'Subscribers still paying a retired (grandfathered) price' },
       portalSync: { ...enumOf('done', 'manual'), description: '`done`: the new price was added to the Stripe Billing Portal\'s allowed subscription updates. `manual`: add it in the Stripe dashboard (Billing > Customer portal > Subscriptions > Customers can switch plans)' },
     }),
+    AdminIntegrationHealth: object({
+      name: enumOf(...INTEGRATION_NAMES),
+      configured: bool,
+      state: { ...enumOf('ok', 'failing', 'down', 'disabled', 'unknown'), description: '`failing`: the last call this API process made failed (no success since); `down`: checked right now and unreachable; `unknown`: configured but not called since the process started (or never checked)' },
+      observed: { ...bool, description: 'The state comes from real calls (or a live check), not only from the configuration' },
+      details: { type: 'object', additionalProperties: { type: ['string', 'number', 'boolean', 'null'] }, description: 'Configuration facts only (hosts, model ids, provider names, switches); never a secret' },
+      lastSuccessAt: nullable(dateTime),
+      lastFailureAt: nullable(dateTime),
+      lastError: { ...nullable(text), description: 'Scrubbed of secrets, e-mail addresses and phone numbers; at most ~300 characters' },
+      consecutiveFailures: int,
+    }),
+    AdminHealth: object({
+      generatedAt: dateTime,
+      status: enumOf('ok', 'degraded', 'down'),
+      reasons: array(object({
+        code: enumOf('database_unreachable', 'migrations_pending', 'signals_unavailable', 'redis_unreachable', 'integration_failing', 'mcp_unreachable', 'ai_jobs_dead'),
+        severity: enumOf('degraded', 'down'),
+        integration: nullable(enumOf(...INTEGRATION_NAMES)),
+        message: text,
+      })),
+      api: object({ version: { ...text, description: 'package.json version of the running API' }, nodeVersion: text, environment: text, startedAt: dateTime, uptimeSeconds: int }),
+      migrations: nullable(object({ applied: int, available: { ...int, description: 'Migration files shipped with this build' }, pending: array(text) })),
+      mcpServer: object({ configured: bool, reachable: nullable(bool), version: { ...nullable(text), description: 'Only when the MCP server reports it on /health' } }),
+      integrations: array(ref('AdminIntegrationHealth')),
+      aiJobs: nullable(object({
+        dead24h: int,
+        failed24h: int,
+        retrying: { ...int, description: 'Queued jobs whose previous attempt failed (waiting for their backoff)' },
+        latestError: nullable(object({ message: text, at: dateTime })),
+      })),
+      domains: nullable(object({ failed: int })),
+      feePeriodsOverdue: nullable(int),
+    }),
+    AdminIntegrationCheck: object({ integration: enumOf(...PROBED_INTEGRATIONS), ok: bool, detail: text, latencyMs: int, checkedAt: dateTime }),
     ThemePreview: object({ token: text, expiresAt: dateTime, theme: ref('StoreTheme'), slug: text }),
     ThemeSuggestions: object({
       suggestions: array(object({ name: text, rationale: text, theme: ref('StoreTheme'), previewToken: text })),
@@ -920,6 +957,23 @@ export const ADMIN_OPERATIONS: Record<string, Doc> = {
   },
   'POST /v1/admin/billing/plans/{planId}/archive': { id: 'adminArchivePlan', tag: 'Admin', summary: 'Archive a plan', description: 'New subscribers can no longer choose it; existing subscribers keep it (fee, limits, price). Plans are never deleted. 422 for the default plan; 409 when already archived.', status: 200, response: ref('AdminPlan') },
   'POST /v1/admin/billing/plans/{planId}/unarchive': { id: 'adminUnarchivePlan', tag: 'Admin', summary: 'Make an archived plan available again', status: 200, response: ref('AdminPlan'), notes: '409 when the plan is not archived.' },
+  'GET /v1/admin/health': {
+    id: 'adminHealth',
+    tag: 'Admin',
+    summary: 'Platform health: status with reasons, integrations (configured, last success, last error), versions, migrations, AI job failures',
+    description:
+      '`status` is `down` when the database is unreachable or migrations of this build are pending, `degraded` when Redis or the MCP server is unreachable, an integration\'s last call failed or AI jobs died in the last 24 h, `ok` otherwise. Last success / last error of the language model, design model, WhatsApp (Evolution), e-mail and Stripe are kept **in memory by the API process that answers** (they reset on restart; with several replicas each one reports its own). Database and Redis are probed on each call, the MCP server at most every 30 s (`MCP_HEALTH_URL`). No paid call is ever made here. Pagar.me credentials are per store and are not listed.',
+    response: ref('AdminHealth'),
+  },
+  'POST /v1/admin/health/check/{integration}': {
+    id: 'adminCheckIntegration',
+    tag: 'Admin',
+    summary: 'Run a live check of one integration (`llm` or `evolution`)',
+    description: '`llm` makes one tiny real model call (it costs money), `evolution` the same harmless request as `pnpm doctor`. The outcome updates the integration\'s last success / last error. At most once a minute per integration and API process: 429 `rate_limited` (with `Retry-After`) otherwise. A failed check still answers 200 with `ok: false`.',
+    status: 200,
+    response: ref('AdminIntegrationCheck'),
+    notes: '404 for an integration without a live check; 422 when it is not configured.',
+  },
 };
 
 // ------------------------------------------------------------------ builder

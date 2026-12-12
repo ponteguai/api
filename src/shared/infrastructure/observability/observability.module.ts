@@ -1,12 +1,14 @@
 import { Global, Inject, Logger, Module } from '@nestjs/common';
 import type { Redis } from 'ioredis';
 import type { Pool } from 'pg';
+import { INTEGRATION_STATUS } from '../../application/integration-status.port';
 import { ENV, type Env } from '../config/env';
 import { APP_VERSION } from '../config/version';
 import { PG_POOL } from '../persistence/persistence.module';
 import { REDIS_CLIENT } from '../redis/redis.module';
 import { ERROR_REPORTER, NoopErrorReporter, type ErrorReporter } from './error-reporter';
 import { databaseProbe, listMigrationFiles, migrationsProbe, ReadinessService, redisProbe, type HealthProbe } from './health';
+import { IntegrationStatusRegistry } from './integration-status';
 import { HealthController } from './observability.controllers';
 import { MetricsService } from './metrics';
 import { SentryErrorReporter } from './sentry';
@@ -16,6 +18,7 @@ import { SentryErrorReporter } from './sentry';
   controllers: [HealthController],
   providers: [
     { provide: MetricsService, useFactory: () => new MetricsService() },
+    { provide: INTEGRATION_STATUS, useFactory: () => new IntegrationStatusRegistry() },
     {
       provide: ERROR_REPORTER,
       inject: [ENV],
@@ -63,7 +66,7 @@ import { SentryErrorReporter } from './sentry';
       },
     },
   ],
-  exports: [MetricsService, ERROR_REPORTER, ReadinessService],
+  exports: [MetricsService, ERROR_REPORTER, ReadinessService, INTEGRATION_STATUS],
 })
 export class ObservabilityModule {
   constructor(@Inject('POOL_METRICS') _poolMetrics: boolean) {}
