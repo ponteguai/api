@@ -52,7 +52,7 @@ smoke-tests that it refuses to start without configuration and runs as a non-roo
 `e2e/`: a `postgres:16` service, `pnpm e2e:up`, `pnpm e2e`, `pnpm e2e:down`; `e2e:typecheck` and `e2e:lint` run in **quality**). `codeql.yml` runs CodeQL for
 JavaScript/TypeScript on pushes and pull requests to `dev` only (results in the job summary and the `codeql-results` artifact: uploading to the Security tab needs GitHub Code Security on a private repository); Dependabot proposes weekly grouped npm minor/patch updates plus GitHub
 Actions and Docker updates. Action versions are pinned to major tags (Dependabot keeps them current); pin them to commit
-SHAs if your policy requires it. The pull request template lists the security checklist (RLS on new tables, authorized and
+SHAs if your policy requires it. Pull requests have no template: review them against the security checklist (RLS on new tables, authorized and
 tenant-scoped endpoints, no secrets in logs).
 
 ### Docker
