@@ -179,5 +179,6 @@ export class EntitlementsModule {}
           : null,
     },
   ],
+  exports: [STRIPE_WEBHOOK_HANDLER],
 })
 export class BillingModule {}

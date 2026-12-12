@@ -118,6 +118,7 @@ describe('dashboard OpenAPI document', () => {
       'GET /v1/admin/refunds',
       'GET /v1/admin/tenants',
       'GET /v1/admin/tenants/{tenantId}',
+      'GET /v1/admin/tenants/{tenantId}/deletion',
       'PATCH /v1/admin/billing/plans/{planId}',
       'POST /v1/admin/ai-jobs/{jobId}/retry',
       'POST /v1/admin/billing/plans',
@@ -125,6 +126,7 @@ describe('dashboard OpenAPI document', () => {
       'POST /v1/admin/billing/plans/{planId}/price',
       'POST /v1/admin/billing/plans/{planId}/unarchive',
       'POST /v1/admin/refunds/{refundId}/resolve',
+      'POST /v1/admin/tenants/{tenantId}/delete',
       'POST /v1/admin/tenants/{tenantId}/suspend',
       'POST /v1/admin/tenants/{tenantId}/unsuspend',
     ]);

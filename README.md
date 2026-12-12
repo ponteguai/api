@@ -109,7 +109,7 @@ src/
 | `billing` | Stripe subscriptions, plan limits and the revenue fee added to each renewal invoice. |
 | `storage` | Signed image uploads (Supabase Storage, or a local folder in development) and the rules for which image URLs a tenant may save. |
 | `audit` | The append-only audit log: who did what, when (written in the same transaction as the change), the tenant's `GET /audit-logs` and CSV export. |
-| `admin` | The platform owner's back-office API (`/v1/admin`): tenants, suspension, cross-tenant audit log, AI jobs, domains, fee periods. |
+| `admin` | The platform owner's back-office API (`/v1/admin`): tenants, suspension and deletion, cross-tenant audit log, AI jobs, domains, fee periods. |
 | `mcp` | The authenticated MCP server at `/mcp`: AI clients (Claude, Cursor, VS Code) sign in with OAuth through Clerk and operate a company's shop with its role (see [Authenticated MCP](#authenticated-mcp-oauth-via-clerk)). |
 
 ### E-mail
@@ -846,7 +846,8 @@ Every state change made through the dashboard API, by a provider webhook or by t
 - **Append-only**: the runtime role has only `SELECT`/`INSERT` (`UPDATE`, `DELETE`, `TRUNCATE` revoked), RLS has select+insert policies only (tenant, or the system scope), and a trigger
   refuses `UPDATE`/`DELETE`/`TRUNCATE` for **every** role. The only exit is **retention**: `pnpm audit:purge --older-than-days=730` (`--dry-run` is the default, `--apply` deletes in batches)
   runs as the **owner role** (`DATABASE_MIGRATION_URL`) and switches on `app.audit_purge` for its own transactions. `AUDIT_RETENTION_DAYS` (default 730, 30-3650) is the default period;
-  schedule the command (cron / CI); nothing in the API ever deletes entries.
+  schedule the command (cron / CI). The only other exit is the platform deletion of a whole tenant, which purges that tenant's entries through a guarded function (see
+  [Tenant deletion](#tenant-deletion-lgpd-erasure-of-a-company)); nothing else in the API ever deletes entries.
 - **Coverage and the drift test**: `audit/domain/audit-routes.ts` maps **every** `POST/PUT/PATCH/DELETE` route under `/v1` to the action(s) it writes (or to a reviewed exemption with a
   reason: signed upload URLs, theme preview/suggestions, the channel QR code, the dev upload target, and the anonymous public storefront). `audit-drift.test.ts` fails when a new route is in
   neither list, when an entry points at a route that no longer exists, and when a declared action is never written by any use case. Audited today: tenant/store/theme/product/customer
@@ -881,7 +882,9 @@ tenant is audited (`admin.tenant.viewed`, in the tenant's own trail), and every 
 | `GET /v1/admin/overview` | tenants by status and plan, MRR estimate (sum of the price each `active` paid subscription actually pays, retired/grandfathered prices included), GMV of the last 30 days (net of refunds, **live orders only**), fees invoiced in 30 days, live orders in 24 h / 7 d (+ `testLast7d`), dead and failed AI jobs, pending/failed domains, overdue fee periods |
 | `GET /v1/admin/tenants?q&status&plan` | paginated (`X-Total-Count`): plan, subscription status, stores, members, last activity |
 | `GET /v1/admin/tenants/:id` | profile, members, stores with domains, `paymentsMode` (`test`/`live`/`none`) and `testOrders` per store, subscription, usage vs plan limits, live GMV by month (6) and total `testOrders`, last activity, AI job counts, recent audit entries |
-| `POST /v1/admin/tenants/:id/suspend` / `unsuspend` | `{ "reason" }` required (3-500 characters), `409` if already in that state. The suspend reason is shown to the tenant in `403 tenant_suspended` (`error.details.reason`, scrubbed, max 300 characters): write it for the customer |
+| `POST /v1/admin/tenants/:id/suspend` / `unsuspend` | `{ "reason" }` required (3-500 characters), `409` if already in that state. The suspend reason is shown to the tenant in `403 tenant_suspended` (`error.details.reason`, scrubbed, max 300 characters): write it for the customer. `unsuspend` answers `409` once a deletion of the tenant exists |
+| `POST /v1/admin/tenants/:id/delete` | `{ "confirmName" }` (the exact company name): **irreversible** deletion of a **suspended** tenant (`422` if active), `202` with the progress; the steps run in the background. See [Tenant deletion](#tenant-deletion-lgpd-erasure-of-a-company) |
+| `GET /v1/admin/tenants/:id/deletion` | progress or record of a deletion (`running \| failed \| completed`, steps, counts, `lastError`, `resumable`); `404` if none was ever requested |
 | `GET /v1/admin/audit-logs` | the audit log across tenants (same filters plus `tenantId`) |
 | `GET /v1/admin/ai-jobs?status=dead\|failed`, `POST /v1/admin/ai-jobs/:id/retry` | inspect and re-queue (`409` if the conversation already has a queued job) |
 | `GET /v1/admin/domains?status` | custom domains (default: pending and failed) |
@@ -905,6 +908,40 @@ answer 404 (resolution joins the tenant), checkout is blocked, the AI worker doe
 Stripe billing changes. It is reversible and the reason is kept in the audit log. Database side: the runtime role may update only the four suspension columns, a trigger refuses to change them
 outside the system scope, and the admin queries read through narrow system-scope `SELECT` policies (`tenants`, `billing_fee_periods`, `refunds` were added; the rest existed): without the
 system flag a session still sees nothing outside its own tenant (proved in the database suite).
+
+### Tenant deletion (LGPD erasure of a company)
+
+There is no self-service deletion: a company that asks to be deleted (including an LGPD erasure request for the whole company) writes to the platform, and a platform
+admin **suspends** it, then calls `POST /v1/admin/tenants/:id/delete` with `{ "confirmName": "<exact company name>" }` (the dashboard's *Zona de perigo* on the company page).
+It is **irreversible**: once a deletion exists the suspension can no longer be lifted. The request answers `202` at once and the steps run in the background, in this order,
+each recorded in `tenant_deletions.completed_steps` as soon as it is done:
+
+1. `billing`: the Stripe subscription is cancelled **now**, without proration credit and without an extra invoice; then the revenue fee earned since the last renewal is billed
+   through the **existing final settlement** (`final:<subscription>` ledger key, the same path a cancellation webhook takes: nothing is forfeited, except when the subscription
+   currency is not BRL, which is logged). Stripe keeps the customer and its invoices (fiscal records; the final invoice is still collected). Skipped without Stripe.
+2. `secrets`: payment gateway and carrier credentials (`payment_credentials`) and the sealed WhatsApp instance tokens are deleted first, so no secret survives a later failure.
+3. `whatsapp`: the Evolution instance of every channel is deleted (404 counts as deleted).
+4. `domains`: every custom domain is removed from the Vercel project.
+5. `storage`: every object under the tenant's prefix (`<tenantId>/...`: product images, logos, banners) is deleted.
+6. `data`: **one transaction** in the tenant's own scope (RLS applies): every row of every tenant table, children first (`TENANT_TABLES_IN_DELETE_ORDER` in
+   `drizzle-tenant-deletion.repository.ts`: orders, items, shipments and events, payments, refunds, customers, catalog, stores and slugs, conversations, messages, AI jobs, agents,
+   channels, members, invitations, subscription, fee ledger, notification ledger, design runs, webhook events...), then the tenant's **audit entries** and the `tenants` row.
+
+A step that fails stops the run (`status: failed`, `lastError` = step + a safe message; unexpected errors are only logged); calling `POST .../delete` again (same `confirmName`)
+**resumes** from that step. Every step is idempotent. A run interrupted by a restart stays `running` and becomes resumable after 15 minutes without progress. Until `data`
+commits, the tenant still exists (suspended).
+
+**Kept on purpose**, platform-level and without personal data: the `tenant_deletions` row (tenant id and name, the admin's Clerk user id, when it was requested and finished,
+counts) and two audit entries with `tenant_id` NULL (`admin.tenant.deletion_requested`, `admin.tenant.deleted`). **Clerk users and their `users` rows are not deleted**:
+a person may belong to other companies (or create one); only their memberships go. Released slugs and hostnames become available to others.
+
+Database side (`0008_tenant_deletion.sql`): the audit log stays append-only for the runtime role; the tenant's entries are removed only by `purge_tenant_audit_logs(tenant)`, a
+`SECURITY DEFINER` function that switches on `app.audit_purge` for its own statement and refuses unless it is called from that tenant's scope while its deletion is `running` and
+the tenant is suspended. A trigger refuses to delete a `tenants` row in any other situation. `tenant_deletions` has forced RLS (system scope writes, a tenant reads only its own
+row) and the runtime role cannot delete from it. A unit test fails when a table of `schema.ts` has a `tenant_id` and is not in the delete order.
+
+Not built (follow-up): a JSON **export** of a tenant's data before deletion (`GET /v1/admin/tenants/:id/export`); export what the company needs from the dashboard
+(order and audit CSVs) before deleting. **Per-customer** erasure inside a store (a buyer's own LGPD request) is still a manual platform request.
 
 ## Observability
 
@@ -1002,7 +1039,7 @@ registration, with the exact Clerk Dashboard steps printed as hints, no secrets)
   against a real project: run `pnpm run doctor` and one upload from the dashboard against your bucket before go-live. There is no per-plan storage quota;
   images uploaded but never saved are removed by `pnpm storage:sweep` (run it from a cron, see "Supabase Storage setup").
 - Buyer shipment e-mails are at most once (no retry) and have no "out for delivery" step; the order page link is not included (the token is not recoverable).
-- LGPD data export and deletion endpoints for customers do not exist yet.
+- LGPD data export and deletion endpoints for customers (buyers of a store) do not exist yet; a whole company is deleted by the platform admin (see [Tenant deletion](#tenant-deletion-lgpd-erasure-of-a-company)).
 - Delivery of AI turns is at-least-once (see the queue notes above): a crash between sending a WhatsApp reply and recording it
   can repeat that reply. Dead jobs need a person (the staff alert says so); there is no dashboard view of the queue yet.
 - Redis (rate limiting) was verified against a fake (the Lua script runs on an in-process Redis implementation), not against a live service: run `pnpm run doctor` against a real one before go-live.

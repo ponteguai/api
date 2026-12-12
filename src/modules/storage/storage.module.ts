@@ -10,11 +10,13 @@ import { IdentityModule } from '../identity/identity.module';
 import { STORE_REPOSITORY, type StoreRepository } from '../tenancy/application/ports';
 import { TenancyModule } from '../tenancy/tenancy.module';
 import { StorageImageReferences } from './application/image-references';
-import { STORAGE_PORT, type StoragePort } from './application/ports';
+import { STORAGE_PORT, TENANT_STORAGE_ERASER, type StoragePort, type TenantStorageEraser } from './application/ports';
 import { CreateStoreUpload } from './application/use-cases';
 import { LocalStorage } from './infrastructure/local-storage';
 import { LocalUploadsController, StoreUploadsController } from './infrastructure/storage.controllers';
+import { SupabaseStorageAdmin } from './infrastructure/supabase-admin';
 import { SupabaseStorage } from './infrastructure/supabase-storage';
+import { LocalTenantStorageEraser, SupabaseTenantStorageEraser } from './infrastructure/tenant-storage-eraser';
 
 const logger = new Logger('Storage');
 
@@ -43,6 +45,21 @@ export function createStorage(env: Env, metrics?: Pick<MetricsService, 'instrume
   return null;
 }
 
+/** What removes a deleted tenant's files; null when no storage is configured (there is nothing to remove). */
+export function createTenantStorageEraser(env: Env, metrics?: Pick<MetricsService, 'instrumentFetch'>): TenantStorageEraser | null {
+  const provider = resolveStorageProvider(env);
+  if (provider === 'supabase') {
+    const admin = new SupabaseStorageAdmin({
+      supabaseUrl: env.SUPABASE_URL!,
+      serviceRoleKey: env.SUPABASE_SERVICE_ROLE_KEY!,
+      ...(metrics ? { fetch: metrics.instrumentFetch('supabase_storage') } : {}),
+    });
+    return new SupabaseTenantStorageEraser(admin, env.STORAGE_BUCKET);
+  }
+  if (provider === 'local') return new LocalTenantStorageEraser(env.STORAGE_LOCAL_DIR);
+  return null;
+}
+
 @Global()
 @Module({
   imports: [IdentityModule, TenancyModule],
@@ -52,6 +69,11 @@ export function createStorage(env: Env, metrics?: Pick<MetricsService, 'instrume
       provide: STORAGE_PORT,
       inject: [ENV, MetricsService],
       useFactory: (env: Env, metrics: MetricsService): StoragePort | null => createStorage(env, metrics),
+    },
+    {
+      provide: TENANT_STORAGE_ERASER,
+      inject: [ENV, MetricsService],
+      useFactory: (env: Env, metrics: MetricsService): TenantStorageEraser | null => createTenantStorageEraser(env, metrics),
     },
     {
       provide: IMAGE_REFERENCES,
@@ -72,6 +94,6 @@ export function createStorage(env: Env, metrics?: Pick<MetricsService, 'instrume
         ),
     },
   ],
-  exports: [IMAGE_REFERENCES, STORAGE_PORT],
+  exports: [IMAGE_REFERENCES, STORAGE_PORT, TENANT_STORAGE_ERASER],
 })
 export class StorageModule {}

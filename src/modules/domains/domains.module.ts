@@ -78,6 +78,6 @@ function buildProvisioner(env: Env, metrics: MetricsService): DomainProvisioner 
         new ResolvePublicCors(runner, directory, env.PLATFORM_DOMAIN ?? null),
     },
   ],
-  exports: [ResolveStorefront, ResolvePublicCors, STOREFRONT_DIRECTORY],
+  exports: [ResolveStorefront, ResolvePublicCors, STOREFRONT_DIRECTORY, DOMAIN_PROVISIONER],
 })
 export class DomainsModule {}

@@ -57,6 +57,8 @@ export const AUDIT_ACTIONS = {
   orderRequestRejected: 'order_request.rejected',
   auditExported: 'audit.exported',
   adminTenantViewed: 'admin.tenant.viewed',
+  adminTenantDeletionRequested: 'admin.tenant.deletion_requested',
+  adminTenantDeleted: 'admin.tenant.deleted',
   adminAiJobRetried: 'admin.ai_job.retried',
   adminRefundResolved: 'admin.refund.resolved',
   adminBillingPlanCreated: 'admin.billing.plan.created',

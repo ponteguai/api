@@ -244,6 +244,7 @@ export class UnsuspendTenant {
     private readonly runner: TenantTransactionRunner,
     private readonly reader: AdminReader,
     private readonly audit: AuditLogger = NO_AUDIT,
+    private readonly deletions: { find(tenantId: string): Promise<{ status: string } | null> } | null = null,
   ) {}
 
   async execute(tenantId: string, input: { reason?: unknown }): Promise<{ id: string; status: TenantStatus }> {
@@ -251,6 +252,8 @@ export class UnsuspendTenant {
     const reason = requireText(input.reason, 'reason', 3, 500);
     return this.runner.runAsSystem(async () => {
       if (!(await this.reader.tenantStatus(tenantId))) throw new NotFoundError('Tenant', tenantId);
+      // A deletion may already have cancelled the subscription and removed files and domains: there is no way back
+      if (await this.deletions?.find(tenantId)) throw new ConflictError('the tenant is being deleted and can no longer be reinstated');
       if (!(await this.reader.unsuspend(tenantId))) throw new ConflictError('the tenant is not suspended');
       await this.audit.record({
         tenantId,

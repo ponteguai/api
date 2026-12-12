@@ -37,6 +37,8 @@ export interface BillingGateway {
   createPortalSession(input: { customerId: string; returnUrl: string }): Promise<{ url: string }>;
   /** Stripe is the source of truth: webhooks only say "something changed", the state is read from here. */
   getSubscription(id: string): Promise<StripeSubscriptionView>;
+  /** Ends the subscription now, without proration credit and without an extra invoice (platform deletion of the tenant). */
+  cancelSubscription(id: string): Promise<void>;
   /** Adds a line to a draft invoice. Throws InvoiceNotEditableError when it is already finalized. */
   addInvoiceItem(input: {
     tenantId: string;

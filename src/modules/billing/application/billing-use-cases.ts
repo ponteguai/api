@@ -371,6 +371,23 @@ export class HandleStripeWebhook {
     return 'reason' in result ? { handled: false, reason: result.reason } : { handled: true };
   }
 
+  /**
+   * Platform deletion of a tenant: ends its Stripe subscription now (no proration credit) and settles the revenue fee earned since
+   * the last renewal through the same final-settlement path a cancellation webhook takes (`final:<subscription>`, idempotent).
+   * Safe to retry. The Stripe customer and its invoices stay in Stripe (fiscal records, collection of the final invoice).
+   */
+  async closeForDeletion(tenantId: string): Promise<'none' | 'canceled'> {
+    return this.runner.run(tenantId, async () => {
+      const subscription = await this.subscriptions.findForUpdate();
+      if (!subscription?.stripeSubscriptionId) return 'none';
+      const view = await this.gateway.getSubscription(subscription.stripeSubscriptionId);
+      if (view.status !== 'canceled' && view.status !== 'incomplete_expired') await this.gateway.cancelSubscription(view.id);
+      const synced = await this.sync(subscription, view.id, this.clock.now());
+      if ('reason' in synced) throw new BusinessRuleError(`the Stripe subscription could not be settled (${synced.reason})`);
+      return 'canceled';
+    });
+  }
+
   /** The plan a Stripe price belongs to, current or retired. A miss refreshes the cache once: the plan may have been created on another instance. */
   private async planOfPrice(priceId: string | null): Promise<Plan | null> {
     if (!priceId) return null;

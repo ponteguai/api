@@ -58,6 +58,7 @@ export const AUDITED_ROUTES: Record<string, readonly AuditAction[]> = {
 
   'POST /v1/admin/tenants/{tenantId}/suspend': [A.tenantSuspended],
   'POST /v1/admin/tenants/{tenantId}/unsuspend': [A.tenantUnsuspended],
+  'POST /v1/admin/tenants/{tenantId}/delete': [A.adminTenantDeletionRequested, A.adminTenantDeleted],
   'POST /v1/admin/ai-jobs/{jobId}/retry': [A.adminAiJobRetried],
   'POST /v1/admin/refunds/{refundId}/resolve': [A.adminRefundResolved],
   'POST /v1/admin/billing/plans': [A.adminBillingPlanCreated],

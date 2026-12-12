@@ -82,7 +82,7 @@ interface Doc {
   body?: z.ZodType;
   query?: z.ZodType;
   /** Success status code; default 200. */
-  status?: 200 | 201 | 204;
+  status?: 200 | 201 | 202 | 204;
   /** JSON Schema of the success body. Omit for 204. */
   response?: Json;
   /** The success body is CSV text, not JSON. */
@@ -579,6 +579,24 @@ function schemas(): Record<string, Json> {
       recentAudit: array(ref('AdminAuditLog')),
     }),
     AdminTenantSuspension: object({ id: uuid, status: enumOf('active', 'suspended') }),
+    AdminTenantDeletion: object({
+      tenantId: uuid,
+      tenantName: { ...text, description: 'Kept after the deletion: the platform-level record of which company was deleted' },
+      requestedBy: { ...text, description: 'Clerk user id of the platform admin who asked' },
+      status: { ...enumOf('running', 'failed', 'completed'), description: '`failed`: a step failed (see `lastError`); `POST .../delete` again resumes from that step' },
+      steps: {
+        ...array(object({ key: enumOf('billing', 'secrets', 'whatsapp', 'domains', 'storage', 'data'), done: bool })),
+        description: 'In order: cancel the Stripe subscription and settle the last revenue fee; delete gateway/carrier credentials and WhatsApp instance tokens; delete the WhatsApp (Evolution) instances; remove the custom domains from Vercel; delete the uploaded files; delete every row of the tenant, its audit entries and the tenant itself (one transaction)',
+      },
+      completedSteps: array(enumOf('billing', 'secrets', 'whatsapp', 'domains', 'storage', 'data')),
+      report: { type: 'object', additionalProperties: { type: ['integer', 'string'] }, description: 'Counts per step (`secrets`, `whatsappInstances`, `customDomains`, `storageObjects`, `rows`, `auditEntries`) and `subscription` (`none`, `canceled`, `billing_not_configured`). No personal data' },
+      lastError: nullable(text),
+      attempts: int,
+      requestedAt: dateTime,
+      updatedAt: dateTime,
+      completedAt: nullable(dateTime),
+      resumable: { ...bool, description: '`failed`, or `running` without progress for 15 minutes (interrupted): `POST .../delete` resumes it' },
+    }),
     AdminAiJob: object({ id: uuid, tenantId: uuid, conversationId: uuid, status: text, attempts: int, maxAttempts: int, lastError: nullable(text), updatedAt: dateTime }),
     AdminDomain: object({ id: uuid, tenantId: uuid, storeId: uuid, hostname: text, status: enumOf('pending', 'active', 'failed'), lastError: nullable(text), updatedAt: dateTime }),
     AdminFeePeriod: object({ id: uuid, tenantId: uuid, kind: enumOf('renewal', 'final'), periodStart: dateTime, periodEnd: dateTime, revenueCents: int, feeCents: int, status: enumOf('invoiced', 'paid', 'waived'), createdAt: dateTime }),
@@ -862,7 +880,19 @@ export const ADMIN_OPERATIONS: Record<string, Doc> = {
     status: 200,
     response: ref('AdminTenantSuspension'),
   },
-  'POST /v1/admin/tenants/{tenantId}/unsuspend': { id: 'adminUnsuspendTenant', tag: 'Admin', summary: 'Reinstate a suspended tenant', body: adminHttp.suspensionBody, response: ref('AdminTenantSuspension'), notes: '`reason` is required. 409 when the tenant is not suspended.' },
+  'POST /v1/admin/tenants/{tenantId}/unsuspend': { id: 'adminUnsuspendTenant', tag: 'Admin', summary: 'Reinstate a suspended tenant', body: adminHttp.suspensionBody, response: ref('AdminTenantSuspension'), notes: '`reason` is required. 409 when the tenant is not suspended, or when its deletion has started (there is no way back).' },
+  'POST /v1/admin/tenants/{tenantId}/delete': {
+    id: 'adminDeleteTenant',
+    tag: 'Admin',
+    summary: 'Delete a tenant and all its data (irreversible)',
+    description:
+      'Also how an LGPD erasure request for a whole company is served. Preconditions: the tenant is **suspended** (422 `business_rule_violation` otherwise) and `confirmName` is its exact name (400 otherwise). Answers **202** with the progress at once; the steps run in the background (follow them with `GET .../deletion`): cancel the Stripe subscription now (no proration credit) and bill the revenue fee earned since the last renewal through the final settlement; delete gateway/carrier credentials and WhatsApp instance tokens; delete the Evolution instances of every channel; remove the custom domains from the Vercel project; delete every uploaded file under the tenant\'s storage prefix; then, in one transaction, every row of the tenant (stores, catalog, customers, orders, payments, refunds, conversations, agents, channels, members, invitations, subscription, fee ledger, usage...), its audit entries and the tenant itself. Clerk users are not deleted (they may belong to other companies): only their memberships. Kept on purpose: the platform-level record (`tenant_deletions`: id, name, who asked, when, counts) and two platform audit entries (`admin.tenant.deletion_requested`, `admin.tenant.deleted`, no tenant id); the Stripe customer and its invoices stay in Stripe. Every step is idempotent: a failed or interrupted deletion is resumed by calling this again (same `confirmName`). The suspension can no longer be lifted once a deletion exists.',
+    body: adminHttp.deleteTenantBody,
+    status: 202,
+    response: ref('AdminTenantDeletion'),
+    notes: '404 unknown tenant; 409 already deleted; while it is running, a repeat returns the current progress without starting a second run.',
+  },
+  'GET /v1/admin/tenants/{tenantId}/deletion': { id: 'adminGetTenantDeletion', tag: 'Admin', summary: 'Progress (or record) of a tenant deletion', response: ref('AdminTenantDeletion'), notes: '404 when no deletion was ever requested for this tenant. Still answers after the tenant is gone (`status: completed`).' },
   'GET /v1/admin/audit-logs': { id: 'adminListAuditLogs', tag: 'Admin', summary: 'Audit log across tenants', description: 'Same filters as the tenant audit log plus `tenantId`.', query: adminHttp.adminAuditQuery, response: list('AdminAuditLog'), paginated: true },
   'GET /v1/admin/ai-jobs': { id: 'adminListAiJobs', tag: 'Admin', summary: 'Dead or failed AI jobs (default `dead`)', query: adminHttp.adminAiJobsQuery, response: list('AdminAiJob'), paginated: true },
   'POST /v1/admin/ai-jobs/{jobId}/retry': { id: 'adminRetryAiJob', tag: 'Admin', summary: 'Queue a dead or failed AI job again', status: 200, response: ref('AdminAiJob'), notes: '404 when the job is not dead/failed; 409 when its conversation already has a queued job.' },
@@ -999,7 +1029,7 @@ export function buildAdminOpenApi(serverUrl: string | null): Json {
     ];
     const responses: Record<string, Json> = {
       [String(status)]: {
-        description: status === 204 ? 'Done' : 'OK',
+        description: status === 204 ? 'Done' : status === 202 ? 'Accepted' : 'OK',
         ...(doc.paginated ? { headers: { 'X-Total-Count': { $ref: '#/components/headers/XTotalCount' } } } : {}),
         ...(doc.csv ? { headers: { 'X-Export-Truncated': { description: '`true` when more rows matched than the export cap', schema: { type: 'string', enum: ['true', 'false'] } } } } : {}),
         ...(doc.response ? { content: { 'application/json': { schema: doc.response } } } : {}),
