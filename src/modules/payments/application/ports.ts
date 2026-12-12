@@ -84,6 +84,8 @@ export interface RefundNotificationContext {
   buyerEmail: string | null;
   storeName: string;
   storeContactEmail: string | null;
+  /** The store's own frontend (its first allowed origin), when it has one: the e-mail links to it. */
+  storeUrl: string | null;
   notifyBuyers: boolean;
   totalCents: number;
   refundedCents: number;

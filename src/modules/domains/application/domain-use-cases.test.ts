@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { ConflictError, GatewayError, NotFoundError } from '../../../shared/domain/errors';
-import type { DomainProvisioner, ProvisionResult, StoreDomainRepository } from './ports';
+import { BusinessRuleError, ConflictError, GatewayError, NotFoundError } from '../../../shared/domain/errors';
+import type { DomainProvisioner, ProvisionResult, StoreDomainRepository, StorefrontDirectory } from './ports';
 import type { StoreDomain } from '../domain/store-domain';
-import { AddStoreDomain, ListStoreDomains, RemoveStoreDomain, VerifyStoreDomain } from './use-cases';
+import { AddStoreDomain, ListStoreDomains, RemoveStoreDomain, ResolveStorefront, VerifyStoreDomain } from './use-cases';
 
 const runner = {
   run: <T>(_t: string, work: () => Promise<T>) => work(),
@@ -17,6 +17,10 @@ const STORE = '00000000-0000-4000-8000-000000000002';
 class MemoryDomains implements StoreDomainRepository {
   readonly rows = new Map<string, StoreDomain>();
   failNextUpdate = false;
+  origins: string[] = [];
+  allowedOrigins(): Promise<string[]> {
+    return Promise.resolve(this.origins);
+  }
   insert(domain: StoreDomain): Promise<void> {
     if ([...this.rows.values()].some((row) => row.hostname === domain.hostname)) return Promise.reject(new ConflictError('in use'));
     this.rows.set(domain.id, domain);
@@ -55,6 +59,35 @@ class ScriptedProvisioner implements DomainProvisioner {
     return Promise.resolve('removed');
   }
 }
+
+describe('ResolveStorefront with an external frontend', () => {
+  const settings = (allowedOrigins: string[]) => ({ description: null, logoUrl: null, primaryColor: null, contactEmail: null, contactPhone: null, allowedOrigins, notifyBuyersOnShipment: true, notifyBuyersOnRefund: true });
+  const resolverFor = (allowedOrigins: string[], customHostname: string | null) => {
+    const store = { tenantId: 't', storeId: 's', slug: 'loja-x', name: 'Loja X', status: 'active' as const, customHostname, settings: settings(allowedOrigins) };
+    const directory: StorefrontDirectory = {
+      findByHostname: () => Promise.resolve(store),
+      findBySlug: () => Promise.resolve({ ...store, matchedSlug: 'loja-x' }),
+      findByAllowedOrigin: () => Promise.resolve(null),
+    };
+    return new ResolveStorefront(runner, directory, 'plat.com');
+  };
+
+  it('points the platform address to the external frontend and drops the custom domain', async () => {
+    const found = await resolverFor(['https://loja.exemplo.com.br', 'https://outra.exemplo.com.br'], 'loja.cliente.com.br').execute({ host: 'plat.com', slug: 'loja-x' });
+    assert.deepEqual([found?.externalFrontendUrl, found?.customDomain], ['https://loja.exemplo.com.br', null]);
+  });
+
+  it('does not serve the store on a custom domain', async () => {
+    assert.equal(await resolverFor(['https://loja.exemplo.com.br'], 'loja.cliente.com.br').execute({ host: 'loja.cliente.com.br' }), null);
+  });
+
+  it('serves a store without allowed origins as before, with or without a custom domain', async () => {
+    const byHost = await resolverFor([], 'loja.cliente.com.br').execute({ host: 'loja.cliente.com.br' });
+    assert.deepEqual([byHost?.slug, byHost?.externalFrontendUrl], ['loja-x', null]);
+    const bySlug = await resolverFor([], 'loja.cliente.com.br').execute({ host: 'plat.com', slug: 'loja-x' });
+    assert.deepEqual([bySlug?.customDomain, bySlug?.externalFrontendUrl], ['loja.cliente.com.br', null]);
+  });
+});
 
 describe('store domain use cases', () => {
   const setup = () => {
@@ -97,6 +130,14 @@ describe('store domain use cases', () => {
     provisioner.next = { providerId: null, status: 'failed', dnsInstructions: [], statusReason: 'This is not a valid domain name for a store' };
     const failed = await add.execute(TENANT, STORE, 'outra.cliente.com.br');
     assert.deepEqual([failed.status, failed.dnsInstructions], ['failed', []]);
+  });
+
+  it('add refuses a custom domain while the store has an external frontend (allowed origins)', async () => {
+    const { add, domains, provisioner } = setup();
+    domains.origins = ['https://loja.exemplo.com.br'];
+    await assert.rejects(add.execute(TENANT, STORE, 'loja.cliente.com.br'), BusinessRuleError);
+    assert.equal(domains.rows.size, 0);
+    assert.deepEqual(provisioner.removed, []);
   });
 
   it('remove releases the hostname at the provider first and keeps the domain when that fails', async () => {

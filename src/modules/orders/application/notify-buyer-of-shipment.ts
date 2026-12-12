@@ -67,6 +67,7 @@ export class NotifyBuyerOfShipment implements ShipmentNotifier {
         trackingUrl: shipment.trackingUrl,
         estimatedDelivery: formatCalendarDate(shipment.estimatedDeliveryDate),
         contactEmail: context.storeContactEmail,
+        storeUrl: context.storeUrl,
         test: context.isTest,
       });
       const result = await this.sender.send({

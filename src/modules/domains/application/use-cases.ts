@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { TenantTransactionRunner } from '../../../shared/application/tenant-transaction-runner.port';
 import { BusinessRuleError, NotFoundError } from '../../../shared/domain/errors';
+import { externalFrontendUrl } from '../../../shared/domain/external-frontend';
 import { assertUuid } from '../../../shared/domain/validation';
 import { classifyHost } from '../domain/host-resolution';
 import { MAX_DOMAINS_PER_STORE, parseCustomHostname, type StoreDomain } from '../domain/store-domain';
@@ -43,6 +44,9 @@ export class AddStoreDomain {
     const hostname = parseCustomHostname(hostnameInput, this.platformDomain);
 
     return this.runner.run(tenantId, async () => {
+      if (externalFrontendUrl(await this.domains.allowedOrigins(storeId))) {
+        throw new BusinessRuleError('a store with an external frontend cannot have a custom domain: remove its allowed origins first');
+      }
       if ((await this.domains.listForStore(storeId)).length >= MAX_DOMAINS_PER_STORE) {
         throw new BusinessRuleError(`a store can have at most ${MAX_DOMAINS_PER_STORE} domains`);
       }
@@ -173,6 +177,8 @@ export interface PublicStorefront {
   customDomain: string | null;
   /** Set when the requested slug is a former one; callers should redirect to this slug. */
   redirectToSlug: string | null;
+  /** The store has its own frontend (its first allowed origin): the storefront shows a notice pointing there instead of the store. */
+  externalFrontendUrl: string | null;
 }
 
 /** Resolves a storefront request (host and/or slug) to a store. Public: returns only public attributes. */
@@ -190,18 +196,21 @@ export class ResolveStorefront {
     return this.runner.runAsSystem(async () => {
       if (target.mode === 'custom_domain') {
         const store = await this.directory.findByHostname(target.hostname);
-        if (!store || store.status !== 'active') return null;
-        return { slug: store.slug, name: store.name, mode: target.mode, customDomain: target.hostname, redirectToSlug: null };
+        // A store with an external frontend is not served on a custom domain, even one registered before it was set
+        if (!store || store.status !== 'active' || externalFrontendUrl(store.settings.allowedOrigins)) return null;
+        return { slug: store.slug, name: store.name, mode: target.mode, customDomain: target.hostname, redirectToSlug: null, externalFrontendUrl: null };
       }
 
       const store = await this.directory.findBySlug(target.slug);
       if (!store || store.status !== 'active') return null;
+      const external = externalFrontendUrl(store.settings.allowedOrigins);
       return {
         slug: store.slug,
         name: store.name,
         mode: target.mode,
-        customDomain: store.customHostname,
+        customDomain: external ? null : store.customHostname,
         redirectToSlug: store.matchedSlug === store.slug ? null : store.slug,
+        externalFrontendUrl: external,
       };
     });
   }

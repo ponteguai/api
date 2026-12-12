@@ -758,7 +758,7 @@ describe('database: RLS and repositories', { skip: url ? false : 'TEST_DATABASE_
       assert.ok(verified.verifiedAt);
 
       const storefront = await resolve().execute({ host: hostname });
-      assert.deepEqual(storefront, { slug: store.slug, name: store.name, mode: 'custom_domain', customDomain: hostname, redirectToSlug: null });
+      assert.deepEqual(storefront, { slug: store.slug, name: store.name, mode: 'custom_domain', customDomain: hostname, redirectToSlug: null, externalFrontendUrl: null });
       assert.ok(!('tenantId' in storefront) && !('storeId' in storefront), 'public responses must not expose internal ids');
 
       const viaPath = await resolve().execute({ host: PLATFORM, slug: store.slug });
@@ -770,6 +770,29 @@ describe('database: RLS and repositories', { skip: url ? false : 'TEST_DATABASE_
       await new RemoveStoreDomain(db, domainsRepo(), provisioner).execute(tenant.id, store.id, added.id);
       assert.equal(await resolve().execute({ host: hostname }), null);
       assert.ok(!vercel.domains.has(hostname), 'the hostname was detached from the Vercel project');
+    });
+
+    it('a store has either an external frontend (allowed origins) or a custom domain, never both', async () => {
+      const tenant = await createTenant('Exclusive Co');
+      const store = await createStore(tenant.id);
+      const update = new UpdateStore(db, new DrizzleStoreRepository(db));
+      const origins = ['https://loja.exemplo.com.br'];
+
+      await update.execute(tenant.id, store.id, { allowedOrigins: origins });
+      await assert.rejects(addDomain().execute(tenant.id, store.id, host()), BusinessRuleError, 'no custom domain with an external frontend');
+      assert.deepEqual(await resolve().execute({ host: PLATFORM, slug: store.slug }).then((found) => [found?.externalFrontendUrl, found?.customDomain]), [origins[0], null]);
+
+      await update.execute(tenant.id, store.id, { allowedOrigins: [] });
+      const hostname = host();
+      const added = await addDomain().execute(tenant.id, store.id, hostname);
+      await assert.rejects(update.execute(tenant.id, store.id, { allowedOrigins: origins }), BusinessRuleError, 'no external frontend with a custom domain');
+
+      // A domain that was active before the origin was set (legacy data) stops serving the store
+      vercel.dnsConfigured.add(hostname);
+      await verifyDomain().execute(tenant.id, store.id, added.id);
+      assert.equal((await resolve().execute({ host: hostname }))?.slug, store.slug);
+      await db.run(tenant.id, () => db.tx.execute(sql`update stores set allowed_origins = array[${origins[0]!}]::text[] where id = ${store.id}`));
+      assert.equal(await resolve().execute({ host: hostname }), null);
     });
 
     it('keeps the domain (and the Vercel attachment) when Vercel cannot release it, so it can be removed again', async () => {
@@ -825,7 +848,7 @@ describe('database: RLS and repositories', { skip: url ? false : 'TEST_DATABASE_
       assert.equal(renamed.slug, newSlug);
 
       assert.deepEqual(await resolve().execute({ host: PLATFORM, slug: oldSlug }), {
-        slug: newSlug, name: 'Loja Renomeada', mode: 'path', customDomain: null, redirectToSlug: newSlug,
+        slug: newSlug, name: 'Loja Renomeada', mode: 'path', customDomain: null, redirectToSlug: newSlug, externalFrontendUrl: null,
       });
       assert.equal((await resolve().execute({ host: PLATFORM, slug: newSlug }))?.redirectToSlug, null);
 
@@ -2023,11 +2046,12 @@ describe('database: RLS and repositories', { skip: url ? false : 'TEST_DATABASE_
         contactPhone: '+55 45 99999-0000',
         customDomain: null,
         redirectToSlug: null,
+        externalFrontendUrl: 'https://vitrine.example.com',
         theme: null,
         testMode: false,
         onlinePayments: false,
       });
-      assert.ok(!JSON.stringify(profile).includes(tenant.id) && !JSON.stringify(profile).includes('vitrine.example.com'));
+      assert.ok(!JSON.stringify(profile).includes(tenant.id) && !('allowedOrigins' in profile), 'the allowed origins list stays private: only the first one is public, as the external frontend');
 
       const renamed = `novo-${randomUUID().slice(0, 6)}`;
       await storeSettings(tenant.id, store.id, { slug: renamed });

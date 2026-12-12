@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { TenantTransactionRunner } from '../../../shared/application/tenant-transaction-runner.port';
 import type { EntitlementChecker } from '../../../shared/application/entitlements.port';
 import { NO_OWN_IMAGES, type ImageReferences } from '../../../shared/application/image-references.port';
-import { NotFoundError, ValidationError } from '../../../shared/domain/errors';
+import { BusinessRuleError, NotFoundError, ValidationError } from '../../../shared/domain/errors';
 import { assertUuid, requireText } from '../../../shared/domain/validation';
 import { AUDIT_ACTIONS, changedFields, fieldChanges } from '../../audit/domain/audit';
 import { NO_AUDIT, type AuditLogger } from '../../audit/application/audit';
@@ -83,6 +83,9 @@ export class UpdateStore {
         slug: input.slug === undefined ? store.slug : normalizeSlug(input.slug),
         status: (input.status as Store['status'] | undefined) ?? store.status,
       };
+      if (input.allowedOrigins !== undefined && updated.allowedOrigins.length > 0 && (await this.stores.hasDomains(storeId))) {
+        throw new BusinessRuleError('a store with a custom domain cannot have an external frontend: remove its custom domains first');
+      }
       await this.stores.update(updated);
       const fields = changedFields(store, updated, STORE_FIELDS);
       if (fields.length > 0) {

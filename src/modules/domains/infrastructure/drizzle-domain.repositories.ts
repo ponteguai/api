@@ -70,6 +70,11 @@ export class DrizzleStoreDomainRepository implements StoreDomainRepository {
     return rows.map(toDomain);
   }
 
+  async allowedOrigins(storeId: string): Promise<string[]> {
+    const [row] = await this.db.tx.select({ origins: schema.stores.allowedOrigins }).from(schema.stores).where(eq(schema.stores.id, storeId));
+    return row?.origins ?? [];
+  }
+
   async delete(id: string): Promise<void> {
     await this.db.tx.delete(schema.storeDomains).where(eq(schema.storeDomains.id, id));
   }

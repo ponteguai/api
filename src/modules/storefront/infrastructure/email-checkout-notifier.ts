@@ -50,6 +50,7 @@ export class EmailCheckoutNotifier implements CheckoutNotifier {
               })),
               total: formatBrl(info.totalCents),
               paymentUrl: info.checkoutUrl,
+              storeUrl: info.storeUrl,
               test: info.test,
             });
             const result = await this.sender.send({

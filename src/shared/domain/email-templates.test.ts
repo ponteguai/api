@@ -53,6 +53,22 @@ describe('renderOrderConfirmation', () => {
     assert.ok(email.text.includes('Entraremos em contato'));
     assert.ok(!email.html.includes('Pagar agora'));
   });
+
+  it('links to the store\'s own frontend only when it has one (confirmation, shipment, refund)', () => {
+    const shipment = { event: 'shipped' as const, storeName: 'Loja', reference: 'X', buyerName: null, items: [], carrier: null, trackingCode: null, trackingUrl: null, estimatedDelivery: null, contactEmail: null };
+    const refund = { storeName: 'Loja', reference: 'X', buyerName: null, amount: 'R$ 1,00', full: true, contactEmail: null };
+    const emails = (storeUrl: string | null) => [
+      renderOrderConfirmation({ storeName: 'Loja', reference: 'X', lines, total: 'R$ 51,00', paymentUrl: null, storeUrl }),
+      renderShipmentUpdate({ ...shipment, storeUrl }),
+      renderRefundSucceeded({ ...refund, storeUrl }),
+    ];
+    for (const email of emails('https://loja.exemplo.com.br')) {
+      assert.ok(email.html.includes('href="https://loja.exemplo.com.br/"') && email.html.includes('Ir para a loja'));
+      assert.ok(email.text.includes('Ir para a loja: https://loja.exemplo.com.br/'));
+    }
+    for (const email of emails(null)) assert.ok(!email.html.includes('Ir para a loja') && !email.text.includes('Ir para a loja'));
+    for (const email of emails('javascript:alert(1)')) assert.ok(!email.html.includes('javascript:'));
+  });
 });
 
 describe('renderStaffAlert', () => {

@@ -30,6 +30,8 @@ export interface ShipmentNotificationContext {
   storeName: string;
   /** Replies from the buyer go here. */
   storeContactEmail: string | null;
+  /** The store's own frontend (its first allowed origin), when it has one: the e-mail links to it. */
+  storeUrl: string | null;
   notifyBuyers: boolean;
   /** The order was placed in test mode: the e-mail is marked as a test. */
   isTest: boolean;

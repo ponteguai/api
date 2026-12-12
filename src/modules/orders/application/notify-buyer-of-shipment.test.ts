@@ -51,6 +51,7 @@ const context = (overrides: Partial<ShipmentNotificationContext> = {}): Shipment
   buyerEmail: BUYER_EMAIL,
   storeName: 'Loja do Paraguai',
   storeContactEmail: 'contato@loja.com.br',
+  storeUrl: null,
   notifyBuyers: true,
   isTest: false,
   ...overrides,

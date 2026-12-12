@@ -31,7 +31,7 @@
           "Store"
         ],
         "summary": "Find the store behind a slug or host",
-        "description": "Pass `slug` for `<platform>/<slug>` addressing, or `host` (the visitor's Host header) for custom domains. Hosts under the platform domain (`<anything>.<platform>`) are not stores and answer 404. When the slug is a former one, `redirectToSlug` holds the current slug. The answer depends only on the `host` and `slug` query parameters, so any cache keyed on the full URL is safe. Advisory cache headers for CDNs: found `Cache-Control: public, max-age=0, s-maxage=30, stale-while-revalidate=30`, not found `max-age=0, s-maxage=10`.",
+        "description": "Pass `slug` for `<platform>/<slug>` addressing, or `host` (the visitor's Host header) for custom domains. Hosts under the platform domain (`<anything>.<platform>`) are not stores and answer 404. When the slug is a former one, `redirectToSlug` holds the current slug. A store with its own frontend (`externalFrontendUrl` is set) has no custom domain: a host lookup answers 404 and storefronts must not render the store, only point visitors to that address. only on the `host` and `slug` query parameters, so any cache keyed on the full URL is safe. Advisory cache headers for CDNs: found `Cache-Control: public, max-age=0, s-maxage=30, stale-while-revalidate=30`, not found `max-age=0, s-maxage=10`.",
         "parameters": [
           {
             "name": "slug",
@@ -845,7 +845,8 @@
           "name",
           "mode",
           "customDomain",
-          "redirectToSlug"
+          "redirectToSlug",
+          "externalFrontendUrl"
         ],
         "properties": {
           "slug": {
@@ -873,6 +874,14 @@
               "string",
               "null"
             ]
+          },
+          "externalFrontendUrl": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uri",
+            "description": "The store has its own frontend (its first allowed origin). Do not render the store: show a notice with a link to this address instead. Null: the store is served by the storefront."
           }
         }
       },
@@ -888,6 +897,7 @@
           "contactPhone",
           "customDomain",
           "redirectToSlug",
+          "externalFrontendUrl",
           "theme",
           "testMode",
           "onlinePayments"
@@ -944,6 +954,14 @@
               "string",
               "null"
             ]
+          },
+          "externalFrontendUrl": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uri",
+            "description": "The store has its own frontend (its first allowed origin). Do not render the store: show a notice with a link to this address instead. Null: the store is served by the storefront."
           },
           "theme": {
             "oneOf": [

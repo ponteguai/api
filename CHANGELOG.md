@@ -3,6 +3,19 @@
 All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [SemVer](https://semver.org/).
 
+## [0.5.0] - 2026-12-12
+
+No migrations, no new environment variables.
+
+### Added
+
+- **`externalFrontendUrl`** in the public store resolve and store profile answers (`GET /v1/public/resolve`, `GET /v1/public/stores/:slug`): the store's own frontend, i.e. the first of its allowed origins, or null. Storefronts must not render such a store, only point visitors to that address.
+- Buyer e-mails (order confirmation, shipment, refund) of a store with an external frontend get an "Ir para a loja" button to that address.
+
+### Changed
+
+- **A store has either an external frontend (allowed origins) or a custom domain, never both.** Adding a custom domain to a store with allowed origins, or setting allowed origins on a store with a custom domain, is refused with a `422` business-rule error (clearing the origins, or removing the domains, is always allowed). A host lookup (`resolve?host=`) of a store with allowed origins answers `404` even for a domain registered before, and a path lookup returns `customDomain: null`.
+
 ## [0.4.0] - 2026-12-11
 
 Deploy: four migrations run before this version starts (automatically through `deploy.yml`): `0003_plan_grants.sql`,

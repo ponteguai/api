@@ -61,6 +61,7 @@ export class NotifyBuyerOfRefund implements RefundNotifier {
         amount: formatBrl(refund.amountCents),
         full: context.refundedCents >= context.totalCents,
         contactEmail: context.storeContactEmail,
+        storeUrl: context.storeUrl,
         test: context.isTest,
       });
       const result = await this.sender.send({

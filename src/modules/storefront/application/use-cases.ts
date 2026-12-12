@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { SecretVault } from '../../../shared/application/secret-vault.port';
 import type { TenantTransactionRunner } from '../../../shared/application/tenant-transaction-runner.port';
 import { BusinessRuleError, GatewayError, NotFoundError, ValidationError } from '../../../shared/domain/errors';
+import { externalFrontendUrl } from '../../../shared/domain/external-frontend';
 import type { Page } from '../../../shared/domain/pagination';
 import { assertCents, assertUuid, isUuid } from '../../../shared/domain/validation';
 import { newCustomer } from '../../customers/domain/customer';
@@ -56,6 +57,8 @@ export interface LocatedStore {
   slug: string;
   name: string;
   contactEmail: string | null;
+  /** The store's own frontend (its first allowed origin), when it has one. */
+  externalFrontendUrl: string | null;
 }
 
 /** Finds the store behind a public slug. Anything unknown, malformed or suspended is simply "not found". */
@@ -74,7 +77,7 @@ export class StoreLocator {
     }
     const store = await this.runner.runAsSystem(() => this.directory.findBySlug(slug));
     if (!store || store.status !== 'active') throw new NotFoundError('Store');
-    return { tenantId: store.tenantId, storeId: store.storeId, slug: store.slug, name: store.name, contactEmail: store.settings.contactEmail };
+    return { tenantId: store.tenantId, storeId: store.storeId, slug: store.slug, name: store.name, contactEmail: store.settings.contactEmail, externalFrontendUrl: externalFrontendUrl(store.settings.allowedOrigins) };
   }
 }
 
@@ -90,6 +93,11 @@ export interface PublicStoreProfile {
   customDomain: string | null;
   /** Set when the requested slug is a former one; callers should redirect to this slug. */
   redirectToSlug: string | null;
+  /**
+   * The store has its own frontend (its first allowed origin). Storefronts should not render the store: point visitors
+   * to this address instead.
+   */
+  externalFrontendUrl: string | null;
   /** Custom design chosen by the owner (null: the storefront uses its default look). */
   theme: StoreTheme | null;
   /** The store's payment gateway uses a sandbox key: orders are test orders and no real payment happens. Storefronts should say so. */
@@ -126,8 +134,9 @@ export class GetPublicStore {
       primaryColor,
       contactEmail,
       contactPhone,
-      customDomain: store.customHostname,
+      customDomain: externalFrontendUrl(store.settings.allowedOrigins) ? null : store.customHostname,
       redirectToSlug: store.matchedSlug === store.slug ? null : store.slug,
+      externalFrontendUrl: externalFrontendUrl(store.settings.allowedOrigins),
       theme: tryParseStoreTheme(store.theme),
       testMode: store.paymentsMode === 'test',
       onlinePayments: store.paymentsMode === 'test' || store.paymentsMode === 'live',
@@ -461,6 +470,7 @@ export class StorefrontCheckout {
         tenantId: store.tenantId,
         storeName: store.name,
         storeContactEmail: store.contactEmail,
+        storeUrl: store.externalFrontendUrl,
         reference: placed.snapshot.id.slice(0, 8).toUpperCase(),
         customer: {
           name: typeof input.customer.name === 'string' ? input.customer.name.trim() : 'Cliente',

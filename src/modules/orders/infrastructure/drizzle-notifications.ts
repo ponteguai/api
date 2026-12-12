@@ -1,5 +1,6 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { and, eq } from 'drizzle-orm';
+import { externalFrontendUrl } from '../../../shared/domain/external-frontend';
 import * as schema from '../../../shared/infrastructure/persistence/schema';
 import { TenantDatabase } from '../../../shared/infrastructure/persistence/tenant-database';
 import type {
@@ -24,6 +25,7 @@ export class DrizzleShipmentNotificationReader implements ShipmentNotificationRe
         buyerEmail: schema.customers.email,
         storeName: schema.stores.name,
         storeContactEmail: schema.stores.contactEmail,
+        allowedOrigins: schema.stores.allowedOrigins,
         notifyBuyers: schema.stores.notifyBuyersOnShipment,
         isTest: schema.orders.isTest,
       })
@@ -40,6 +42,7 @@ export class DrizzleShipmentNotificationReader implements ShipmentNotificationRe
       buyerEmail: row.buyerEmail,
       storeName: row.storeName,
       storeContactEmail: row.storeContactEmail,
+      storeUrl: externalFrontendUrl(row.allowedOrigins),
       notifyBuyers: row.notifyBuyers,
       isTest: row.isTest,
     };

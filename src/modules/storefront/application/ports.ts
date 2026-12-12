@@ -73,6 +73,8 @@ export interface CheckoutNotifier {
     storeName: string;
     /** The store's contact: where the buyer's replies to the confirmation e-mail should go. */
     storeContactEmail: string | null;
+    /** The store's own frontend, when it has one: the confirmation e-mail links to it. */
+    storeUrl: string | null;
     reference: string;
     customer: { name: string; email: string | null; phone: string | null };
     items: { description: string; quantity: number; unitPriceCents: number }[];
