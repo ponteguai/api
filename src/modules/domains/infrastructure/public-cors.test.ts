@@ -16,7 +16,7 @@ const runner = {
   runAsSystem: <T>(work: () => Promise<T>) => work(),
 };
 
-const SETTINGS = { description: null, logoUrl: null, primaryColor: null, contactEmail: null, contactPhone: null, allowedOrigins: [] as string[], notifyBuyersOnShipment: true, notifyBuyersOnRefund: true };
+const SETTINGS = { description: null, logoUrl: null, primaryColor: null, contactEmail: null, contactPhone: null, allowedOrigins: [] as string[], notifyBuyersOnShipment: true, notifyBuyersOnRefund: true, notifyBuyersWhatsappOnOrder: false, notifyBuyersWhatsappOnShipment: false, notifyBuyersWhatsappOnRefund: false };
 const STORE: ResolvedStore = { tenantId: 't1', storeId: 's1', slug: 'loja-x', name: 'Loja X', status: 'active', customHostname: 'loja.cliente.com.br', settings: { ...SETTINGS, allowedOrigins: ['https://vitrine.vercel.app'] } };
 const OTHER: ResolvedStore = { tenantId: 't2', storeId: 's2', slug: 'outra', name: 'Outra', status: 'active', customHostname: null, settings: SETTINGS };
 const SUSPENDED: ResolvedStore = { tenantId: 't3', storeId: 's3', slug: 'parada', name: 'Parada', status: 'suspended', customHostname: null, settings: SETTINGS };

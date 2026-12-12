@@ -5,7 +5,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); ver
 
 ## [0.5.0] - 2026-12-12
 
-Deploy: one migration runs before this version starts (automatically through `deploy.yml`): `0007_remove_ai_design.sql` (drops the `design_runs` table and the `designRunsPerMonth` key of the plan limits, constraint included). The environment variables `DESIGN_LLM_MODEL` and `DESIGN_AI_PER_HOUR` are no longer read (the startup warns when they are set); `LLM_API_KEY`, `LLM_API_URL` and `LLM_MODEL` now serve the WhatsApp agents only. Dashboard 0.4.0 must ship with this version (it no longer sends or reads the design limit).
+Deploy: two migrations run before this version starts (automatically through `deploy.yml`): `0007_remove_ai_design.sql` (drops the `design_runs` table and the `designRunsPerMonth` key of the plan limits, constraint included) and `0008_whatsapp_buyer_notifications.sql` (three `stores` switches, default off, and the notification ledger's new kinds and outcomes; additive). The environment variables `DESIGN_LLM_MODEL` and `DESIGN_AI_PER_HOUR` are no longer read (the startup warns when they are set); `LLM_API_KEY`, `LLM_API_URL` and `LLM_MODEL` now serve the WhatsApp agents only. Dashboard 0.4.0 must ship with this version (it no longer sends or reads the design limit, and it has the WhatsApp switches).
+
+### Added (buyer WhatsApp notifications)
+
+- **WhatsApp messages to buyers, per store**, like the e-mails: `notifyBuyersWhatsappOnOrder`, `notifyBuyersWhatsappOnShipment` and `notifyBuyersWhatsappOnRefund` in `GET/PATCH /v1/stores/:id` (also in the admin OpenAPI and the authenticated MCP `update_store_settings`), all off by default. When on, the buyer gets the order summary (with the payment link), the shipment status (with the tracking code and link) or the refund, at the order customer's phone, through the store's connected WhatsApp channel; nothing is sent without a phone or a connected channel. One message per event (shipments and refunds are recorded in the notification ledger under their own kinds, with the outcomes `skipped_no_phone` and `skipped_no_channel`), never retried, never failing the request, and never stored as a conversation message.
+- Internal: the channels, the Evolution gateway and the instances' credentials moved to a `MessagingModule` that the assistant, orders, payments and storefront modules import (`BUYER_WHATSAPP`).
 
 ### Removed
 

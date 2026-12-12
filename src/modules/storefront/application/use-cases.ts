@@ -59,6 +59,8 @@ export interface LocatedStore {
   contactEmail: string | null;
   /** The store's own frontend (its first allowed origin), when it has one. */
   externalFrontendUrl: string | null;
+  /** The store sends a WhatsApp message when an order is received. */
+  notifyWhatsappOnOrder: boolean;
 }
 
 /** Finds the store behind a public slug. Anything unknown, malformed or suspended is simply "not found". */
@@ -77,7 +79,7 @@ export class StoreLocator {
     }
     const store = await this.runner.runAsSystem(() => this.directory.findBySlug(slug));
     if (!store || store.status !== 'active') throw new NotFoundError('Store');
-    return { tenantId: store.tenantId, storeId: store.storeId, slug: store.slug, name: store.name, contactEmail: store.settings.contactEmail, externalFrontendUrl: externalFrontendUrl(store.settings.allowedOrigins) };
+    return { tenantId: store.tenantId, storeId: store.storeId, slug: store.slug, name: store.name, contactEmail: store.settings.contactEmail, externalFrontendUrl: externalFrontendUrl(store.settings.allowedOrigins), notifyWhatsappOnOrder: store.settings.notifyBuyersWhatsappOnOrder };
   }
 }
 
@@ -471,6 +473,8 @@ export class StorefrontCheckout {
         storeName: store.name,
         storeContactEmail: store.contactEmail,
         storeUrl: store.externalFrontendUrl,
+        storeId: store.storeId,
+        notifyWhatsapp: store.notifyWhatsappOnOrder,
         reference: placed.snapshot.id.slice(0, 8).toUpperCase(),
         customer: {
           name: typeof input.customer.name === 'string' ? input.customer.name.trim() : 'Cliente',

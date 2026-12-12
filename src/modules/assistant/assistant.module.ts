@@ -3,7 +3,6 @@ import { randomBytes } from 'node:crypto';
 import { hostname } from 'node:os';
 import { INTEGRATION_STATUS, type IntegrationStatusRecorder } from '../../shared/application/integration-status.port';
 import { STAFF_ALERTS, type StaffAlerts } from '../../shared/application/staff-alerts.port';
-import { SECRET_VAULT, type SecretVault } from '../../shared/application/secret-vault.port';
 import { ENTITLEMENT_CHECKER, type EntitlementChecker } from '../../shared/application/entitlements.port';
 import { TENANT_TRANSACTION_RUNNER, type TenantTransactionRunner } from '../../shared/application/tenant-transaction-runner.port';
 import { ENV, type Env } from '../../shared/infrastructure/config/env';
@@ -23,7 +22,8 @@ import { STORE_REPOSITORY, type StoreRepository } from '../tenancy/application/p
 import { TenancyModule } from '../tenancy/tenancy.module';
 import { AgentToolbox, RunAgentTurn } from './application/agent-runtime';
 import { AiJobWorker } from './application/ai-job-worker';
-import { VaultInstanceTokens, type InstanceTokens } from './application/instance-tokens';
+import { type InstanceTokens, INSTANCE_TOKENS } from './application/instance-tokens';
+import { MessagingModule } from './messaging.module';
 import { HandleEvolutionWebhook } from './application/inbound-use-cases';
 import {
   ApproveOrderRequest,
@@ -72,16 +72,13 @@ import {
 import { DrizzleAiJobQueue, DrizzleAiJobRepository } from './infrastructure/drizzle-ai-job.repository';
 import {
   DrizzleAgentRepository,
-  DrizzleChannelRepository,
   DrizzleConversationRepository,
   DrizzleOrderRequestRepository,
 } from './infrastructure/drizzle-assistant.repositories';
-import { EvolutionGateway, UnavailableMessagingGateway } from './infrastructure/evolution-gateway';
 import { OpenAiCompatibleProvider } from './infrastructure/openai-provider';
 
 type Runner = TenantTransactionRunner;
 const AI_JOB_WORKER = Symbol('AiJobWorker');
-const INSTANCE_TOKENS = Symbol('InstanceTokens');
 const logger = new Logger('Assistant');
 // Never log message contents or phone numbers. Connection failures often have an empty message: keep the class and code.
 const describeError = (error: unknown): string => {
@@ -92,31 +89,12 @@ const describeError = (error: unknown): string => {
 const log = (message: string, error?: unknown) => logger.error(error === undefined ? message : `${message}: ${describeError(error)}`);
 
 @Module({
-  imports: [IdentityModule, StorefrontModule, OrdersModule, CustomersModule, TenancyModule],
+  imports: [IdentityModule, StorefrontModule, OrdersModule, CustomersModule, TenancyModule, MessagingModule],
   controllers: [AgentsController, ChannelsController, ConversationsController, OrderRequestsController, EvolutionWebhookController],
   providers: [
     { provide: AGENT_REPOSITORY, useClass: DrizzleAgentRepository },
-    { provide: CHANNEL_REPOSITORY, useClass: DrizzleChannelRepository },
     { provide: CONVERSATION_REPOSITORY, useClass: DrizzleConversationRepository },
     { provide: ORDER_REQUEST_REPOSITORY, useClass: DrizzleOrderRequestRepository },
-    {
-      provide: MESSAGING_GATEWAY,
-      inject: [ENV, MetricsService, INTEGRATION_STATUS],
-      useFactory: (env: Env, metrics: MetricsService, status: IntegrationStatusRecorder): MessagingGateway =>
-        env.EVOLUTION_API_URL && env.EVOLUTION_API_KEY
-          ? trackIntegration(
-              new EvolutionGateway({
-                baseUrl: env.EVOLUTION_API_URL,
-                apiKey: env.EVOLUTION_API_KEY,
-                instancePrefix: env.EVOLUTION_INSTANCE_PREFIX,
-                fetch: metrics.instrumentFetch('evolution'),
-              }),
-              'evolution',
-              status,
-            )
-          : new UnavailableMessagingGateway(),
-    },
-    { provide: INSTANCE_TOKENS, inject: [SECRET_VAULT], useFactory: (vault: SecretVault): InstanceTokens => new VaultInstanceTokens(vault) },
     {
       provide: LLM_PROVIDER,
       inject: [ENV, MetricsService, INTEGRATION_STATUS],
@@ -267,7 +245,7 @@ const log = (message: string, error?: unknown) => logger.error(error === undefin
       useFactory: (r: Runner, o: OrderRequestRepository, audit: AuditLogger) => new RejectOrderRequest(r, o, undefined, audit),
     },
   ],
-  exports: [ListOrderRequests, GetOrderRequest, ApproveOrderRequest, RejectOrderRequest, MESSAGING_GATEWAY],
+  exports: [ListOrderRequests, GetOrderRequest, ApproveOrderRequest, RejectOrderRequest, MessagingModule],
 })
 export class AssistantModule implements OnApplicationBootstrap, BeforeApplicationShutdown {
   constructor(@Inject(AI_JOB_WORKER) private readonly worker: AiJobWorker | null) {}

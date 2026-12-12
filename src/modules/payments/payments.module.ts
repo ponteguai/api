@@ -1,10 +1,12 @@
 import { Logger, Module } from '@nestjs/common';
+import { BUYER_WHATSAPP, type BuyerWhatsapp } from '../../shared/application/buyer-whatsapp.port';
 import { EMAIL_SENDER, type EmailSender } from '../../shared/application/email-sender.port';
 import { SECRET_VAULT, type SecretVault } from '../../shared/application/secret-vault.port';
 import { TENANT_TRANSACTION_RUNNER, type TenantTransactionRunner } from '../../shared/application/tenant-transaction-runner.port';
 import { ENV, type Env } from '../../shared/infrastructure/config/env';
 import { MetricsService } from '../../shared/infrastructure/observability/metrics';
 import { IdentityModule } from '../identity/identity.module';
+import { MessagingModule } from '../assistant/messaging.module';
 import { ORDER_REPOSITORY, type OrderRepository } from '../orders/application/ports';
 import { NOTIFICATION_LEDGER, type NotificationLedger } from '../orders/application/shipment-notifications';
 import { OrdersModule } from '../orders/orders.module';
@@ -44,7 +46,7 @@ type Runner = TenantTransactionRunner;
 const logger = new Logger('Payments');
 
 @Module({
-  imports: [IdentityModule, OrdersModule],
+  imports: [IdentityModule, OrdersModule, MessagingModule],
   controllers: [PaymentCredentialsController, OrderPaymentsController, OrderRefundsController, PagarmeWebhookController],
   providers: [
     { provide: GATEWAY_CREDENTIAL_REPOSITORY, useClass: DrizzleGatewayCredentialRepository },
@@ -54,9 +56,9 @@ const logger = new Logger('Payments');
     { provide: REFUND_NOTIFICATION_READER, useClass: DrizzleRefundNotificationReader },
     {
       provide: REFUND_NOTIFIER,
-      inject: [TENANT_TRANSACTION_RUNNER, REFUND_NOTIFICATION_READER, NOTIFICATION_LEDGER, EMAIL_SENDER],
-      useFactory: (runner: Runner, reader: RefundNotificationReader, ledger: NotificationLedger, sender: EmailSender): RefundNotifier =>
-        new NotifyBuyerOfRefund(runner, reader, ledger, sender, (message) => logger.warn(message)),
+      inject: [TENANT_TRANSACTION_RUNNER, REFUND_NOTIFICATION_READER, NOTIFICATION_LEDGER, EMAIL_SENDER, BUYER_WHATSAPP],
+      useFactory: (runner: Runner, reader: RefundNotificationReader, ledger: NotificationLedger, sender: EmailSender, whatsapp: BuyerWhatsapp): RefundNotifier =>
+        new NotifyBuyerOfRefund(runner, reader, ledger, sender, (message) => logger.warn(message), whatsapp),
     },
     {
       provide: RefundReconciler,

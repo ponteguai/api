@@ -17,7 +17,7 @@ const runner = {
   runAsUser: <T>(_u: string, work: () => Promise<T>) => work(),
   runAsSystem: <T>(work: () => Promise<T>) => work(),
 };
-const SETTINGS = { description: null, logoUrl: null, primaryColor: null, contactEmail: null, contactPhone: null, allowedOrigins: [] as string[], notifyBuyersOnShipment: true, notifyBuyersOnRefund: true };
+const SETTINGS = { description: null, logoUrl: null, primaryColor: null, contactEmail: null, contactPhone: null, allowedOrigins: [] as string[], notifyBuyersOnShipment: true, notifyBuyersOnRefund: true, notifyBuyersWhatsappOnOrder: false, notifyBuyersWhatsappOnShipment: false, notifyBuyersWhatsappOnRefund: false };
 const store = (slug: string): ResolvedStore => ({ tenantId: 't1', storeId: `s-${slug}`, slug, name: slug, status: 'active', customHostname: null, settings: SETTINGS });
 const directory: StorefrontDirectory = {
   findByHostname: async (hostname) => (hostname === 'loja.cliente.com.br' ? store('loja-x') : null),

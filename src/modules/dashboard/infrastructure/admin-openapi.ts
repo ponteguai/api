@@ -200,6 +200,9 @@ function schemas(): Record<string, Json> {
       allowedOrigins: array(text),
       notifyBuyersOnShipment: { ...bool, description: 'E-mail the buyer when a shipment is shipped, delivered or has a problem' },
       notifyBuyersOnRefund: { ...bool, description: 'E-mail the buyer when a refund of their order succeeded (default true)' },
+      notifyBuyersWhatsappOnOrder: { ...bool, description: 'WhatsApp the buyer when their order is received, with the payment link when there is one (default false). Needs a phone on the order and a connected channel of the store' },
+      notifyBuyersWhatsappOnShipment: { ...bool, description: 'WhatsApp the buyer when a shipment is shipped, delivered or has a problem (default false)' },
+      notifyBuyersWhatsappOnRefund: { ...bool, description: 'WhatsApp the buyer when a refund of their order succeeded (default false)' },
       paymentsMode: { ...enumOf('test', 'live', 'none'), description: 'Mode of the store\'s payment gateway credentials: `test` = a sandbox key (`sk_test_...`), so new orders are test orders (not revenue, not in the platform fee) and the public store says so; `live` = any other key; `none` = no gateway credentials' },
       theme: { description: 'The saved design (see `StoreTheme`), null for the default look' },
       createdAt: dateTime,
@@ -819,7 +822,7 @@ export const ADMIN_OPERATIONS: Record<string, Doc> = {
     tag: 'Stores',
     summary: 'Update a store and its settings',
     description:
-      'Partial update. `logoUrl` accepts any https URL or an image uploaded through `POST /v1/stores/{storeId}/uploads` (which must belong to this tenant). `notifyBuyersOnShipment` and `notifyBuyersOnRefund` turn the buyer e-mails on shipment changes / refunds on or off. Changing `slug` keeps the old one reserved so old links redirect.',
+      'Partial update. `logoUrl` accepts any https URL or an image uploaded through `POST /v1/stores/{storeId}/uploads` (which must belong to this tenant). `notifyBuyersOnShipment` and `notifyBuyersOnRefund` turn the buyer e-mails on shipment changes / refunds on or off; `notifyBuyersWhatsappOnOrder`, `notifyBuyersWhatsappOnShipment` and `notifyBuyersWhatsappOnRefund` (off by default) do the same for WhatsApp messages sent from the store\'s connected channel to the order\'s phone, once per event. Changing `slug` keeps the old one reserved so old links redirect.',
     body: tenancyHttp.updateStoreBody,
     response: ref('Store'),
   },

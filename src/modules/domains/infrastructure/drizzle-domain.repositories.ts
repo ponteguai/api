@@ -146,6 +146,9 @@ export class DrizzleStorefrontDirectory implements StorefrontDirectory {
         allowedOrigins: store.allowedOrigins,
         notifyBuyersOnShipment: store.notifyBuyersOnShipment,
         notifyBuyersOnRefund: store.notifyBuyersOnRefund,
+        notifyBuyersWhatsappOnOrder: store.notifyBuyersWhatsappOnOrder,
+        notifyBuyersWhatsappOnShipment: store.notifyBuyersWhatsappOnShipment,
+        notifyBuyersWhatsappOnRefund: store.notifyBuyersWhatsappOnRefund,
       },
     };
   }

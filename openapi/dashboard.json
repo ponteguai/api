@@ -6758,7 +6758,7 @@
           "Stores"
         ],
         "summary": "Update a store and its settings",
-        "description": "Partial update. `logoUrl` accepts any https URL or an image uploaded through `POST /v1/stores/{storeId}/uploads` (which must belong to this tenant). `notifyBuyersOnShipment` and `notifyBuyersOnRefund` turn the buyer e-mails on shipment changes / refunds on or off. Changing `slug` keeps the old one reserved so old links redirect.",
+        "description": "Partial update. `logoUrl` accepts any https URL or an image uploaded through `POST /v1/stores/{storeId}/uploads` (which must belong to this tenant). `notifyBuyersOnShipment` and `notifyBuyersOnRefund` turn the buyer e-mails on shipment changes / refunds on or off; `notifyBuyersWhatsappOnOrder`, `notifyBuyersWhatsappOnShipment` and `notifyBuyersWhatsappOnRefund` (off by default) do the same for WhatsApp messages sent from the store's connected channel to the order's phone, once per event. Changing `slug` keeps the old one reserved so old links redirect.",
         "parameters": [
           {
             "name": "storeId",
@@ -6830,6 +6830,15 @@
                     "type": "boolean"
                   },
                   "notifyBuyersOnRefund": {
+                    "type": "boolean"
+                  },
+                  "notifyBuyersWhatsappOnOrder": {
+                    "type": "boolean"
+                  },
+                  "notifyBuyersWhatsappOnShipment": {
+                    "type": "boolean"
+                  },
+                  "notifyBuyersWhatsappOnRefund": {
                     "type": "boolean"
                   }
                 },
@@ -8651,6 +8660,9 @@
           "allowedOrigins",
           "notifyBuyersOnShipment",
           "notifyBuyersOnRefund",
+          "notifyBuyersWhatsappOnOrder",
+          "notifyBuyersWhatsappOnShipment",
+          "notifyBuyersWhatsappOnRefund",
           "paymentsMode",
           "theme",
           "createdAt"
@@ -8723,6 +8735,18 @@
           "notifyBuyersOnRefund": {
             "type": "boolean",
             "description": "E-mail the buyer when a refund of their order succeeded (default true)"
+          },
+          "notifyBuyersWhatsappOnOrder": {
+            "type": "boolean",
+            "description": "WhatsApp the buyer when their order is received, with the payment link when there is one (default false). Needs a phone on the order and a connected channel of the store"
+          },
+          "notifyBuyersWhatsappOnShipment": {
+            "type": "boolean",
+            "description": "WhatsApp the buyer when a shipment is shipped, delivered or has a problem (default false)"
+          },
+          "notifyBuyersWhatsappOnRefund": {
+            "type": "boolean",
+            "description": "WhatsApp the buyer when a refund of their order succeeded (default false)"
           },
           "paymentsMode": {
             "type": "string",

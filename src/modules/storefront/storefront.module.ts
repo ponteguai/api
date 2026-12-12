@@ -1,5 +1,6 @@
 import { Logger, Module } from '@nestjs/common';
 import { SECRET_VAULT, type SecretVault } from '../../shared/application/secret-vault.port';
+import { BUYER_WHATSAPP, type BuyerWhatsapp } from '../../shared/application/buyer-whatsapp.port';
 import { EMAIL_SENDER, type EmailSender } from '../../shared/application/email-sender.port';
 import { STAFF_ALERTS, type StaffAlerts } from '../../shared/application/staff-alerts.port';
 import { TENANT_TRANSACTION_RUNNER, type TenantTransactionRunner } from '../../shared/application/tenant-transaction-runner.port';
@@ -9,6 +10,7 @@ import { CustomersModule } from '../customers/customers.module';
 import { STOREFRONT_DIRECTORY, type StorefrontDirectory } from '../domains/application/ports';
 import { DomainsModule } from '../domains/domains.module';
 import { IdentityModule } from '../identity/identity.module';
+import { MessagingModule } from '../assistant/messaging.module';
 import { ORDER_REPOSITORY, type OrderRepository } from '../orders/application/ports';
 import { SHIPMENT_EVENT_REPOSITORY, type ShipmentEventRepository } from '../orders/application/shipment-events';
 import { OrdersModule } from '../orders/orders.module';
@@ -49,16 +51,16 @@ type Runner = TenantTransactionRunner;
 const logger = new Logger('Notifications');
 
 @Module({
-  imports: [IdentityModule, DomainsModule, OrdersModule, PaymentsModule, CustomersModule, TenancyModule],
+  imports: [IdentityModule, DomainsModule, OrdersModule, PaymentsModule, CustomersModule, TenancyModule, MessagingModule],
   controllers: [StoreCatalogController, PublicStorefrontApiController],
   providers: [
     { provide: STORE_CATALOG_REPOSITORY, useClass: DrizzleStoreCatalogRepository },
     { provide: ORDER_ACCESS_REPOSITORY, useClass: DrizzleOrderAccessRepository },
     {
       provide: CHECKOUT_NOTIFIER,
-      inject: [EMAIL_SENDER, STAFF_ALERTS],
-      useFactory: (sender: EmailSender, alerts: StaffAlerts) =>
-        new EmailCheckoutNotifier(sender, alerts, (message) => logger.warn(message)),
+      inject: [EMAIL_SENDER, STAFF_ALERTS, BUYER_WHATSAPP],
+      useFactory: (sender: EmailSender, alerts: StaffAlerts, whatsapp: BuyerWhatsapp) =>
+        new EmailCheckoutNotifier(sender, alerts, (message) => logger.warn(message), whatsapp),
     },
     {
       provide: StoreLocator,

@@ -22,7 +22,19 @@ describe('applyStoreSettings', () => {
       allowedOrigins: ['https://loja.example.com', 'https://outra.example.com:8443'],
       notifyBuyersOnShipment: true,
       notifyBuyersOnRefund: true,
+      notifyBuyersWhatsappOnOrder: false,
+      notifyBuyersWhatsappOnShipment: false,
+      notifyBuyersWhatsappOnRefund: false,
     });
+  });
+
+  it('turns the buyer WhatsApp messages on and off one by one (off by default), and only takes booleans', () => {
+    const keys = ['notifyBuyersWhatsappOnOrder', 'notifyBuyersWhatsappOnShipment', 'notifyBuyersWhatsappOnRefund'] as const;
+    for (const key of keys) assert.equal(EMPTY_STORE_SETTINGS[key], false, `${key} off by default`);
+    const on = applyStoreSettings(EMPTY_STORE_SETTINGS, { notifyBuyersWhatsappOnShipment: true });
+    assert.deepEqual(keys.map((key) => on[key]), [false, true, false]);
+    assert.equal(applyStoreSettings(on, { description: 'x' }).notifyBuyersWhatsappOnShipment, true, 'kept when not sent');
+    for (const key of keys) for (const bad of ['true', 1, null]) assert.throws(() => applyStoreSettings(EMPTY_STORE_SETTINGS, { [key]: bad }), ValidationError);
   });
 
   it('turns buyer refund e-mails on and off, independently of the shipment ones', () => {

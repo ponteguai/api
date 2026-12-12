@@ -35,6 +35,9 @@ export const stores = pgTable('stores', {
   allowedOrigins: text('allowed_origins').array().notNull().default([]),
   notifyBuyersOnShipment: boolean('notify_buyers_on_shipment').notNull().default(true),
   notifyBuyersOnRefund: boolean('notify_buyers_on_refund').notNull().default(true),
+  notifyBuyersWhatsappOnOrder: boolean('notify_buyers_whatsapp_on_order').notNull().default(false),
+  notifyBuyersWhatsappOnShipment: boolean('notify_buyers_whatsapp_on_shipment').notNull().default(false),
+  notifyBuyersWhatsappOnRefund: boolean('notify_buyers_whatsapp_on_refund').notNull().default(false),
   theme: jsonb('theme').$type<unknown>(),
   createdAt: createdAt(),
 });

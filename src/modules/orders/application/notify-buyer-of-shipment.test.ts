@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import type { BuyerWhatsapp, BuyerWhatsappResult } from '../../../shared/application/buyer-whatsapp.port';
 import type { EmailMessage, EmailSender } from '../../../shared/application/email-sender.port';
 import type { TenantTransactionRunner } from '../../../shared/application/tenant-transaction-runner.port';
 import { Order } from '../domain/order';
@@ -22,14 +23,17 @@ const runner: TenantTransactionRunner = {
 
 class FakeLedger implements NotificationLedger {
   entries = new Map<string, LedgerOutcome | 'pending'>();
-  claim({ subjectId, event }: { tenantId: string; subjectId: string; event: string }) {
-    const key = `${subjectId}:${event}`;
+  private key({ subjectId, event, kind = 'shipment_status' }: { subjectId: string; event: string; kind?: string }) {
+    return kind === 'shipment_status' ? `${subjectId}:${event}` : `${kind}:${subjectId}:${event}`;
+  }
+  claim(entry: { tenantId: string; subjectId: string; event: string; kind?: string }) {
+    const key = this.key(entry);
     if (this.entries.has(key)) return Promise.resolve(false);
     this.entries.set(key, 'pending');
     return Promise.resolve(true);
   }
-  settle({ subjectId, event }: { subjectId: string; event: string }, outcome: LedgerOutcome) {
-    this.entries.set(`${subjectId}:${event}`, outcome);
+  settle(entry: { subjectId: string; event: string; kind?: string }, outcome: LedgerOutcome) {
+    this.entries.set(this.key(entry), outcome);
     return Promise.resolve();
   }
 }
@@ -52,6 +56,9 @@ const context = (overrides: Partial<ShipmentNotificationContext> = {}): Shipment
   storeName: 'Loja do Paraguai',
   storeContactEmail: 'contato@loja.com.br',
   storeUrl: null,
+  storeId: '33333333-3333-4333-8333-333333333333',
+  buyerPhone: null,
+  notifyWhatsapp: false,
   notifyBuyers: true,
   isTest: false,
   ...overrides,
@@ -77,14 +84,60 @@ const change = (status: ShipmentChange['shipment']['status'], previousStatus: Sh
   return { tenantId: TENANT, orderId: ORDER, previousStatus, items: [{ description: 'Capinha <script>', quantity: 2 }], shipment: { ...shipment, trackingUrl: shipmentTrackingUrl(shipment) } };
 };
 
-function setup(ctx: ShipmentNotificationContext | null = context()) {
+function setup(ctx: ShipmentNotificationContext | null = context(), whatsappResult: BuyerWhatsappResult = 'sent') {
   const ledger = new FakeLedger();
   const sender = new FakeSender();
   const logs: string[] = [];
+  const whatsappSent: { tenantId: string; storeId: string; phone: string; text: string }[] = [];
+  const whatsapp: BuyerWhatsapp = {
+    send: (message) => {
+      whatsappSent.push(message);
+      return Promise.resolve(whatsappResult);
+    },
+  };
   const reader: ShipmentNotificationReader = { find: () => Promise.resolve(ctx) };
-  const notifier = new NotifyBuyerOfShipment(runner, reader, ledger, sender, (message) => logs.push(message));
-  return { ledger, sender, logs, notifier };
+  const notifier = new NotifyBuyerOfShipment(runner, reader, ledger, sender, (message) => logs.push(message), whatsapp);
+  return { ledger, sender, logs, notifier, whatsappSent };
 }
+
+describe('NotifyBuyerOfShipment: WhatsApp', () => {
+  const on = (overrides: Partial<ShipmentNotificationContext> = {}) => context({ notifyWhatsapp: true, buyerPhone: '(45) 99999-0000', ...overrides });
+
+  it('sends one message per shipment and event through the store\'s channel, apart from the e-mail', async () => {
+    const { notifier, whatsappSent, sender, ledger } = setup(on());
+    await notifier.processWhatsapp(change('posted', 'pending'));
+    await notifier.processWhatsapp(change('posted', 'pending'));
+    assert.equal(whatsappSent.length, 1, 'once per (shipment, event)');
+    assert.deepEqual([whatsappSent[0]!.tenantId, whatsappSent[0]!.storeId, whatsappSent[0]!.phone], [TENANT, '33333333-3333-4333-8333-333333333333', '5545999990000']);
+    assert.match(whatsappSent[0]!.text, /Seu pedido \*9A8B7C6D\* na Loja do Paraguai foi enviado/);
+    assert.equal(ledger.entries.get(`shipment_status_whatsapp:${SHIPMENT}:shipped`), 'sent');
+    assert.equal(sender.sent.length, 0, 'the e-mail is a separate path');
+    await notifier.process(change('posted', 'pending'));
+    assert.equal(sender.sent.length, 1, 'the e-mail still goes out after the WhatsApp claim');
+  });
+
+  it('does nothing, and leaves no trace, when the store has it off', async () => {
+    const { notifier, whatsappSent, ledger } = setup(on({ notifyWhatsapp: false }));
+    await notifier.processWhatsapp(change('posted', 'pending'));
+    assert.equal(whatsappSent.length, 0);
+    assert.equal(ledger.entries.size, 0);
+  });
+
+  it('records a buyer without a usable phone, and a store without a connected channel, as skipped', async () => {
+    const noPhone = setup(on({ buyerPhone: '123' }));
+    await noPhone.notifier.processWhatsapp(change('delivered', 'posted'));
+    assert.equal(noPhone.whatsappSent.length, 0);
+    assert.equal(noPhone.ledger.entries.get(`shipment_status_whatsapp:${SHIPMENT}:delivered`), 'skipped_no_phone');
+
+    const noChannel = setup(on(), 'no_channel');
+    await noChannel.notifier.processWhatsapp(change('posted', 'pending'));
+    assert.equal(noChannel.ledger.entries.get(`shipment_status_whatsapp:${SHIPMENT}:shipped`), 'skipped_no_channel');
+
+    const failed = setup(on(), 'failed');
+    await failed.notifier.processWhatsapp(change('posted', 'pending'));
+    assert.equal(failed.ledger.entries.get(`shipment_status_whatsapp:${SHIPMENT}:shipped`), 'failed');
+  });
+});
 
 describe('NotifyBuyerOfShipment', () => {
   it('marks the e-mail of a test order with [TESTE] and a first line saying so, and leaves live orders alone', async () => {
@@ -184,8 +237,8 @@ describe('NotifyBuyerOfShipment', () => {
     const logs: string[] = [];
     new NotifyBuyerOfShipment(runner, failingReader, broken.ledger, broken.sender, (message) => logs.push(message)).shipmentStatusChanged(change('posted', 'pending'));
     await new Promise((resolve) => setImmediate(resolve));
-    assert.equal(logs.length, 1);
-    assert.ok(!logs[0]!.includes(BUYER_EMAIL));
+    assert.equal(logs.length, 2, 'the e-mail path and the WhatsApp path each report the failure');
+    assert.ok(logs.every((line) => !line.includes(BUYER_EMAIL)));
   });
 
   it('ignores changes that did not change the status', async () => {

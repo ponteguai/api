@@ -154,8 +154,35 @@ describe('shipment e-mails, totals and store settings against a migrated databas
     const shipment = await new UpdateShipment(db, orders(), undefined, exploding).execute(ctx.tenant.id, ctx.order.id, ctx.shipment.id, { status: 'posted' });
     await ctx.settled();
     assert.equal(shipment.status, 'posted');
-    assert.equal(ctx.logs.length, 1);
+    assert.equal(ctx.logs.length, 2, 'the e-mail path and the WhatsApp path each report the failure');
     assert.deepEqual(await ctx.ledger(), []);
+  });
+
+  it('WhatsApp: off by default and persisted when turned on; sends once per event to the order\'s phone, recorded under its own kind', async () => {
+    const ctx = await seed({ buyerEmail: null });
+    const stores = () => new DrizzleStoreRepository(db);
+    const fresh = await new GetStore(db, stores()).execute(ctx.tenant.id, ctx.store.id);
+    assert.deepEqual([fresh.notifyBuyersWhatsappOnOrder, fresh.notifyBuyersWhatsappOnShipment, fresh.notifyBuyersWhatsappOnRefund], [false, false, false], 'off by default');
+
+    const messages: { storeId: string; phone: string; text: string }[] = [];
+    const notifier = new NotifyBuyerOfShipment(db, new DrizzleShipmentNotificationReader(db), new DrizzleNotificationLedger(db), ctx.sender, (message) => ctx.logs.push(message), {
+      send: (message) => (messages.push(message), Promise.resolve('sent' as const)),
+    });
+    const change = { tenantId: ctx.tenant.id, orderId: ctx.order.id, shipment: { ...ctx.shipment, status: 'posted' as const }, previousStatus: 'pending' as const, items: [{ description: 'Capinha', quantity: 2 }] };
+
+    await notifier.processWhatsapp(change);
+    assert.equal(messages.length, 0, 'off: nothing is sent and nothing is recorded');
+    assert.deepEqual(await ctx.ledger(), []);
+
+    const on = await new UpdateStore(db, stores()).execute(ctx.tenant.id, ctx.store.id, { notifyBuyersWhatsappOnShipment: true });
+    assert.equal(on.notifyBuyersWhatsappOnShipment, true);
+    assert.equal((await new GetStore(db, stores()).execute(ctx.tenant.id, ctx.store.id)).notifyBuyersWhatsappOnShipment, true, 'persisted');
+
+    await Promise.all([notifier.processWhatsapp(change), notifier.processWhatsapp(change)]);
+    assert.equal(messages.length, 1, 'once per (shipment, event), even when two instances race');
+    assert.deepEqual([messages[0]!.storeId, messages[0]!.phone], [ctx.store.id, '5545999990000']);
+    assert.match(messages[0]!.text, /foi enviado/);
+    assert.deepEqual((await ctx.ledger()).map((row) => [row.kind, row.event, row.outcome]), [['shipment_status_whatsapp', 'shipped', 'sent']]);
   });
 
   it('keeps the ledger tenant-private: another tenant sees nothing and cannot write rows for it', async () => {

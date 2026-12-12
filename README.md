@@ -313,7 +313,7 @@ refundable; several partial refunds are fine until the order total. `GET /orders
   (`failureCode: admin_resolved`, the note becomes `failureMessage`). Only `pending` refunds older than 15 minutes move, once: a finished refund is never changed (same outcome = unchanged replay,
   `Idempotent-Replayed: true`; the opposite = `409`; too young or over the order total = `422`). Audited as `admin.refund.resolved` (actor `platform_admin`) in the tenant's trail. If the gateway later
   reports money that was resolved as `failed`, the webhook reconciler records it as an `external` refund (the gateway's truth wins; nothing terminal is rewritten).
-- **Side effects**: the buyer gets one `refund_succeeded` e-mail (via the notification ledger; store setting `notifyBuyersOnRefund`, default `true`, in `GET/PATCH /stores/:id`);
+- **Side effects**: the buyer gets one `refund_succeeded` e-mail (via the notification ledger; store setting `notifyBuyersOnRefund`, default `true`, in `GET/PATCH /stores/:id`) and, when the store turned on `notifyBuyersWhatsappOnRefund` (default `false`), one WhatsApp message (ledger kind `refund_whatsapp`; see *Buyer WhatsApp notifications*);
   the public order page (`GET /public/orders/:token`) carries `refund: { status: pending|partial|full, refundedCents, pendingCents }` and payment status
   `partially_refunded|refunded`; every step is in the audit log (`order.refund.requested|succeeded|failed`).
 - **Revenue fee**: the base is `sum(total_cents - refunded_cents)` of orders paid in the window, excluding cancelled and fully refunded orders (the dashboard summary uses
@@ -560,6 +560,15 @@ fields, values outside the allowed lists and markup in texts are rejected, and t
 - There is no AI design generation. An owner who wants a fully custom look hands the dashboard's copyable prompt to their own
   AI tool (ChatGPT, Claude, Lovable, ...), which builds a frontend through the public MCP server (`ponteguai-mcp`) against the
   public API; the frontend's address goes in the store's allowed origins (the first one becomes the store's `externalFrontendUrl`).
+
+### Buyer WhatsApp notifications
+
+Next to the buyer e-mails, a store can send **WhatsApp messages to its buyers**: three opt-in switches in `GET/PATCH /stores/:id`, all `false` by default — `notifyBuyersWhatsappOnOrder` (order received, with the payment link when there is one), `notifyBuyersWhatsappOnShipment` (shipped / delivered / problem, with the tracking code and link) and `notifyBuyersWhatsappOnRefund`.
+
+- The message goes to the order customer's `phone` (`toWhatsappNumber`: digits with country code; a bare 10-11 digit number is Brazilian; unusable numbers are skipped) through the store's **connected channel** (`ChannelBuyerWhatsapp`: a plain WhatsApp number before the official Cloud API, oldest first). Without a connected channel nothing is sent. The text is fixed (`whatsapp-templates.ts`, plain text, test orders say so first) and is **not** stored as a conversation message.
+- **Once per event**: shipments and refunds use the notification ledger under their own kinds (`shipment_status_whatsapp`, `refund_whatsapp`), apart from the e-mail ones, with the outcomes `sent`, `failed` (not retried), `skipped_no_phone` and `skipped_no_channel`; a store with the switch off leaves no ledger row. The order-received message is sent once, when the order is created (a retried checkout with the same `Idempotency-Key` does not send it again).
+- Fire and forget like the e-mails: a failure is logged without the number or the text and never fails the request.
+- The sending lives in `MessagingModule` (channels, the Evolution gateway, the instances' credentials, `BUYER_WHATSAPP`), imported by the assistant, orders, payments and storefront modules, so notifying a buyer needs no module cycle.
 
 ### WhatsApp agents
 

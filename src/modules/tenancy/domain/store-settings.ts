@@ -18,6 +18,12 @@ export interface StoreSettings {
   notifyBuyersOnShipment: boolean;
   /** E-mail the buyer when a refund of their order succeeded (only when the order has a buyer e-mail). */
   notifyBuyersOnRefund: boolean;
+  /** WhatsApp the buyer when their order is received (only when the order has a phone and the store has a connected channel). */
+  notifyBuyersWhatsappOnOrder: boolean;
+  /** WhatsApp the buyer when a shipment is shipped, delivered or has a problem. */
+  notifyBuyersWhatsappOnShipment: boolean;
+  /** WhatsApp the buyer when a refund of their order succeeded. */
+  notifyBuyersWhatsappOnRefund: boolean;
 }
 
 export const EMPTY_STORE_SETTINGS: StoreSettings = {
@@ -29,6 +35,10 @@ export const EMPTY_STORE_SETTINGS: StoreSettings = {
   allowedOrigins: [],
   notifyBuyersOnShipment: true,
   notifyBuyersOnRefund: true,
+  // Off until the owner opts in: a WhatsApp message to a buyer comes from the store's own number
+  notifyBuyersWhatsappOnOrder: false,
+  notifyBuyersWhatsappOnShipment: false,
+  notifyBuyersWhatsappOnRefund: false,
 };
 
 export const MAX_ALLOWED_ORIGINS = 10;
@@ -103,6 +113,11 @@ export function applyStoreSettings(current: StoreSettings, input: StoreSettingsI
   if (input.notifyBuyersOnRefund !== undefined) {
     if (typeof input.notifyBuyersOnRefund !== 'boolean') throw new ValidationError('notifyBuyersOnRefund must be true or false');
     next.notifyBuyersOnRefund = input.notifyBuyersOnRefund;
+  }
+  for (const key of ['notifyBuyersWhatsappOnOrder', 'notifyBuyersWhatsappOnShipment', 'notifyBuyersWhatsappOnRefund'] as const) {
+    if (input[key] === undefined) continue;
+    if (typeof input[key] !== 'boolean') throw new ValidationError(`${key} must be true or false`);
+    next[key] = input[key];
   }
   return next;
 }

@@ -35,13 +35,18 @@ export interface ShipmentNotificationContext {
   notifyBuyers: boolean;
   /** The order was placed in test mode: the e-mail is marked as a test. */
   isTest: boolean;
+  storeId: string;
+  /** The buyer's phone as typed, for the WhatsApp message. */
+  buyerPhone: string | null;
+  /** The store sends WhatsApp messages on shipment changes. */
+  notifyWhatsapp: boolean;
 }
 
 export interface ShipmentNotificationReader {
   find(orderId: string): Promise<ShipmentNotificationContext | null>;
 }
 
-export type LedgerOutcome = 'sent' | 'failed' | 'skipped_opt_out' | 'skipped_no_email';
+export type LedgerOutcome = 'sent' | 'failed' | 'skipped_opt_out' | 'skipped_no_email' | 'skipped_no_phone' | 'skipped_no_channel';
 
 export interface NotificationLedger {
   /** Records that (kind, subject, event) is being handled. Returns false when it was already recorded. `kind` defaults to `shipment_status`. */
@@ -49,7 +54,7 @@ export interface NotificationLedger {
   settle(entry: { subjectId: string; event: string; kind?: LedgerKind }, outcome: LedgerOutcome): Promise<void>;
 }
 
-export type LedgerKind = 'shipment_status' | 'refund';
+export type LedgerKind = 'shipment_status' | 'refund' | 'shipment_status_whatsapp' | 'refund_whatsapp';
 
 export const SHIPMENT_NOTIFICATION_READER = Symbol('ShipmentNotificationReader');
 export const NOTIFICATION_LEDGER = Symbol('NotificationLedger');

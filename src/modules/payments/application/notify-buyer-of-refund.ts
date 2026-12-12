@@ -1,7 +1,10 @@
+import { NO_BUYER_WHATSAPP, type BuyerWhatsapp } from '../../../shared/application/buyer-whatsapp.port';
 import type { EmailSender } from '../../../shared/application/email-sender.port';
 import type { TenantTransactionRunner } from '../../../shared/application/tenant-transaction-runner.port';
 import { renderRefundSucceeded } from '../../../shared/domain/email-templates';
 import { formatBrl } from '../../../shared/domain/money';
+import { toWhatsappNumber } from '../../../shared/domain/whatsapp-number';
+import { renderRefundWhatsapp } from '../../../shared/domain/whatsapp-templates';
 import type { NotificationLedger } from '../../orders/application/shipment-notifications';
 import type { RefundNotice, RefundNotificationReader, RefundNotifier } from './ports';
 
@@ -23,12 +26,49 @@ export class NotifyBuyerOfRefund implements RefundNotifier {
     private readonly ledger: NotificationLedger,
     private readonly sender: EmailSender,
     private readonly log: Log,
+    private readonly whatsapp: BuyerWhatsapp = NO_BUYER_WHATSAPP,
   ) {}
 
   refundSucceeded(notice: RefundNotice): void {
     this.process(notice).catch((error: unknown) => {
       this.log(`refund notification failed: ${scrub(error instanceof Error ? error.message : String(error))}`);
     });
+    this.processWhatsapp(notice).catch((error: unknown) => {
+      this.log(`refund WhatsApp notification failed: ${scrub(error instanceof Error ? error.message : String(error))}`);
+    });
+  }
+
+  /** Exposed for tests: resolves when the WhatsApp message has been handled. Recorded once per refund, apart from the e-mail. */
+  async processWhatsapp({ tenantId, orderId, refund }: RefundNotice): Promise<void> {
+    if (refund.status !== 'succeeded') return;
+    const subject = { subjectId: refund.id, event: EVENT, kind: 'refund_whatsapp' as const };
+
+    const prepared = await this.runner.run(tenantId, async () => {
+      const found = await this.reader.find(orderId);
+      // Off stores leave no trace: the switch is opt-in
+      if (!found?.notifyWhatsapp) return null;
+      if (!(await this.ledger.claim({ tenantId, ...subject }))) return null;
+      const phone = toWhatsappNumber(found.buyerPhone);
+      if (!phone) {
+        await this.ledger.settle(subject, 'skipped_no_phone');
+        return null;
+      }
+      return { found, phone };
+    });
+    if (!prepared) return;
+
+    const { found, phone } = prepared;
+    const text = renderRefundWhatsapp({
+      storeName: found.storeName,
+      reference: found.reference,
+      buyerName: found.buyerName,
+      amount: formatBrl(refund.amountCents),
+      full: found.refundedCents >= found.totalCents,
+      storeUrl: found.storeUrl,
+      test: found.isTest,
+    });
+    const result = await this.whatsapp.send({ tenantId, storeId: found.storeId, phone, text });
+    await this.runner.run(tenantId, () => this.ledger.settle(subject, result === 'sent' ? 'sent' : result === 'no_channel' ? 'skipped_no_channel' : 'failed'));
   }
 
   /** Exposed for tests: resolves when the notification has been handled. */
