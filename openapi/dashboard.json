@@ -185,6 +185,78 @@
         ]
       }
     },
+    "/v1/admin/ai-usage": {
+      "get": {
+        "operationId": "adminAiUsage",
+        "tags": [
+          "Admin"
+        ],
+        "summary": "AI usage per tenant for a month, heaviest first, with month totals",
+        "description": "`month` = `YYYY-MM` (default: the current month, Brazil UTC-3; never a future one). AI replies and design runs are the counters the plan allowance uses; `estimatedCostCents` is an **estimate** from assumed unit costs (`unitCostCents`), not a provider bill. `totals` cover every tenant; `items` is the requested page and `X-Total-Count` the number of tenants.",
+        "parameters": [
+          {
+            "name": "month",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 7
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 5
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 9
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "headers": {
+              "X-Total-Count": {
+                "$ref": "#/components/headers/XTotalCount"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminAiUsage"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidInput"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        },
+        "security": [
+          {
+            "clerkBearer": []
+          }
+        ],
+        "x-required-permission": "platform_admin",
+        "x-permission-granted-to": "platform staff: Clerk users with publicMetadata.role = \"admin\" (no x-tenant-id)"
+      }
+    },
     "/v1/admin/audit-logs": {
       "get": {
         "operationId": "adminListAuditLogs",
@@ -1070,6 +1142,99 @@
         "x-audit-actions": [
           "admin.billing.plan.unarchived"
         ]
+      }
+    },
+    "/v1/admin/channels": {
+      "get": {
+        "operationId": "adminListChannels",
+        "tags": [
+          "Admin"
+        ],
+        "summary": "WhatsApp channels of every tenant, the ones needing attention first",
+        "description": "`attentionReasons`: `disconnected` (stored status), `no_agent`, `agent_inactive`, `agent_not_answering` (a contact message of the last 24 h in an agent-handled conversation has had no reply, from the agent or the staff, for more than 15 minutes). Filters: `status`, `attention=true` (only channels needing attention), `q` (tenant, store or channel name, store slug, tenant id). Instance credentials and contact numbers are never returned.",
+        "parameters": [
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 20
+            }
+          },
+          {
+            "name": "attention",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 5
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 100
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 5
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 9
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "headers": {
+              "X-Total-Count": {
+                "$ref": "#/components/headers/XTotalCount"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AdminChannel"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidInput"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        },
+        "security": [
+          {
+            "clerkBearer": []
+          }
+        ],
+        "x-required-permission": "platform_admin",
+        "x-permission-granted-to": "platform staff: Clerk users with publicMetadata.role = \"admin\" (no x-tenant-id)"
       }
     },
     "/v1/admin/domains": {
@@ -10778,6 +10943,365 @@
           "updatedAt": {
             "type": "string",
             "format": "date-time"
+          }
+        }
+      },
+      "AdminChannel": {
+        "type": "object",
+        "required": [
+          "id",
+          "tenant",
+          "store",
+          "name",
+          "integration",
+          "status",
+          "phoneNumber",
+          "createdAt",
+          "agent",
+          "lastInboundAt",
+          "lastOutboundAt",
+          "humanConversations",
+          "unansweredConversations",
+          "attention",
+          "attentionReasons"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "tenant": {
+            "type": "object",
+            "required": [
+              "id",
+              "name"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "name": {
+                "type": "string"
+              }
+            }
+          },
+          "store": {
+            "type": "object",
+            "required": [
+              "id",
+              "name",
+              "slug"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "name": {
+                "type": "string"
+              },
+              "slug": {
+                "type": "string"
+              }
+            }
+          },
+          "name": {
+            "type": "string"
+          },
+          "integration": {
+            "type": "string",
+            "enum": [
+              "baileys",
+              "cloud"
+            ]
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "created",
+              "connecting",
+              "connected",
+              "disconnected"
+            ],
+            "description": "As last stored from the WhatsApp provider's events (not re-checked live)"
+          },
+          "phoneNumber": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The channel's own WhatsApp number, when known. Contact numbers are never listed."
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "agent": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "required": [
+              "id",
+              "name",
+              "active"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "name": {
+                "type": "string"
+              },
+              "active": {
+                "type": "boolean"
+              }
+            }
+          },
+          "lastInboundAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "Last message received from a contact"
+          },
+          "lastOutboundAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "Last message sent by the agent or the staff"
+          },
+          "humanConversations": {
+            "type": "integer",
+            "description": "Conversations waiting for a person (status `human`)"
+          },
+          "unansweredConversations": {
+            "type": "integer",
+            "description": "Agent-handled conversations whose last contact message (last 24 h) has had no reply for more than 15 minutes"
+          },
+          "attention": {
+            "type": "boolean"
+          },
+          "attentionReasons": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "disconnected",
+                "no_agent",
+                "agent_inactive",
+                "agent_not_answering"
+              ]
+            },
+            "description": "Most severe first; empty when the channel is fine"
+          }
+        }
+      },
+      "AdminAiUsageRow": {
+        "type": "object",
+        "required": [
+          "tenant",
+          "plan",
+          "aiReplies",
+          "designRuns",
+          "aiJobs",
+          "estimatedCostCents"
+        ],
+        "properties": {
+          "tenant": {
+            "type": "object",
+            "required": [
+              "id",
+              "name",
+              "status"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "name": {
+                "type": "string"
+              },
+              "status": {
+                "type": "string",
+                "enum": [
+                  "active",
+                  "suspended"
+                ]
+              }
+            }
+          },
+          "plan": {
+            "type": "object",
+            "required": [
+              "key",
+              "name"
+            ],
+            "properties": {
+              "key": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "description": "The tenant's plan today, also for past months (plan history is not kept)"
+          },
+          "aiReplies": {
+            "type": "object",
+            "required": [
+              "used",
+              "limit",
+              "percentUsed"
+            ],
+            "properties": {
+              "used": {
+                "type": "integer"
+              },
+              "limit": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "description": "null = unlimited"
+              },
+              "percentUsed": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "description": "Floored whole percent of the limit; null when unlimited"
+              }
+            }
+          },
+          "designRuns": {
+            "type": "object",
+            "required": [
+              "used",
+              "limit",
+              "percentUsed"
+            ],
+            "properties": {
+              "used": {
+                "type": "integer"
+              },
+              "limit": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "percentUsed": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            }
+          },
+          "aiJobs": {
+            "type": "object",
+            "required": [
+              "dead",
+              "failed"
+            ],
+            "properties": {
+              "dead": {
+                "type": "integer"
+              },
+              "failed": {
+                "type": "integer"
+              }
+            },
+            "description": "AI jobs that ended dead/failed (last updated) in the month"
+          },
+          "estimatedCostCents": {
+            "type": "integer",
+            "description": "ESTIMATE: aiReplies x unitCostCents.aiReply + designRuns x unitCostCents.designRun"
+          }
+        }
+      },
+      "AdminAiUsage": {
+        "type": "object",
+        "required": [
+          "month",
+          "periodStart",
+          "periodEnd",
+          "unitCostCents",
+          "totals",
+          "items"
+        ],
+        "properties": {
+          "month": {
+            "type": "string",
+            "description": "YYYY-MM (Brazil, UTC-3)"
+          },
+          "periodStart": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "periodEnd": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "unitCostCents": {
+            "type": "object",
+            "required": [
+              "aiReply",
+              "designRun"
+            ],
+            "properties": {
+              "aiReply": {
+                "type": "integer"
+              },
+              "designRun": {
+                "type": "integer"
+              }
+            },
+            "description": "Assumed unit costs behind the estimate (BRL cents)"
+          },
+          "totals": {
+            "type": "object",
+            "required": [
+              "tenants",
+              "aiReplies",
+              "designRuns",
+              "aiJobsDead",
+              "aiJobsFailed",
+              "estimatedCostCents"
+            ],
+            "properties": {
+              "tenants": {
+                "type": "integer"
+              },
+              "aiReplies": {
+                "type": "integer"
+              },
+              "designRuns": {
+                "type": "integer"
+              },
+              "aiJobsDead": {
+                "type": "integer"
+              },
+              "aiJobsFailed": {
+                "type": "integer"
+              },
+              "estimatedCostCents": {
+                "type": "integer"
+              }
+            }
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AdminAiUsageRow"
+            }
           }
         }
       },

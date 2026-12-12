@@ -29,8 +29,11 @@ import {
   UnsuspendTenant,
   type AdminReader,
 } from './application/admin';
+import { ADMIN_INSIGHTS_READER, GetAdminAiUsage, ListAdminChannels, type AdminInsightsReader } from './application/admin-insights';
 import { AdminController } from './infrastructure/admin.controller';
+import { AdminInsightsController } from './infrastructure/admin-insights.controller';
 import { AdminPlansController } from './infrastructure/admin-plans.controller';
+import { DrizzleAdminInsightsReader } from './infrastructure/drizzle-admin-insights.reader';
 import { DrizzleAdminReader } from './infrastructure/drizzle-admin.reader';
 import { PlatformAdminGuard } from './infrastructure/platform-admin.guard';
 
@@ -41,10 +44,11 @@ const log = (message: string) => logger.error(message);
 
 @Module({
   imports: [IdentityModule, EntitlementsModule, PaymentsModule],
-  controllers: [AdminController, AdminPlansController],
+  controllers: [AdminController, AdminPlansController, AdminInsightsController],
   providers: [
     PlatformAdminGuard,
     { provide: ADMIN_READER, useClass: DrizzleAdminReader },
+    { provide: ADMIN_INSIGHTS_READER, useClass: DrizzleAdminInsightsReader },
     { provide: GetAdminOverview, inject: [TENANT_TRANSACTION_RUNNER, ADMIN_READER, PLAN_CATALOG], useFactory: (r: Runner, reader: AdminReader, catalog: PlanCatalog) => new GetAdminOverview(r, reader, catalog) },
     { provide: ListAdminTenants, inject: [TENANT_TRANSACTION_RUNNER, ADMIN_READER, PLAN_CATALOG], useFactory: (r: Runner, reader: AdminReader, catalog: PlanCatalog) => new ListAdminTenants(r, reader, catalog) },
     {
@@ -86,6 +90,12 @@ const log = (message: string) => logger.error(message);
     { provide: RetryAdminAiJob, inject: [TENANT_TRANSACTION_RUNNER, ADMIN_READER, AUDIT_LOGGER], useFactory: (r: Runner, reader: AdminReader, audit: AuditLogger) => new RetryAdminAiJob(r, reader, audit) },
     { provide: ListAdminDomains, inject: [TENANT_TRANSACTION_RUNNER, ADMIN_READER], useFactory: (r: Runner, reader: AdminReader) => new ListAdminDomains(r, reader) },
     { provide: ListAdminFeePeriods, inject: [TENANT_TRANSACTION_RUNNER, ADMIN_READER], useFactory: (r: Runner, reader: AdminReader) => new ListAdminFeePeriods(r, reader) },
+    { provide: ListAdminChannels, inject: [TENANT_TRANSACTION_RUNNER, ADMIN_INSIGHTS_READER], useFactory: (r: Runner, reader: AdminInsightsReader) => new ListAdminChannels(r, reader) },
+    {
+      provide: GetAdminAiUsage,
+      inject: [TENANT_TRANSACTION_RUNNER, ADMIN_INSIGHTS_READER, PLAN_CATALOG],
+      useFactory: (r: Runner, reader: AdminInsightsReader, catalog: PlanCatalog) => new GetAdminAiUsage(r, reader, catalog),
+    },
     { provide: ListAdminRefunds, inject: [TENANT_TRANSACTION_RUNNER, ADMIN_READER], useFactory: (r: Runner, reader: AdminReader) => new ListAdminRefunds(r, reader) },
   ],
 })

@@ -34,6 +34,8 @@ import {
   UnsuspendTenant,
 } from '../application/admin';
 import { DrizzleAdminReader } from './drizzle-admin.reader';
+import { GetAdminAiUsage, ListAdminChannels } from '../application/admin-insights';
+import { DrizzleAdminInsightsReader } from './drizzle-admin-insights.reader';
 
 const url = process.env.TEST_DATABASE_URL;
 
@@ -304,6 +306,43 @@ describe('platform admin against a migrated database', { skip: url ? false : 'TE
       await assert.rejects(new RetryAdminAiJob(db, reader, audit).execute(job.id), NotFoundError);
       const trail = await db.run(tenant.id, () => logs.list({ actionPrefix: 'admin.ai_job' }, { limit: 5, offset: 0 }));
       assert.equal(trail[0]?.actorType, 'platform_admin');
+    });
+
+    it('channels and AI usage: tenant-only tables are read in each tenant\'s own scope', async () => {
+      const { tenant, store, name } = await seed();
+      const insights = new DrizzleAdminInsightsReader(db);
+      const created = await new CreateChannel(db, new DrizzleChannelRepository(db), gateway, 'https://api.example.com').execute(tenant.id, { storeId: store.id, name: 'Vendas', integration: 'baileys' });
+      const channelId = created.channel.id;
+      const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000);
+      await db.run(tenant.id, async () => {
+        const [agent] = await db.tx.insert(schema.agents).values({ tenantId: tenant.id, name: 'Ana' }).returning();
+        await db.tx.update(schema.channels).set({ agentId: agent!.id, status: 'connected' }).where(eq(schema.channels.id, channelId));
+        const conversations = new DrizzleConversationRepository(db);
+        const waiting = await conversations.upsertForContact({ tenantId: tenant.id, channelId, contactPhone: '5545900003333', contactName: null, now: new Date() });
+        const human = await conversations.upsertForContact({ tenantId: tenant.id, channelId, contactPhone: '5545900004444', contactName: null, now: new Date() });
+        await db.tx.update(schema.conversations).set({ status: 'human' }).where(eq(schema.conversations.id, human.id));
+        await db.tx.insert(schema.messages).values([
+          { tenantId: tenant.id, conversationId: waiting.id, direction: 'in', sender: 'contact', body: 'oi', createdAt: ago(60) },
+          { tenantId: tenant.id, conversationId: waiting.id, direction: 'out', sender: 'agent', body: 'olá', createdAt: ago(59) },
+          { tenantId: tenant.id, conversationId: waiting.id, direction: 'in', sender: 'contact', body: 'e aí?', createdAt: ago(30) },
+        ]);
+        await db.tx.insert(schema.designRuns).values({ tenantId: tenant.id, storeId: store.id });
+      });
+
+      const channels = await new ListAdminChannels(db, insights).execute({ q: name });
+      assert.equal(channels.total, 1);
+      const row = channels.items[0]!;
+      assert.deepEqual([row.tenant.id, row.store.id, row.agent?.name, row.humanConversations, row.unansweredConversations, row.attentionReasons], [tenant.id, store.id, 'Ana', 1, 1, ['agent_not_answering']]);
+      assert.ok(Math.abs(row.lastInboundAt!.getTime() - ago(30).getTime()) < 60_000);
+      assert.ok(row.lastOutboundAt && row.lastInboundAt && row.lastOutboundAt < row.lastInboundAt);
+      assert.equal(JSON.stringify(row).includes('5545900003333'), false, 'contact numbers never leave');
+      assert.equal((await new ListAdminChannels(db, insights).execute({ q: name, status: 'disconnected' })).total, 0);
+
+      const usage = await new GetAdminAiUsage(db, insights, CATALOG).execute({ limit: '200' });
+      const mine = usage.items.find((item) => item.tenant.id === tenant.id);
+      assert.ok(mine || usage.total > 200);
+      if (mine) assert.deepEqual([mine.aiReplies.used, mine.designRuns.used, mine.estimatedCostCents], [1, 1, 32]);
+      assert.ok(usage.totals.aiReplies >= 1 && usage.totals.designRuns >= 1);
     });
   });
 });
