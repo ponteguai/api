@@ -113,6 +113,7 @@ src/
 | `admin` | The platform owner's back-office API (`/v1/admin`): tenants, suspension, cross-tenant audit log, AI jobs, domains, fee periods, plans, announcements. |
 | `announcements` | Service notices (maintenance, new prices) e-mailed by platform admins to the companies' owners, and the background dispatcher that sends them in batches. |
 | `admin` | The platform owner's back-office API (`/v1/admin`): tenants, suspension and deletion, cross-tenant audit log, AI jobs, domains, fee periods. |
+| `admin` | The platform owner's back-office API (`/v1/admin`): tenants, suspension, cross-tenant audit log, AI jobs, domains, fee periods, platform health. |
 | `mcp` | The authenticated MCP server at `/mcp`: AI clients (Claude, Cursor, VS Code) sign in with OAuth through Clerk and operate a company's shop with its role (see [Authenticated MCP](#authenticated-mcp-oauth-via-clerk)). |
 
 ### E-mail
@@ -919,6 +920,8 @@ rows carry `grantExpiresAt` and the detail the active `planGrant`. The `plan` fi
 | `POST /v1/admin/announcements/:id/preview` | `{ subject, html, text }` exactly as sent; sends nothing |
 | `POST /v1/admin/announcements/:id/test` | sends it (subject `[TESTE] `) only to the calling admin's own e-mail; no delivery is recorded. Audited `admin.announcement.test_sent` |
 | `POST /v1/admin/announcements/:id/send` | `{ expectedRecipients }` (the e-mails the admin confirmed; `409` when the audience changed since): records one pending delivery per address and answers at once with status `sending`; a second call changes nothing (`Idempotent-Replayed: true`). Audited `admin.announcement.send_started` |
+| `GET /v1/admin/health` | platform health (see below): `status` `ok \| degraded \| down` with `reasons`, API version and uptime, migrations applied vs shipped, every integration (configured, details, state, last success / last error), MCP server reachability, AI jobs dead/failed in 24 h with the latest error, failed domains, overdue fee periods |
+| `POST /v1/admin/health/check/:integration` | live check of `llm` (one tiny **paid** model call) or `evolution` (the doctor's harmless request): `{ integration, ok, detail, latencyMs, checkedAt }`, updates its last success / last error; once a minute per integration and process (`429` + `Retry-After`), `404` for other integrations, `422` when not configured |
 
 Plan writes call Stripe first (idempotent), then write the plan, its prices and the audit entry in **one transaction**; if the insert fails after Stripe succeeded, the Stripe ids are logged loudly
 (the orphaned product/price is harmless and can be adopted with `stripePriceId`). See [Billing](#billing-stripe-plans-in-the-database-subscription--revenue-fee) for what each edit means for subscribers.
@@ -934,6 +937,18 @@ bare http(s) links), escaped first; every e-mail ends with "Você recebe este av
 
 Gaps, on purpose: **Stripe webhook failures are not listed**, because the platform only records the events it processed (`webhook_events`), not the ones that failed. Fee periods have no
 `failed` status either, hence `overdue`.
+
+**Platform health** (`GET /v1/admin/health`): a misconfigured provider (e.g. the AI Gateway refusing every call) shows up here instead of only in the logs.
+- **Last success / last error** of the language model (`llm`), the design model (`design_llm`), WhatsApp (`evolution`), e-mail (`email`, the message names the provider) and Stripe
+  (`stripe`) are recorded **in memory by each API process** where the calls happen (the adapters are wrapped by `trackIntegration`, the e-mail providers by `recordEmailOutcomes`): they
+  reset on restart and, with several replicas, each answers with what it saw. Our own refusals (validation, not found, plan limits) are not provider failures. Messages are scrubbed
+  (secrets, e-mail addresses, phone numbers) and cut at ~300 characters. State: `failing` when the last call failed (no success since), `ok`, `unknown` (configured, not called yet),
+  `disabled` (not configured), `down` (checked now and unreachable).
+- Database and Redis come from the readiness probes on every call, migrations are compared with the files of this build, and the public MCP server is asked at
+  `MCP_HEALTH_URL` (default `http://mcp:3100/health`, the compose service; `off` to skip) at most every 30 s; its `version` is shown when its `/health` reports one.
+- `status`: `down` when the database is unreachable or migrations are pending; `degraded` when Redis or the MCP server is unreachable, an integration is `failing`, the health
+  queries failed or AI jobs died in the last 24 h; otherwise `ok`. Configuration is reported as hosts, model ids, provider names and switches, **never secrets**. No paid call
+  is made by this route: the live checks are explicit (`POST .../check/:integration`). Pagar.me is per store (tenant credentials) and is not listed.
 
 **Suspension** (`tenants.status`): the dashboard API answers `403 tenant_suspended` (except `GET /billing`), the storefront, the order pages and the custom domains of its stores
 answer 404 (resolution joins the tenant), checkout is blocked, the AI worker does not claim its jobs (they wait and run again when reinstated), buyer e-mails are skipped and nothing about
@@ -1002,7 +1017,8 @@ Not built (follow-up): a JSON **export** of a tenant's data before deletion (`GE
 - **Health**: `GET /health/live` (and the alias `GET /health`) says the process is up and touches nothing else. `GET /health/ready`
   checks the database (`select 1`, bounded by `HEALTH_CHECK_TIMEOUT_MS`), Redis when configured, and that every migration shipped with
   this build is applied; answers 200/503 with per-check `status`, `latencyMs` and a short `detail` (error code or class: never
-  connection strings). It turns 503 as soon as shutdown begins. Use *ready* for load-balancer routing and *live* for restarts.
+  connection strings). It turns 503 as soon as shutdown begins. Use *ready* for load-balancer routing and *live* for restarts. The platform
+  admin sees a fuller picture (integrations, last errors, versions) at `GET /v1/admin/health` ([Platform admin](#platform-admin-back-office-api)).
 - **Shutdown and crashes**: on SIGTERM/SIGINT the API reports not ready, stops accepting connections and drains in-flight requests,
   stops the AI worker (waiting for running jobs), closes the pool and Redis, flushes Sentry and exits 0; `SHUTDOWN_TIMEOUT_MS` (15 s)
   is the hard limit (exit 1). `unhandledRejection`/`uncaughtException` are logged, reported, flushed and followed by exit 1.

@@ -1,5 +1,9 @@
 import { Logger, Module } from '@nestjs/common';
+import { INTEGRATION_STATUS, type IntegrationStatusRecorder } from '../../shared/application/integration-status.port';
 import { TENANT_TRANSACTION_RUNNER, type TenantTransactionRunner } from '../../shared/application/tenant-transaction-runner.port';
+import { ENV, type Env } from '../../shared/infrastructure/config/env';
+import { APP_VERSION } from '../../shared/infrastructure/config/version';
+import { ReadinessService } from '../../shared/infrastructure/observability/health';
 import { AUDIT_LOGGER, AUDIT_LOG_READER, type AuditLogReader, type AuditLogger } from '../audit/application/audit';
 import { EntitlementsModule } from '../billing/billing.module';
 import { BILLING_GATEWAY, PLAN_CATALOG, PLAN_GRANT_REPOSITORY, PLAN_REPOSITORY, type BillingGateway, type PlanCatalog, type PlanGrantRepository, type PlanRepository } from '../billing/application/ports';
@@ -44,8 +48,22 @@ import { GetTenantPlanGrants, GrantPlan, RevokePlanGrant } from './application/p
 import { AdminController } from './infrastructure/admin.controller';
 import { AdminPlanGrantsController } from './infrastructure/admin-plan-grants.controller';
 import { AdminAnnouncementsController } from './infrastructure/admin-announcements.controller';
+import {
+  CheckIntegration,
+  GetPlatformHealth,
+  HEALTH_SIGNALS_READER,
+  INTEGRATION_PROBES,
+  PLATFORM_HEALTH_SOURCES,
+  type HealthSignalsReader,
+  type IntegrationProbes,
+  type PlatformHealthSources,
+} from './application/admin-health';
+import { AdminController } from './infrastructure/admin.controller';
+import { AdminHealthController } from './infrastructure/admin-health.controller';
 import { AdminPlansController } from './infrastructure/admin-plans.controller';
 import { DrizzleAdminReader } from './infrastructure/drizzle-admin.reader';
+import { DrizzleHealthSignalsReader } from './infrastructure/drizzle-admin-health.reader';
+import { createIntegrationProbes, createPlatformHealthSources } from './infrastructure/health-sources';
 import { PlatformAdminGuard } from './infrastructure/platform-admin.guard';
 
 type Runner = TenantTransactionRunner;
@@ -57,6 +75,8 @@ const deletionLogger = new Logger('TenantDeletion');
 @Module({
   imports: [IdentityModule, EntitlementsModule, PaymentsModule, AnnouncementsModule, BillingModule, AssistantModule, DomainsModule],
   controllers: [AdminController, AdminPlansController, AdminPlanGrantsController, AdminAnnouncementsController],
+  imports: [IdentityModule, EntitlementsModule, PaymentsModule],
+  controllers: [AdminController, AdminPlansController, AdminHealthController],
   providers: [
     PlatformAdminGuard,
     { provide: ADMIN_READER, useClass: DrizzleAdminReader },
@@ -141,6 +161,19 @@ const deletionLogger = new Logger('TenantDeletion');
     { provide: ListAdminDomains, inject: [TENANT_TRANSACTION_RUNNER, ADMIN_READER], useFactory: (r: Runner, reader: AdminReader) => new ListAdminDomains(r, reader) },
     { provide: ListAdminFeePeriods, inject: [TENANT_TRANSACTION_RUNNER, ADMIN_READER], useFactory: (r: Runner, reader: AdminReader) => new ListAdminFeePeriods(r, reader) },
     { provide: ListAdminRefunds, inject: [TENANT_TRANSACTION_RUNNER, ADMIN_READER], useFactory: (r: Runner, reader: AdminReader) => new ListAdminRefunds(r, reader) },
+    { provide: HEALTH_SIGNALS_READER, useClass: DrizzleHealthSignalsReader },
+    {
+      provide: PLATFORM_HEALTH_SOURCES,
+      inject: [ENV, ReadinessService],
+      useFactory: (env: Env, readiness: ReadinessService): PlatformHealthSources => createPlatformHealthSources({ env, readiness, version: APP_VERSION, fetch }),
+    },
+    { provide: INTEGRATION_PROBES, inject: [ENV], useFactory: (env: Env): IntegrationProbes => createIntegrationProbes(env, fetch) },
+    {
+      provide: GetPlatformHealth,
+      inject: [TENANT_TRANSACTION_RUNNER, HEALTH_SIGNALS_READER, PLATFORM_HEALTH_SOURCES, INTEGRATION_STATUS],
+      useFactory: (r: Runner, reader: HealthSignalsReader, sources: PlatformHealthSources, status: IntegrationStatusRecorder) => new GetPlatformHealth(r, reader, sources, status),
+    },
+    { provide: CheckIntegration, inject: [INTEGRATION_PROBES, INTEGRATION_STATUS], useFactory: (probes: IntegrationProbes, status: IntegrationStatusRecorder) => new CheckIntegration(probes, status) },
   ],
 })
 export class AdminModule {}

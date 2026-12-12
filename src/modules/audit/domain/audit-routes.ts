@@ -80,6 +80,7 @@ export const AUDIT_EXEMPT_ROUTES: Record<string, string> = {
   'POST /v1/stores/{storeId}/theme/preview': 'signs a preview link of an unsaved design; nothing is saved',
   'POST /v1/stores/{storeId}/theme/suggest': 'asks the model for suggestions; nothing is saved (publishing is audited)',
   'POST /v1/channels/{channelId}/connect': 'asks the provider for a fresh QR code and refreshes the connection status it reports; no configuration changes',
+  'POST /v1/admin/health/check/{integration}': 'platform admin live check of an integration (one cheap provider call); nothing is saved, only the in-memory last success / last error',
   'PUT /v1/dev-uploads/*key': 'development-only upload target (the signed URL is the authorization)',
   'POST /v1/admin/announcements/{announcementId}/preview': 'renders the e-mail of a saved announcement for display; nothing is sent or saved',
 };

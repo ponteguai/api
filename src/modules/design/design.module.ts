@@ -2,8 +2,10 @@ import { createHmac } from 'node:crypto';
 import { Logger, Module } from '@nestjs/common';
 import { RATE_LIMIT_STORE, type RateLimitStore } from '../../shared/application/rate-limit-store.port';
 import { ENTITLEMENT_CHECKER, type EntitlementChecker } from '../../shared/application/entitlements.port';
+import { INTEGRATION_STATUS, type IntegrationStatusRecorder } from '../../shared/application/integration-status.port';
 import { TENANT_TRANSACTION_RUNNER, type TenantTransactionRunner } from '../../shared/application/tenant-transaction-runner.port';
 import { ENV, type Env } from '../../shared/infrastructure/config/env';
+import { trackIntegration } from '../../shared/infrastructure/observability/integration-status';
 import { MetricsService } from '../../shared/infrastructure/observability/metrics';
 import { RateLimiter } from '../../shared/infrastructure/http/rate-limit';
 import { STOREFRONT_DIRECTORY, type StorefrontDirectory } from '../domains/application/ports';
@@ -37,18 +39,19 @@ const logger = new Logger('Design');
     { provide: THEME_REPOSITORY, useClass: DrizzleThemeRepository },
     {
       provide: DESIGN_MODEL,
-      inject: [ENV, MetricsService],
-      useFactory: (env: Env, metrics: MetricsService): DesignModel | null => {
+      inject: [ENV, MetricsService, INTEGRATION_STATUS],
+      useFactory: (env: Env, metrics: MetricsService, status: IntegrationStatusRecorder): DesignModel | null => {
         if (!env.LLM_API_KEY) {
           logger.log('LLM_API_KEY is not set: AI design suggestions are disabled');
           return null;
         }
-        return new OpenAiDesignModel({
+        const model = new OpenAiDesignModel({
           apiKey: env.LLM_API_KEY,
           baseUrl: env.LLM_API_URL,
           model: env.DESIGN_LLM_MODEL ?? env.LLM_MODEL,
           fetch: metrics.instrumentFetch('llm'),
         });
+        return trackIntegration(model, 'design_llm', status);
       },
     },
     { provide: REFERENCE_READER, useFactory: (): ReferenceReader => new SafeReferenceReader() },
