@@ -5,7 +5,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); ver
 
 ## [0.5.0] - 2026-12-12
 
-No migrations, no new environment variables.
+Deploy: one migration runs before this version starts (automatically through `deploy.yml`): `0007_remove_ai_design.sql` (drops the `design_runs` table and the `designRunsPerMonth` key of the plan limits, constraint included). The environment variables `DESIGN_LLM_MODEL` and `DESIGN_AI_PER_HOUR` are no longer read (the startup warns when they are set); `LLM_API_KEY`, `LLM_API_URL` and `LLM_MODEL` now serve the WhatsApp agents only. Dashboard 0.4.0 must ship with this version (it no longer sends or reads the design limit).
+
+### Removed
+
+- **The AI design generation** (`POST /v1/stores/:id/theme/suggest`, the design model, the reference-site reader, its hourly limiter and the `design_llm` health entry). The theme itself (`GET/PUT /v1/stores/:id/theme`, preview tokens, the public `theme`) stays, as do the authenticated MCP tools that read and publish a design. `GET /v1/stores/:id/theme` returns `{ theme }` without `aiEnabled`.
+- **The `designRunsPerMonth` plan limit** and every design-run counter: plan `limits` have five keys now, `usage` of `GET /v1/billing` and of the admin tenant detail has no `designRuns`, and `GET /v1/admin/ai-usage` has no design-run column, total or unit cost (the estimate is R$ 0,02 per reply). The OpenAPI documents are regenerated.
+- The fake model of the e2e stack (nothing calls a model there any more).
 
 ### Added
 

@@ -15,7 +15,6 @@ export interface StackState {
     /** The frontends are started by their own e2e projects; these are the ports they listen on. */
     storefront: string;
     dashboard: string;
-    llm: string;
     pagarme: string;
     smtpInbox: string;
   };

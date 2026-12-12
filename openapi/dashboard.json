@@ -192,7 +192,7 @@
           "Admin"
         ],
         "summary": "AI usage per tenant for a month, heaviest first, with month totals",
-        "description": "`month` = `YYYY-MM` (default: the current month, Brazil UTC-3; never a future one). AI replies and design runs are the counters the plan allowance uses; `estimatedCostCents` is an **estimate** from assumed unit costs (`unitCostCents`), not a provider bill. `totals` cover every tenant; `items` is the requested page and `X-Total-Count` the number of tenants.",
+        "description": "`month` = `YYYY-MM` (default: the current month, Brazil UTC-3; never a future one). AI replies are the counter the plan allowance uses; `estimatedCostCents` is an **estimate** from assumed unit costs (`unitCostCents`), not a provider bill. `totals` cover every tenant; `items` is the requested page and `X-Total-Count` the number of tenants.",
         "parameters": [
           {
             "name": "month",
@@ -1170,18 +1170,6 @@
                             "type": "null"
                           }
                         ]
-                      },
-                      "designRunsPerMonth": {
-                        "anyOf": [
-                          {
-                            "type": "integer",
-                            "minimum": 0,
-                            "maximum": 1000000
-                          },
-                          {
-                            "type": "null"
-                          }
-                        ]
                       }
                     },
                     "required": [
@@ -1189,8 +1177,7 @@
                       "members",
                       "channels",
                       "agents",
-                      "aiRepliesPerMonth",
-                      "designRunsPerMonth"
+                      "aiRepliesPerMonth"
                     ],
                     "additionalProperties": false
                   },
@@ -1416,18 +1403,6 @@
                             "type": "null"
                           }
                         ]
-                      },
-                      "designRunsPerMonth": {
-                        "anyOf": [
-                          {
-                            "type": "integer",
-                            "minimum": 0,
-                            "maximum": 1000000
-                          },
-                          {
-                            "type": "null"
-                          }
-                        ]
                       }
                     },
                     "required": [
@@ -1435,8 +1410,7 @@
                       "members",
                       "channels",
                       "agents",
-                      "aiRepliesPerMonth",
-                      "designRunsPerMonth"
+                      "aiRepliesPerMonth"
                     ],
                     "additionalProperties": false
                   },
@@ -1852,7 +1826,7 @@
           "Admin"
         ],
         "summary": "Platform health: status with reasons, integrations (configured, last success, last error), versions, migrations, AI job failures",
-        "description": "`status` is `down` when the database is unreachable or migrations of this build are pending, `degraded` when Redis or the MCP server is unreachable, an integration's last call failed or AI jobs died in the last 24 h, `ok` otherwise. Last success / last error of the language model, design model, WhatsApp (Evolution), e-mail and Stripe are kept **in memory by the API process that answers** (they reset on restart; with several replicas each one reports its own). Database and Redis are probed on each call, the MCP server at most every 30 s (`MCP_HEALTH_URL`). No paid call is ever made here. Pagar.me credentials are per store and are not listed.",
+        "description": "`status` is `down` when the database is unreachable or migrations of this build are pending, `degraded` when Redis or the MCP server is unreachable, an integration's last call failed or AI jobs died in the last 24 h, `ok` otherwise. Last success / last error of the language model, WhatsApp (Evolution), e-mail and Stripe are kept **in memory by the API process that answers** (they reset on restart; with several replicas each one reports its own). Database and Redis are probed on each call, the MCP server at most every 30 s (`MCP_HEALTH_URL`). No paid call is ever made here. Pagar.me credentials are per store and are not listed.",
         "responses": {
           "200": {
             "description": "OK",
@@ -7502,7 +7476,7 @@
         "tags": [
           "Design"
         ],
-        "summary": "The saved design and whether AI suggestions are available",
+        "summary": "The saved design",
         "parameters": [
           {
             "name": "storeId",
@@ -7676,87 +7650,6 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ThemePreview"
-                }
-              }
-            }
-          },
-          "400": {
-            "$ref": "#/components/responses/InvalidInput"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "404": {
-            "$ref": "#/components/responses/NotFound"
-          }
-        },
-        "security": [
-          {
-            "clerkBearer": [],
-            "tenantHeader": []
-          }
-        ],
-        "x-required-permission": "stores:manage",
-        "x-permission-granted-to": "owner, admin"
-      }
-    },
-    "/v1/stores/{storeId}/theme/suggest": {
-      "post": {
-        "operationId": "suggestStoreDesign",
-        "tags": [
-          "Design"
-        ],
-        "summary": "Ask the AI for design suggestions",
-        "description": "Up to 3 images (data URLs, 7 MB body limit) or a reference URL. Rate limited per tenant per hour.",
-        "parameters": [
-          {
-            "name": "storeId",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            }
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "properties": {
-                  "prompt": {
-                    "type": "string"
-                  },
-                  "images": {
-                    "type": "array",
-                    "items": {
-                      "type": "string"
-                    }
-                  },
-                  "referenceUrl": {
-                    "type": "string"
-                  },
-                  "count": {
-                    "type": "number"
-                  }
-                },
-                "additionalProperties": false
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ThemeSuggestions"
                 }
               }
             }
@@ -10625,8 +10518,7 @@
               "members",
               "channels",
               "agents",
-              "aiRepliesPerMonth",
-              "designRunsPerMonth"
+              "aiRepliesPerMonth"
             ],
             "properties": {
               "stores": {
@@ -10661,13 +10553,6 @@
                   "null"
                 ],
                 "description": "Messages the AI agents send per calendar month. Once used up, new conversations go to a person (the staff is warned)"
-              },
-              "designRunsPerMonth": {
-                "type": [
-                  "integer",
-                  "null"
-                ],
-                "description": "Successful AI design generations per calendar month"
               }
             }
           },
@@ -10793,8 +10678,7 @@
               "members",
               "channels",
               "agents",
-              "aiReplies",
-              "designRuns"
+              "aiReplies"
             ],
             "properties": {
               "stores": {
@@ -10813,10 +10697,6 @@
               "aiReplies": {
                 "type": "integer",
                 "description": "Messages the AI agents sent in the current month (`monthlyPeriod`)"
-              },
-              "designRuns": {
-                "type": "integer",
-                "description": "AI design generations in the current month (`monthlyPeriod`)"
               }
             }
           },
@@ -10836,7 +10716,7 @@
                 "format": "date-time"
               }
             },
-            "description": "The calendar month (Brazil, UTC-3) the monthly limits `aiRepliesPerMonth` and `designRunsPerMonth` count in"
+            "description": "The calendar month (Brazil, UTC-3) the monthly limit `aiRepliesPerMonth` counts in"
           },
           "upcomingFee": {
             "type": [
@@ -11058,8 +10938,7 @@
       "StoreThemeState": {
         "type": "object",
         "required": [
-          "theme",
-          "aiEnabled"
+          "theme"
         ],
         "properties": {
           "theme": {
@@ -11071,9 +10950,6 @@
                 "type": "null"
               }
             ]
-          },
-          "aiEnabled": {
-            "type": "boolean"
           }
         }
       },
@@ -11789,8 +11665,7 @@
               "members",
               "channels",
               "agents",
-              "aiReplies",
-              "designRuns"
+              "aiReplies"
             ],
             "properties": {
               "stores": {
@@ -11867,25 +11742,6 @@
                 }
               },
               "aiReplies": {
-                "type": "object",
-                "required": [
-                  "used",
-                  "limit"
-                ],
-                "properties": {
-                  "used": {
-                    "type": "integer",
-                    "description": "This calendar month (Brazil, UTC-3)"
-                  },
-                  "limit": {
-                    "type": [
-                      "integer",
-                      "null"
-                    ]
-                  }
-                }
-              },
-              "designRuns": {
                 "type": "object",
                 "required": [
                   "used",
@@ -12453,7 +12309,6 @@
           "tenant",
           "plan",
           "aiReplies",
-          "designRuns",
           "aiJobs",
           "estimatedCostCents"
         ],
@@ -12525,31 +12380,6 @@
               }
             }
           },
-          "designRuns": {
-            "type": "object",
-            "required": [
-              "used",
-              "limit",
-              "percentUsed"
-            ],
-            "properties": {
-              "used": {
-                "type": "integer"
-              },
-              "limit": {
-                "type": [
-                  "integer",
-                  "null"
-                ]
-              },
-              "percentUsed": {
-                "type": [
-                  "integer",
-                  "null"
-                ]
-              }
-            }
-          },
           "aiJobs": {
             "type": "object",
             "required": [
@@ -12568,7 +12398,7 @@
           },
           "estimatedCostCents": {
             "type": "integer",
-            "description": "ESTIMATE: aiReplies x unitCostCents.aiReply + designRuns x unitCostCents.designRun"
+            "description": "ESTIMATE: aiReplies x unitCostCents.aiReply"
           }
         }
       },
@@ -12598,25 +12428,20 @@
           "unitCostCents": {
             "type": "object",
             "required": [
-              "aiReply",
-              "designRun"
+              "aiReply"
             ],
             "properties": {
               "aiReply": {
                 "type": "integer"
-              },
-              "designRun": {
-                "type": "integer"
               }
             },
-            "description": "Assumed unit costs behind the estimate (BRL cents)"
+            "description": "Assumed unit cost behind the estimate (BRL cents)"
           },
           "totals": {
             "type": "object",
             "required": [
               "tenants",
               "aiReplies",
-              "designRuns",
               "aiJobsDead",
               "aiJobsFailed",
               "estimatedCostCents"
@@ -12626,9 +12451,6 @@
                 "type": "integer"
               },
               "aiReplies": {
-                "type": "integer"
-              },
-              "designRuns": {
                 "type": "integer"
               },
               "aiJobsDead": {
@@ -13035,8 +12857,7 @@
               "members",
               "channels",
               "agents",
-              "aiRepliesPerMonth",
-              "designRunsPerMonth"
+              "aiRepliesPerMonth"
             ],
             "properties": {
               "stores": {
@@ -13071,13 +12892,6 @@
                   "null"
                 ],
                 "description": "Messages the AI agents send per calendar month. Once used up, new conversations go to a person (the staff is warned)"
-              },
-              "designRunsPerMonth": {
-                "type": [
-                  "integer",
-                  "null"
-                ],
-                "description": "Successful AI design generations per calendar month"
               }
             },
             "description": "`null` = unlimited. Lowering a limit below current usage deletes nothing: it only blocks new additions. Every limit must be sent, so an omission can never become \"unlimited\""
@@ -13411,7 +13225,6 @@
               "database",
               "redis",
               "llm",
-              "design_llm",
               "evolution",
               "email",
               "stripe",
@@ -13544,7 +13357,6 @@
                     "database",
                     "redis",
                     "llm",
-                    "design_llm",
                     "evolution",
                     "email",
                     "stripe",
@@ -13766,52 +13578,6 @@
           },
           "slug": {
             "type": "string"
-          }
-        }
-      },
-      "ThemeSuggestions": {
-        "type": "object",
-        "required": [
-          "suggestions",
-          "expiresAt",
-          "notes"
-        ],
-        "properties": {
-          "suggestions": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "required": [
-                "name",
-                "rationale",
-                "theme",
-                "previewToken"
-              ],
-              "properties": {
-                "name": {
-                  "type": "string"
-                },
-                "rationale": {
-                  "type": "string"
-                },
-                "theme": {
-                  "$ref": "#/components/schemas/StoreTheme"
-                },
-                "previewToken": {
-                  "type": "string"
-                }
-              }
-            }
-          },
-          "expiresAt": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "notes": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
           }
         }
       },

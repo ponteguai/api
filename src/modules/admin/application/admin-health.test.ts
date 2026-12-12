@@ -38,7 +38,7 @@ const input = (overrides: Partial<HealthInput> = {}): HealthInput => ({
   now: NOW,
   runtime: { version: '0.4.0', nodeVersion: 'v22.0.0', environment: 'production', startedAt: at('2026-12-11T11:00:00Z') },
   configs,
-  activity: { llm: idle, design_llm: idle, evolution: idle, email: idle, stripe: idle },
+  activity: { llm: idle, evolution: idle, email: idle, stripe: idle },
   dependencies: { database: { ok: true, detail: null, latencyMs: 3 }, redis: { ok: true, detail: null, latencyMs: 1 } },
   mcp: { reachable: true, version: null, error: null, latencyMs: 5, checkedAt: NOW },
   migrationFiles: ['0001_init.sql', '0002_product_brand_tags.sql'],

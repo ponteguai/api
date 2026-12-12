@@ -110,7 +110,7 @@ describe('plan schemas', () => {
     key: 'pro',
     name: 'Pro',
     feeBps: 150,
-    limits: { stores: 5, members: null, channels: 3, agents: 3, aiRepliesPerMonth: 2_000, designRunsPerMonth: 100 },
+    limits: { stores: 5, members: null, channels: 3, agents: 3, aiRepliesPerMonth: 2_000 },
     monthlyPriceCents: 19_900,
   };
 

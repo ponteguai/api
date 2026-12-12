@@ -16,7 +16,6 @@ import {
 } from './ports';
 
 const TENANT = '11111111-1111-4111-8111-111111111111';
-const STORE = '22222222-2222-4222-8222-222222222222';
 const CUSTOMER = 'cus_1';
 const d = (iso: string) => new Date(iso);
 
@@ -64,10 +63,8 @@ class World {
   channels = 0;
   agents = 0;
   agentReplies = 0;
-  designRuns = 0;
-  /** The `since` each monthly count was asked for, to check the window. */
-  monthlySince: { replies: Date | null; designs: Date | null } = { replies: null, designs: null };
-  recordedDesignRuns: { tenantId: string; storeId: string }[] = [];
+  /** The `since` the monthly count was asked for, to check the window. */
+  monthlySince: { replies: Date | null } = { replies: null };
 
   gateway: BillingGateway = {
     createCustomer: async () => ({ id: `cus_new_${++this.customersCreated}` }),
@@ -161,14 +158,6 @@ class World {
     countAgentReplies: async (since: Date) => {
       this.monthlySince.replies = since;
       return this.agentReplies;
-    },
-    countDesignRuns: async (since: Date) => {
-      this.monthlySince.designs = since;
-      return this.designRuns;
-    },
-    recordDesignRun: async (tenantId: string, storeId: string) => {
-      this.recordedDesignRuns.push({ tenantId, storeId });
-      this.designRuns += 1;
     },
   };
 
@@ -592,9 +581,9 @@ describe('plan entitlements', () => {
     await assert.rejects(entitlements(w).assertCanAddAgent(TENANT), (error: unknown) => error instanceof PlanLimitError && /Free plan allows 2 AI agents/.test(error.message));
   });
 
-  it('counts AI replies and design runs per calendar month in Brazil (UTC-3)', async () => {
+  it('counts AI replies per calendar month in Brazil (UTC-3)', async () => {
     const w = world();
-    w.planStore.repository.plans.find((plan) => plan.isDefault)!.limits = limitsFixture({ aiRepliesPerMonth: 100, designRunsPerMonth: 2 });
+    w.planStore.repository.plans.find((plan) => plan.isDefault)!.limits = limitsFixture({ aiRepliesPerMonth: 100 });
     w.catalog.invalidate();
     // Still July 31st in Brazil: the window is July's, not August's
     w.now = d('2026-08-01T01:00:00Z');
@@ -605,27 +594,20 @@ describe('plan entitlements', () => {
     w.agentReplies = 100;
     assert.equal(await entitlements(w).aiRepliesAvailable(TENANT), false);
 
-    w.designRuns = 1;
-    await entitlements(w).assertCanRunDesign(TENANT);
-    await entitlements(w).recordDesignRun(TENANT, STORE);
-    assert.deepEqual(w.recordedDesignRuns, [{ tenantId: TENANT, storeId: STORE }]);
-    await assert.rejects(entitlements(w).assertCanRunDesign(TENANT), (error: unknown) => error instanceof PlanLimitError && /Free plan allows 2 AI design runs per month/.test(error.message));
-
     // August 1st 00:00 in Brazil: the counters start over
     w.now = d('2026-08-01T03:00:00Z');
     await entitlements(w).aiRepliesAvailable(TENANT);
     assert.equal(w.monthlySince.replies?.toISOString(), '2026-08-01T03:00:00.000Z');
   });
 
-  it('never limits channels, agents, AI replies or design runs on an unlimited plan or with billing off', async () => {
+  it('never limits channels, agents or AI replies on an unlimited plan or with billing off', async () => {
     const w = world();
     w.subscribeToPro();
     w.subscription!.planKey = 'scale';
-    w.channels = w.agents = w.agentReplies = w.designRuns = 1_000_000;
+    w.channels = w.agents = w.agentReplies = 1_000_000;
     for (const checker of [entitlements(w), new AllowAllEntitlements()]) {
       await checker.assertCanAddChannel(TENANT);
       await checker.assertCanAddAgent(TENANT);
-      await checker.assertCanRunDesign(TENANT);
       assert.equal(await checker.aiRepliesAvailable(TENANT), true);
     }
   });
@@ -778,7 +760,7 @@ describe('billing overview', () => {
     const overview = await new GetBillingOverview(true, runner, w.subscriptions, w.fees, w.revenue, w.usage, w.catalog, w.grants, { newId: () => 'x', now: () => w.now }).execute(TENANT);
 
     assert.equal(overview.currentPlan.key, 'pro');
-    assert.deepEqual(overview.usage, { stores: 2, members: 4, channels: 0, agents: 0, aiReplies: 0, designRuns: 0 });
+    assert.deepEqual(overview.usage, { stores: 2, members: 4, channels: 0, agents: 0, aiReplies: 0 });
     assert.deepEqual([overview.monthlyPeriod.start.toISOString(), overview.monthlyPeriod.end.toISOString()], ['2026-07-01T03:00:00.000Z', '2026-08-01T03:00:00.000Z']);
     assert.equal(overview.upcomingFee?.periodStart.toISOString(), '2026-06-15T12:00:00.000Z');
     assert.equal(overview.upcomingFee?.revenueCents, 400_000);

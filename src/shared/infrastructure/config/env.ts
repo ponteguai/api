@@ -94,16 +94,12 @@ const schema = z
       .string()
       .regex(/^[a-z0-9][a-z0-9_-]{0,30}-$/, 'lowercase letters, digits, - or _, ending with a hyphen, e.g. ponteguai-')
       .optional(),
-    // Language model for the agents and the design studio: an OpenAI-compatible chat completions endpoint, by default the Vercel
+    // Language model for the WhatsApp agents: an OpenAI-compatible chat completions endpoint, by default the Vercel
     // AI Gateway (https://ai-gateway.vercel.sh/v1, model ids are `provider/model`). Without a key, agents stay silent.
     LLM_API_KEY: z.string().optional(),
     LLM_API_URL: z.string().url().default('https://ai-gateway.vercel.sh/v1'),
     LLM_MODEL: z.string().min(1).default('openai/gpt-4o-mini'),
-    // Model for store design suggestions (must accept images). Defaults to LLM_MODEL.
     // Another provider directly (Gemini, Google AI Studio key): LLM_API_URL=https://generativelanguage.googleapis.com/v1beta/openai, LLM_MODEL=gemini-2.5-flash
-    DESIGN_LLM_MODEL: z.string().min(1).optional(),
-    // Design suggestions each tenant may request per hour (they cost money).
-    DESIGN_AI_PER_HOUR: z.coerce.number().int().min(1).max(1000).default(10),
     // How long the agent waits for a customer's follow-up messages before answering.
     AI_DEBOUNCE_MS: z.coerce.number().int().min(0).max(30_000).default(1500),
     // Durable AI queue worker (Postgres). 0 disables the worker in this process (e.g. API-only replicas).
@@ -245,11 +241,9 @@ const schema = z
       return;
     }
     if (host !== AI_GATEWAY_HOST) return;
-    for (const name of ['LLM_MODEL', 'DESIGN_LLM_MODEL'] as const) {
-      const model = env[name];
-      if (model && !model.includes('/')) {
-        ctx.addIssue({ code: 'custom', path: [name], message: `${name} must be a Vercel AI Gateway model id: provider/model, e.g. openai/gpt-4o-mini` });
-      }
+    const model = env.LLM_MODEL;
+    if (!model.includes('/')) {
+      ctx.addIssue({ code: 'custom', path: ['LLM_MODEL'], message: 'LLM_MODEL must be a Vercel AI Gateway model id: provider/model, e.g. openai/gpt-4o-mini' });
     }
   })
   .superRefine((env, ctx) => {
@@ -311,6 +305,10 @@ export function deprecatedEnvWarnings(source: NodeJS.ProcessEnv = process.env): 
   }
   if (isSet('PLATFORM_ADMIN_USER_IDS')) {
     warnings.push('PLATFORM_ADMIN_USER_IDS ignored: set publicMetadata.role = admin on the Clerk user (Clerk Dashboard > Users > Public metadata)');
+  }
+  const design = ['DESIGN_LLM_MODEL', 'DESIGN_AI_PER_HOUR'].filter(isSet);
+  if (design.length > 0) {
+    warnings.push(`${design.join(' and ')} ignored: the AI design generation was removed (owners build a custom frontend with their own AI tool through the public MCP server)`);
   }
   const release = ['APP_VERSION', 'GIT_SHA'].filter(isSet);
   if (release.length > 0) {

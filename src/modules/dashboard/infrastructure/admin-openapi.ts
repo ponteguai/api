@@ -135,7 +135,6 @@ const planLimits = (): Json =>
     channels: { ...nullable(int), description: 'WhatsApp numbers' },
     agents: { ...nullable(int), description: 'AI agents' },
     aiRepliesPerMonth: { ...nullable(int), description: 'Messages the AI agents send per calendar month. Once used up, new conversations go to a person (the staff is warned)' },
-    designRunsPerMonth: { ...nullable(int), description: 'Successful AI design generations per calendar month' },
   });
 const ORDER_STATUSES = ['pending_payment', 'paid', 'in_fulfillment', 'completed', 'cancelled'];
 const SHIPMENT_STATUSES = ['pending', 'posted', 'in_transit', 'delivered', 'failed', 'cancelled'];
@@ -484,9 +483,8 @@ function schemas(): Record<string, Json> {
         channels: int,
         agents: int,
         aiReplies: { ...int, description: 'Messages the AI agents sent in the current month (`monthlyPeriod`)' },
-        designRuns: { ...int, description: 'AI design generations in the current month (`monthlyPeriod`)' },
       }),
-      monthlyPeriod: { ...object({ start: dateTime, end: dateTime }), description: 'The calendar month (Brazil, UTC-3) the monthly limits `aiRepliesPerMonth` and `designRunsPerMonth` count in' },
+      monthlyPeriod: { ...object({ start: dateTime, end: dateTime }), description: 'The calendar month (Brazil, UTC-3) the monthly limit `aiRepliesPerMonth` counts in' },
       upcomingFee: { ...nullable(object({ periodStart: dateTime, revenueCents: int, feeBps: int, estimatedFeeCents: int, renewsAt: nullable(dateTime) })), description: 'Only with an entitled Stripe subscription; `feeBps` is the subscription plan\'s (a plan grant does not change it)' },
     }),
     FeePeriod: object({
@@ -516,7 +514,7 @@ function schemas(): Record<string, Json> {
       pendingOrderRequests: int,
       conversationsWithStaff: int,
     }),
-    StoreThemeState: object({ theme: nullable(ref('StoreTheme')), aiEnabled: bool }),
+    StoreThemeState: object({ theme: nullable(ref('StoreTheme')) }),
     AiAccess: object({
       enabled: { ...bool, description: 'Whether AI clients may act for the company (default false)' },
       updatedAt: nullable(dateTime),
@@ -591,7 +589,6 @@ function schemas(): Record<string, Json> {
         channels: object({ used: int, limit: nullable(int) }),
         agents: object({ used: int, limit: nullable(int) }),
         aiReplies: object({ used: { ...int, description: 'This calendar month (Brazil, UTC-3)' }, limit: nullable(int) }),
-        designRuns: object({ used: { ...int, description: 'This calendar month (Brazil, UTC-3)' }, limit: nullable(int) }),
       }),
       gmvByMonth: { ...array(object({ month: { ...text, description: 'YYYY-MM' }, gmvCents: int, orders: int })), description: 'Live orders only' },
       testOrders: { ...int, description: 'Orders placed while any of the tenant\'s stores was in test mode (also per store in `stores[].testOrders`)' },
@@ -655,16 +652,15 @@ function schemas(): Record<string, Json> {
       tenant: object({ id: uuid, name: text, status: enumOf('active', 'suspended') }),
       plan: { ...object({ key: text, name: text }), description: 'The tenant\'s plan today, also for past months (plan history is not kept)' },
       aiReplies: object({ used: int, limit: { ...nullable(int), description: 'null = unlimited' }, percentUsed: { ...nullable(int), description: 'Floored whole percent of the limit; null when unlimited' } }),
-      designRuns: object({ used: int, limit: nullable(int), percentUsed: nullable(int) }),
       aiJobs: { ...object({ dead: int, failed: int }), description: 'AI jobs that ended dead/failed (last updated) in the month' },
-      estimatedCostCents: { ...int, description: 'ESTIMATE: aiReplies x unitCostCents.aiReply + designRuns x unitCostCents.designRun' },
+      estimatedCostCents: { ...int, description: 'ESTIMATE: aiReplies x unitCostCents.aiReply' },
     }),
     AdminAiUsage: object({
       month: { ...text, description: 'YYYY-MM (Brazil, UTC-3)' },
       periodStart: dateTime,
       periodEnd: dateTime,
-      unitCostCents: { ...object({ aiReply: int, designRun: int }), description: 'Assumed unit costs behind the estimate (BRL cents)' },
-      totals: object({ tenants: int, aiReplies: int, designRuns: int, aiJobsDead: int, aiJobsFailed: int, estimatedCostCents: int }),
+      unitCostCents: { ...object({ aiReply: int }), description: 'Assumed unit cost behind the estimate (BRL cents)' },
+      totals: object({ tenants: int, aiReplies: int, aiJobsDead: int, aiJobsFailed: int, estimatedCostCents: int }),
       items: array(ref('AdminAiUsageRow')),
     }),
     AdminFeePeriod: object({ id: uuid, tenantId: uuid, kind: enumOf('renewal', 'final'), periodStart: dateTime, periodEnd: dateTime, revenueCents: int, feeCents: int, status: enumOf('invoiced', 'paid', 'waived'), createdAt: dateTime }),
@@ -787,11 +783,6 @@ function schemas(): Record<string, Json> {
     }),
     AdminIntegrationCheck: object({ integration: enumOf(...PROBED_INTEGRATIONS), ok: bool, detail: text, latencyMs: int, checkedAt: dateTime }),
     ThemePreview: object({ token: text, expiresAt: dateTime, theme: ref('StoreTheme'), slug: text }),
-    ThemeSuggestions: object({
-      suggestions: array(object({ name: text, rationale: text, theme: ref('StoreTheme'), previewToken: text })),
-      expiresAt: dateTime,
-      notes: array(text),
-    }),
     UploadTicket: object({
       uploadUrl: { type: 'string', format: 'uri', description: 'PUT the file here' },
       method: enumOf('PUT'),
@@ -947,10 +938,9 @@ export const ADMIN_OPERATIONS: Record<string, Doc> = {
   'DELETE /v1/stores/{storeId}/products/{productId}': { id: 'unpublishStoreProduct', tag: 'Storefront', summary: 'Remove a product from the store', status: 204 },
   'POST /v1/orders/{orderId}/share-link': { id: 'createOrderShareLink', tag: 'Storefront', summary: 'Issue the customer\'s order access token', status: 201, response: object({ token: text }), notes: 'Rotates the token: links issued before stop working. Never cached.' },
 
-  'GET /v1/stores/{storeId}/theme': { id: 'getStoreTheme', tag: 'Design', summary: 'The saved design and whether AI suggestions are available', response: ref('StoreThemeState') },
+  'GET /v1/stores/{storeId}/theme': { id: 'getStoreTheme', tag: 'Design', summary: 'The saved design', response: ref('StoreThemeState') },
   'PUT /v1/stores/{storeId}/theme': { id: 'saveStoreTheme', tag: 'Design', summary: 'Save the design (`null` removes it)', body: designHttp.themeBody, response: object({ theme: nullable(ref('StoreTheme')) }) },
   'POST /v1/stores/{storeId}/theme/preview': { id: 'createThemePreview', tag: 'Design', summary: 'A signed link to preview an unsaved design on the storefront', body: designHttp.themeBody, response: ref('ThemePreview') },
-  'POST /v1/stores/{storeId}/theme/suggest': { id: 'suggestStoreDesign', tag: 'Design', summary: 'Ask the AI for design suggestions', description: 'Up to 3 images (data URLs, 7 MB body limit) or a reference URL. Rate limited per tenant per hour.', body: designHttp.suggestBody, response: ref('ThemeSuggestions') },
 
   'GET /v1/agents': { id: 'listAgents', tag: 'WhatsApp', summary: 'AI agents', response: list('Agent') },
   'POST /v1/agents': { id: 'createAgent', tag: 'WhatsApp', summary: 'Create an agent', body: assistantHttp.createAgentBody, status: 201, response: ref('Agent') },
@@ -1077,7 +1067,7 @@ export const ADMIN_OPERATIONS: Record<string, Doc> = {
     tag: 'Admin',
     summary: 'AI usage per tenant for a month, heaviest first, with month totals',
     description:
-      '`month` = `YYYY-MM` (default: the current month, Brazil UTC-3; never a future one). AI replies and design runs are the counters the plan allowance uses; `estimatedCostCents` is an **estimate** from assumed unit costs (`unitCostCents`), not a provider bill. `totals` cover every tenant; `items` is the requested page and `X-Total-Count` the number of tenants.',
+      '`month` = `YYYY-MM` (default: the current month, Brazil UTC-3; never a future one). AI replies are the counter the plan allowance uses; `estimatedCostCents` is an **estimate** from assumed unit costs (`unitCostCents`), not a provider bill. `totals` cover every tenant; `items` is the requested page and `X-Total-Count` the number of tenants.',
     query: adminInsightsHttp.adminAiUsageQuery,
     response: ref('AdminAiUsage'),
     paginated: true,
@@ -1186,7 +1176,7 @@ export const ADMIN_OPERATIONS: Record<string, Doc> = {
     tag: 'Admin',
     summary: 'Platform health: status with reasons, integrations (configured, last success, last error), versions, migrations, AI job failures',
     description:
-      '`status` is `down` when the database is unreachable or migrations of this build are pending, `degraded` when Redis or the MCP server is unreachable, an integration\'s last call failed or AI jobs died in the last 24 h, `ok` otherwise. Last success / last error of the language model, design model, WhatsApp (Evolution), e-mail and Stripe are kept **in memory by the API process that answers** (they reset on restart; with several replicas each one reports its own). Database and Redis are probed on each call, the MCP server at most every 30 s (`MCP_HEALTH_URL`). No paid call is ever made here. Pagar.me credentials are per store and are not listed.',
+      '`status` is `down` when the database is unreachable or migrations of this build are pending, `degraded` when Redis or the MCP server is unreachable, an integration\'s last call failed or AI jobs died in the last 24 h, `ok` otherwise. Last success / last error of the language model, WhatsApp (Evolution), e-mail and Stripe are kept **in memory by the API process that answers** (they reset on restart; with several replicas each one reports its own). Database and Redis are probed on each call, the MCP server at most every 30 s (`MCP_HEALTH_URL`). No paid call is ever made here. Pagar.me credentials are per store and are not listed.',
     response: ref('AdminHealth'),
   },
   'POST /v1/admin/health/check/{integration}': {

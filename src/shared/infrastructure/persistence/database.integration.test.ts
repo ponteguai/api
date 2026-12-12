@@ -2143,7 +2143,7 @@ describe('database: RLS and repositories', { skip: url ? false : 'TEST_DATABASE_
         sections: ['featured', 'benefits', 'contact'], about: null, benefits: [{ title: 'Envio rápido', text: 'Postamos em até 2 dias.' }],
       };
 
-      assert.deepEqual(await new GetStoreTheme(db, themes()).execute(a.id, store.id), { theme: null, aiEnabled: false });
+      assert.deepEqual(await new GetStoreTheme(db, themes()).execute(a.id, store.id), { theme: null });
       const saved = await new SaveStoreTheme(db, themes()).execute(a.id, store.id, theme);
       assert.equal(saved.theme?.fontPair, 'elegant');
       assert.equal((await new GetStoreTheme(db, themes()).execute(a.id, store.id)).theme?.layout.hero, 'split');
@@ -2212,7 +2212,7 @@ describe('database: RLS and repositories', { skip: url ? false : 'TEST_DATABASE_
   describe('billing (Stripe subscriptions and the revenue fee)', () => {
     const at = (iso: string) => new Date(iso);
     const PLANS = testCatalog([
-      planFixture('free', { isDefault: true, name: 'Free', feeBps: 300, limits: { stores: 1, members: 2, agents: 1, aiRepliesPerMonth: 2, designRunsPerMonth: 2 } }),
+      planFixture('free', { isDefault: true, name: 'Free', feeBps: 300, limits: { stores: 1, members: 2, agents: 1, aiRepliesPerMonth: 2 } }),
       planFixture('pro', { name: 'Pro', feeBps: 100, limits: { stores: 5, members: 10 }, prices: [priceFixture('price_pro', 19_900)] }),
     ]).catalog;
     const subscriptions = () => new DrizzleSubscriptionRepository(db);
@@ -2526,7 +2526,7 @@ describe('database: RLS and repositories', { skip: url ? false : 'TEST_DATABASE_
         new CreateStore(db, new DrizzleStoreRepository(db), undefined, undefined, entitlements()).execute(tenantId, { name: 'Loja', slug: `l-${randomUUID().slice(0, 8)}` });
       const invite = (actor: Actor, email: string) => new InviteMember(db, memberships(), invitations(), undefined, undefined, entitlements()).execute(actor, { email, role: 'operator' });
 
-      it('counts the AI usage from the database: agents, this month\'s AI replies and design runs', async () => {
+      it('counts the AI usage from the database: agents and this month\'s AI replies', async () => {
         const tenant = await createTenant('AI limits');
         const store = await addStore(tenant.id);
         const usage = new DrizzleUsageRepository(db);
@@ -2546,17 +2546,11 @@ describe('database: RLS and repositories', { skip: url ? false : 'TEST_DATABASE_
           const message = (direction: 'in' | 'out', sender: 'contact' | 'agent' | 'staff', createdAt = new Date()) =>
             ({ tenantId: tenant.id, conversationId: conversation!.id, direction, sender, body: 'oi', createdAt });
           await db.tx.insert(schema.messages).values([message('in', 'contact'), message('out', 'agent'), message('out', 'staff'), message('out', 'agent', lastMonth)]);
-          await db.tx.insert(schema.designRuns).values({ tenantId: tenant.id, storeId: store.id, createdAt: lastMonth });
         });
 
         const monthStart = usageMonthStart(new Date());
-        assert.deepEqual(await db.run(tenant.id, async () => [await usage.countChannels(), await usage.countAgents(), await usage.countAgentReplies(monthStart), await usage.countDesignRuns(monthStart)]), [1, 1, 1, 0]);
+        assert.deepEqual(await db.run(tenant.id, async () => [await usage.countChannels(), await usage.countAgents(), await usage.countAgentReplies(monthStart)]), [1, 1, 1]);
         assert.equal(await entitlements().aiRepliesAvailable(tenant.id), true, '1 of 2 used');
-
-        await entitlements().recordDesignRun(tenant.id, store.id);
-        await entitlements().assertCanRunDesign(tenant.id);
-        await entitlements().recordDesignRun(tenant.id, store.id);
-        await assert.rejects(entitlements().assertCanRunDesign(tenant.id), PlanLimitError);
 
         await db.run(tenant.id, async () => {
           const [conversation] = await db.tx.select().from(schema.conversations);
@@ -2565,22 +2559,7 @@ describe('database: RLS and repositories', { skip: url ? false : 'TEST_DATABASE_
         assert.equal(await entitlements().aiRepliesAvailable(tenant.id), false, '2 of 2 used');
 
         const overview = await new GetBillingOverview(true, db, subscriptions(), fees(), new DrizzleRevenueRepository(db), usage, PLANS, new DrizzlePlanGrantRepository(db)).execute(tenant.id);
-        assert.deepEqual(overview.usage, { stores: 1, members: 1, channels: 1, agents: 1, aiReplies: 2, designRuns: 2 });
-      });
-
-      it('keeps one tenant\'s AI usage out of another\'s counts (row level security)', async () => {
-        const a = await createTenant('AI usage A');
-        const b = await createTenant('AI usage B');
-        const store = await addStore(a.id);
-        await entitlements().recordDesignRun(a.id, store.id);
-        const usage = new DrizzleUsageRepository(db);
-        const since = usageMonthStart(new Date());
-        assert.equal(await db.run(a.id, () => usage.countDesignRuns(since)), 1);
-        assert.equal(await db.run(b.id, () => usage.countDesignRuns(since)), 0);
-        await assert.rejects(
-          db.run(b.id, () => usage.recordDesignRun(b.id, store.id, new Date())),
-          'a tenant cannot record a design run against another tenant\'s store (composite foreign key)',
-        );
+        assert.deepEqual(overview.usage, { stores: 1, members: 1, channels: 1, agents: 1, aiReplies: 2 });
       });
 
       it('lets a tenant without a subscription create only what the default plan allows, even concurrently', async () => {
@@ -2640,7 +2619,7 @@ describe('database: RLS and repositories', { skip: url ? false : 'TEST_DATABASE_
 
       const overview = await new GetBillingOverview(true, db, subscriptions(), fees(), new DrizzleRevenueRepository(db), new DrizzleUsageRepository(db), PLANS, new DrizzlePlanGrantRepository(db)).execute(tenant.id);
       assert.equal(overview.currentPlan.key, 'free');
-      assert.deepEqual(overview.usage, { stores: 0, members: 1, channels: 0, agents: 0, aiReplies: 0, designRuns: 0 });
+      assert.deepEqual(overview.usage, { stores: 0, members: 1, channels: 0, agents: 0, aiReplies: 0 });
       assert.equal(overview.upcomingFee, null);
     });
   });

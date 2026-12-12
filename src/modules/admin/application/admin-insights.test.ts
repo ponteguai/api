@@ -129,9 +129,9 @@ const plan = (key: string, overrides: Partial<Plan> = {}): Plan => ({
   prices: [],
   ...overrides,
 });
-const PLANS = [plan('free', { isDefault: true, limits: { ...NO_LIMITS, aiRepliesPerMonth: 100, designRunsPerMonth: 2 } }), plan('pro')];
+const PLANS = [plan('free', { isDefault: true, limits: { ...NO_LIMITS, aiRepliesPerMonth: 100 } }), plan('pro')];
 
-function usageFixture(tenants: AdminUsageTenant[], usage: Record<string, { aiReplies: number; designRuns: number }>) {
+function usageFixture(tenants: AdminUsageTenant[], usage: Record<string, { aiReplies: number }>) {
   const { runner, scopes, current } = fakeRunner();
   const months: string[] = [];
   const reader: Pick<AdminInsightsReader, 'listUsageTenants' | 'tenantAiUsage'> = {
@@ -140,7 +140,7 @@ function usageFixture(tenants: AdminUsageTenant[], usage: Record<string, { aiRep
       months.push(month.month);
       return tenants;
     },
-    tenantAiUsage: async () => usage[current()] ?? { aiReplies: 0, designRuns: 0 },
+    tenantAiUsage: async () => usage[current()] ?? { aiReplies: 0 },
   };
   const catalog = { list: async () => PLANS, getByKey: async (key: string) => PLANS.find((p) => p.key === key) ?? null, invalidate: () => undefined };
   return { scopes, months, useCase: new GetAdminAiUsage(runner, reader as AdminInsightsReader, catalog as never, () => NOW) };
@@ -152,29 +152,29 @@ describe('GetAdminAiUsage', () => {
   it('ranks tenants by usage with plan limits, percentages, estimated cost and month totals', async () => {
     const f = usageFixture(
       [tenant(T1, 'Alfa', null, { dead: 1, failed: 2 }), tenant(T2, 'Beta', { status: 'active', planKey: 'pro' })],
-      { [T1]: { aiReplies: 85, designRuns: 2 }, [T2]: { aiReplies: 300, designRuns: 1 } },
+      { [T1]: { aiReplies: 85 }, [T2]: { aiReplies: 300 } },
     );
     const usage = await f.useCase.execute({ month: '2026-11' });
     assert.deepEqual(f.scopes, ['system', T1, T2]);
     assert.deepEqual(f.months, ['2026-11']);
     assert.equal(usage.periodStart.toISOString(), '2026-11-01T03:00:00.000Z');
-    assert.deepEqual(usage.items.map((row) => [row.tenant.name, row.plan.key, row.aiReplies, row.designRuns.percentUsed, row.estimatedCostCents]), [
-      ['Beta', 'pro', { used: 300, limit: null, percentUsed: null }, null, 300 * 2 + 30],
-      ['Alfa', 'free', { used: 85, limit: 100, percentUsed: 85 }, 100, 85 * 2 + 2 * 30],
+    assert.deepEqual(usage.items.map((row) => [row.tenant.name, row.plan.key, row.aiReplies, row.estimatedCostCents]), [
+      ['Beta', 'pro', { used: 300, limit: null, percentUsed: null }, 300 * 2],
+      ['Alfa', 'free', { used: 85, limit: 100, percentUsed: 85 }, 85 * 2],
     ]);
-    assert.deepEqual(usage.totals, { tenants: 2, aiReplies: 385, designRuns: 3, aiJobsDead: 1, aiJobsFailed: 2, estimatedCostCents: 630 + 230 });
-    assert.deepEqual(usage.unitCostCents, { aiReply: 2, designRun: 30 });
+    assert.deepEqual(usage.totals, { tenants: 2, aiReplies: 385, aiJobsDead: 1, aiJobsFailed: 2, estimatedCostCents: 770 });
+    assert.deepEqual(usage.unitCostCents, { aiReply: 2 });
     assert.equal(usage.total, 2);
   });
 
   it('pages the ranking but keeps the totals of every tenant', async () => {
-    const f = usageFixture([tenant(T1, 'Alfa'), tenant(T2, 'Beta')], { [T1]: { aiReplies: 1, designRuns: 0 }, [T2]: { aiReplies: 5, designRuns: 0 } });
+    const f = usageFixture([tenant(T1, 'Alfa'), tenant(T2, 'Beta')], { [T1]: { aiReplies: 1 }, [T2]: { aiReplies: 5 } });
     const usage = await f.useCase.execute({ limit: '1', offset: '1' });
     assert.deepEqual([usage.month, usage.items.map((row) => row.tenant.name), usage.totals.aiReplies, usage.total], ['2026-12', ['Alfa'], 6, 2]);
   });
 
   it('falls back to the default plan when the subscription is not entitled', async () => {
-    const f = usageFixture([tenant(T1, 'Alfa', { status: 'canceled', planKey: 'pro' })], { [T1]: { aiReplies: 150, designRuns: 0 } });
+    const f = usageFixture([tenant(T1, 'Alfa', { status: 'canceled', planKey: 'pro' })], { [T1]: { aiReplies: 150 } });
     const [row] = (await f.useCase.execute({})).items;
     assert.deepEqual([row!.plan.key, row!.aiReplies.percentUsed], ['free', 150]);
   });

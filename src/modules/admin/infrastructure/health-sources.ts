@@ -27,7 +27,6 @@ export function describeIntegrations(env: Env): IntegrationConfig[] {
     { name: 'database', configured: true, details: { poolMax: env.DATABASE_POOL_MAX } },
     { name: 'redis', configured: Boolean(env.REDIS_URL), details: { tls: env.REDIS_URL ? env.REDIS_URL.startsWith('rediss://') : null } },
     { name: 'llm', configured: Boolean(env.LLM_API_KEY), details: { host: hostOf(env.LLM_API_URL), model: env.LLM_MODEL, keySet: Boolean(env.LLM_API_KEY) } },
-    { name: 'design_llm', configured: Boolean(env.LLM_API_KEY), details: { host: hostOf(env.LLM_API_URL), model: env.DESIGN_LLM_MODEL ?? env.LLM_MODEL } },
     {
       name: 'evolution',
       configured: Boolean(env.EVOLUTION_API_URL && env.EVOLUTION_API_KEY),

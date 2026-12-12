@@ -141,7 +141,7 @@ export const AUDIT_FIELD_ALLOWLIST: Record<string, readonly string[]> = {
   domain: ['hostname', 'status', 'provider'],
   subscription: ['planKey', 'status', 'cancelAtPeriodEnd'],
   billing_session: ['planKey'],
-  billing_plan: ['key', 'name', 'description', 'feeBps', 'limitsStores', 'limitsMembers', 'limitsChannels', 'limitsAgents', 'limitsAiRepliesPerMonth', 'limitsDesignRunsPerMonth', 'trialDays', 'sortOrder', 'status', 'monthlyPriceCents', 'stripePriceId'],
+  billing_plan: ['key', 'name', 'description', 'feeBps', 'limitsStores', 'limitsMembers', 'limitsChannels', 'limitsAgents', 'limitsAiRepliesPerMonth', 'trialDays', 'sortOrder', 'status', 'monthlyPriceCents', 'stripePriceId'],
   agent: ['name', 'active', 'model', 'temperature', 'enabledTools', 'systemPrompt'],
   channel: ['name', 'provider', 'integration', 'agentId', 'storeId', 'status'],
   conversation: ['status'],

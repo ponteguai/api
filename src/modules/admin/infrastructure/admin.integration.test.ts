@@ -247,7 +247,6 @@ describe('platform admin against a migrated database', { skip: url ? false : 'TE
         channels: { used: 0, limit: null },
         agents: { used: 0, limit: null },
         aiReplies: { used: 0, limit: null },
-        designRuns: { used: 0, limit: null },
       });
       const thisMonth = detail.gmvByMonth.at(-1)!;
       assert.equal(detail.gmvByMonth.length, 6);
@@ -338,7 +337,6 @@ describe('platform admin against a migrated database', { skip: url ? false : 'TE
           { tenantId: tenant.id, conversationId: waiting.id, direction: 'out', sender: 'agent', body: 'olá', createdAt: ago(59) },
           { tenantId: tenant.id, conversationId: waiting.id, direction: 'in', sender: 'contact', body: 'e aí?', createdAt: ago(30) },
         ]);
-        await db.tx.insert(schema.designRuns).values({ tenantId: tenant.id, storeId: store.id });
       });
 
       const channels = await new ListAdminChannels(db, insights).execute({ q: name });
@@ -353,11 +351,11 @@ describe('platform admin against a migrated database', { skip: url ? false : 'TE
       const usage = await new GetAdminAiUsage(db, insights, CATALOG).execute({ limit: '200' });
       const mine = usage.items.find((item) => item.tenant.id === tenant.id);
       assert.ok(mine || usage.total > 200);
-      if (mine) assert.deepEqual([mine.aiReplies.used, mine.designRuns.used, mine.estimatedCostCents], [1, 1, 32]);
-      assert.ok(usage.totals.aiReplies >= 1 && usage.totals.designRuns >= 1);
+      if (mine) assert.deepEqual([mine.aiReplies.used, mine.estimatedCostCents], [1, 2]);
+      assert.ok(usage.totals.aiReplies >= 1);
 
       const detail = await asAdmin(() => new GetAdminTenant(db, reader, logs, audit, CATALOG).execute(tenant.id));
-      assert.deepEqual([detail.usage.agents.used, detail.usage.aiReplies.used, detail.usage.designRuns.used], [1, 1, 1], 'the tenant detail counts tenant-only tables in the tenant scope');
+      assert.deepEqual([detail.usage.agents.used, detail.usage.aiReplies.used], [1, 1], 'the tenant detail counts tenant-only tables in the tenant scope');
     });
   });
 

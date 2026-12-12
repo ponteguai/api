@@ -84,7 +84,7 @@ export interface BillingOverview {
     currentPeriodEnd: Date | null;
     cancelAtPeriodEnd: boolean;
   } | null;
-  usage: { stores: number; members: number; channels: number; agents: number; aiReplies: number; designRuns: number };
+  usage: { stores: number; members: number; channels: number; agents: number; aiReplies: number };
   /** The calendar month (Brazil, UTC-3) the monthly limits count in. */
   monthlyPeriod: { start: Date; end: Date };
   /** Revenue counted so far towards the fee that will be added to the next renewal invoice. */
@@ -121,14 +121,13 @@ export class GetBillingOverview {
       const subscribedPriceId = this.enabled && subscription && isEntitled(subscription) ? subscription.stripePriceId : undefined;
       const priceIdOf = (candidate: Plan) => (candidate.key === subscriptionPlan.key ? subscribedPriceId : undefined);
       const monthStart = usageMonthStart(now);
-      const [stores, members, pending, channels, agents, aiReplies, designRuns] = await Promise.all([
+      const [stores, members, pending, channels, agents, aiReplies] = await Promise.all([
         this.usage.countStores(),
         this.usage.countMembers(),
         this.usage.countPendingInvitations(now),
         this.usage.countChannels(),
         this.usage.countAgents(),
         this.usage.countAgentReplies(monthStart),
-        this.usage.countDesignRuns(monthStart),
       ]);
 
       let upcomingFee: BillingOverview['upcomingFee'] = null;
@@ -161,7 +160,7 @@ export class GetBillingOverview {
               cancelAtPeriodEnd: subscription.cancelAtPeriodEnd,
             }
           : null,
-        usage: { stores, members: members + pending, channels, agents, aiReplies, designRuns },
+        usage: { stores, members: members + pending, channels, agents, aiReplies },
         monthlyPeriod: { start: monthStart, end: usageMonthEnd(now) },
         upcomingFee,
       };

@@ -202,7 +202,7 @@ Pagar.me, Evolution, Stripe), and so do `/mcp` and `/.well-known/oauth-protected
 
 ### Rate limiting
 
-All limiters (public reads, checkout/payment links, the CORS preflight lookup, AI design suggestions) count through one
+All limiters (public reads, checkout/payment links, the CORS preflight lookup) count through one
 `RateLimitStore` port: `consume(key, limit, windowMs)`, fixed windows, namespaced per limiter. Adapters: in memory (per
 process) and **Redis** (`REDIS_URL`, `rediss://` for TLS, `REDIS_KEY_PREFIX`, connect/command timeouts; one atomic Lua
 script does `INCR` + `PEXPIRE` and repairs a counter that lost its TTL, so a crash can never block a client forever).
@@ -241,9 +241,9 @@ failures for 5 s so an outage does not add a timeout to every request.
   `Access-Control-Allow-Headers`, so browsers cannot send them cross-origin, and they are deliberately not part of the public
   OpenAPI contract. Treat the token like any server secret: whoever holds it can pick the IP that is counted and use the shared bucket.
 - **When Redis is down** (explicit, per limiter): public read endpoints and the CORS preflight lookup **fail open** (they are
-  cheap and cached; refusing them would take the storefront down with Redis). Checkout, payment-link and AI design
-  suggestions **fail closed** (HTTP 503 `service_unavailable`, `Retry-After: 5`): they create orders, call a payment
-  gateway or spend model money, which an attacker could otherwise do without any counter. Store failures are logged at most once
+  cheap and cached; refusing them would take the storefront down with Redis). Checkout and payment-link
+  endpoints **fail closed** (HTTP 503 `service_unavailable`, `Retry-After: 5`): they create orders or call a payment
+  gateway, which an attacker could otherwise do without any counter. Store failures are logged at most once
   a minute per limiter (class name only, never connection details).
 
 ### Orders, shipments and payments
@@ -545,7 +545,7 @@ In production without them custom domains answer `422` ("not enabled on this dep
 - **Doctor**: `pnpm run doctor` checks the token (`GET /v2/user`), the project, the number of configured domains and warns when the
   plan is Hobby (non-commercial use, domain limits); it is skipped when Vercel is not configured.
 
-### Store design with AI
+### Store design (theme)
 
 Each store can have a **theme**: a validated set of design tokens and presets (palette, font pair, radius, density, header /
 hero / product grid / card / footer styles, hero texts, home sections, about and benefits). It is deliberately structured
@@ -554,23 +554,12 @@ fields, values outside the allowed lists and markup in texts are rejected, and t
 
 - `GET/PUT /stores/:id/theme` (`{theme}`; `null` restores the default look), exposed to storefronts as `theme` on
   `GET /public/stores/:slug`. An outdated stored theme is ignored on read.
-- `POST /stores/:id/theme/suggest` asks the model for up to 3 designs from a description, up to 3 images (data URLs, sniffed
-  and size-limited) and/or a reference URL. Nothing is saved until the owner applies one. Needs `stores:manage`, is
-  limited per tenant per hour (`DESIGN_AI_PER_HOUR`, a platform-wide cost guard) and per **plan** per calendar month
-  (`designRunsPerMonth`; only a run that returned suggestions counts, `402 plan_limit_reached` when used up) and does not hold a
-  database transaction while the model works.
-- The reference URL reader is hardened against SSRF: https only, default port, no credentials, DNS answers must all be
-  public addresses (the connection uses the address that was checked), every redirect hop is re-validated, strict timeouts
-  and size caps. Page text is passed to the model as untrusted data. Instagram/Facebook usually block automatic reading:
-  the response `notes` tell the owner to upload a screenshot instead.
 - `POST /stores/:id/theme/preview` signs a 30-minute token (HMAC derived from `MASTER_KEY`, bound to the store) that
   carries an unsaved theme; the storefront opens `?preview=<token>` and resolves it with
   `GET /public/stores/:slug/theme-preview?token=`, so the dashboard can show live previews without storing drafts.
-- Provider: any OpenAI-compatible endpoint with vision. The default is the **Vercel AI Gateway** (`LLM_API_URL=https://ai-gateway.vercel.sh/v1`,
-  model ids `provider/model` such as `openai/gpt-4o-mini` or `google/gemini-2.5-flash`, key in `LLM_API_KEY`; budgets and
-  spend are managed in the Vercel dashboard). **Google AI Studio (Gemini)** also works directly with its API key through its
-  OpenAI-compatible endpoint (see `.env.example`). AI Studio itself has no API to import its generated apps; the
-  Gemini API behind it is what is used.
+- There is no AI design generation. An owner who wants a fully custom look hands the dashboard's copyable prompt to their own
+  AI tool (ChatGPT, Claude, Lovable, ...), which builds a frontend through the public MCP server (`ponteguai-mcp`) against the
+  public API; the frontend's address goes in the store's allowed origins (the first one becomes the store's `externalFrontendUrl`).
 
 ### WhatsApp agents
 
@@ -618,14 +607,14 @@ enabled tools (`search_catalog`, `quote_cart`, `create_order`, `get_order_status
 Tenants pay the platform through Stripe (`billing` module, off unless `STRIPE_SECRET_KEY` + `STRIPE_WEBHOOK_SECRET` + `APP_URL` are set). **The plans live in the
 database** (tables `billing_plans` and `billing_plan_prices`) and are managed by the **platform admin** through `/v1/admin/billing/plans` (see
 [Platform admin](#platform-admin-back-office-api)); the former `BILLING_PLANS` and `BILLING_TRIAL_DAYS` variables are gone (if still set, the API logs one warning at boot and
-ignores them). A plan has a `key` (immutable slug, also what `subscriptions.plan_key` stores), name, description, the **fee** (`feeBps`), six **limits** (see below; `null` =
+ignores them). A plan has a `key` (immutable slug, also what `subscriptions.plan_key` stores), name, description, the **fee** (`feeBps`), five **limits** (see below; `null` =
 unlimited), **trial days** (the trial of a tenant's *first* subscription), `sortOrder`, a status (`active | archived`) and its **prices**. Exactly one plan is the **default**
 (seeded by the migration as `default` / "Padrão": fee 0, unlimited, trial 0): it applies to every tenant without an entitled subscription, never has a price and can be edited but
 never created, archived or deleted. The fee is added to the renewal invoice of a **subscription**, so a tenant on the default plan (no subscription, no invoice) is never charged
 it: give the default plan restrictive limits instead (it is what a tenant falls back to after a trial or a cancellation). Tenants' subscriptions themselves stay in Stripe (Checkout and the Billing Portal). This is separate from the tenants' own Pagar.me keys: the
 platform never touches its tenants' sales money. Without Stripe configured nothing changes: no limits are enforced and every tenant behaves as on an unlimited plan.
 
-- **The six limits** (every key must be sent on create and update, so an omission can never mean "unlimited"):
+- **The five limits** (every key must be sent on create and update, so an omission can never mean "unlimited"):
 
   | Key | Counts | Enforced when |
   |---|---|---|
@@ -674,13 +663,13 @@ platform never touches its tenants' sales money. Without Stripe configured nothi
 - Webhooks (`POST /webhooks/stripe`) are verified with the signing secret, and state is always re-read from Stripe, so
   late or out-of-order events cannot move a subscription backwards. Processing is transactional: a failure rolls
   back and Stripe retries.
-- **Limits** are enforced when creating stores, WhatsApp channels and AI agents, inviting members and running the design studio
-  (HTTP 402 `plan_limit_reached`; pending invitations hold a seat), and before each AI reply (see *The six limits*). `GET /billing` returns
-  `usage` (`stores`, `members`, `channels`, `agents`, `aiReplies`, `designRuns`) and `monthlyPeriod` (`start`, `end`: the month the monthly counters belong to). `past_due` keeps the paid plan while Stripe retries the card; after cancellation the tenant
+- **Limits** are enforced when creating stores, WhatsApp channels and AI agents and inviting members
+  (HTTP 402 `plan_limit_reached`; pending invitations hold a seat), and before each AI reply (see *The five limits*). `GET /billing` returns
+  `usage` (`stores`, `members`, `channels`, `agents`, `aiReplies`) and `monthlyPeriod` (`start`, `end`: the month the monthly counters belong to). `past_due` keeps the paid plan while Stripe retries the card; after cancellation the tenant
   falls back to the default plan, and nothing is deleted: only new additions are blocked.
 - **Plan grants (no Stripe).** The platform admin can **grant** a tenant a plan without payment (courtesy, partnership, test companies) with a required `reason` and an
   optional expiry (`POST /v1/admin/tenants/:id/plan-grant`, table `plan_grants`, see [Platform admin](#platform-admin-back-office-api)). **Precedence of "the plan a tenant gets right
-  now"** (limits, AI replies allowance, design runs, `GET /billing`): an **active grant** (not revoked, started, not expired) **wins**, even over a bigger paid plan, then an entitled
+  now"** (limits, AI replies allowance, `GET /billing`): an **active grant** (not revoked, started, not expired) **wins**, even over a bigger paid plan, then an entitled
   Stripe subscription, then the default plan. Only an active, non-default plan can be granted; a grant whose plan is archived later keeps serving the tenant. A new grant replaces the
   current one; expiring or revoking it drops the tenant back to its subscription or the default plan (nothing deleted, only new additions blocked). A grant **never touches Stripe**: a
   tenant that also has a subscription keeps being billed for it, with **its subscription plan's** `feeBps`; a granted tenant without a subscription has no Stripe invoice, so **no revenue
@@ -860,7 +849,7 @@ Every state change made through the dashboard API, by a provider webhook or by t
   schedule the command (cron / CI). The only other exit is the platform deletion of a whole tenant, which purges that tenant's entries through a guarded function (see
   [Tenant deletion](#tenant-deletion-lgpd-erasure-of-a-company)); nothing else in the API ever deletes entries.
 - **Coverage and the drift test**: `audit/domain/audit-routes.ts` maps **every** `POST/PUT/PATCH/DELETE` route under `/v1` to the action(s) it writes (or to a reviewed exemption with a
-  reason: signed upload URLs, theme preview/suggestions, the channel QR code, the dev upload target, and the anonymous public storefront). `audit-drift.test.ts` fails when a new route is in
+  reason: signed upload URLs, theme preview, the channel QR code, the dev upload target, and the anonymous public storefront). `audit-drift.test.ts` fails when a new route is in
   neither list, when an entry points at a route that no longer exists, and when a declared action is never written by any use case. Audited today: tenant/store/theme/product/customer
   create-update, order status changes, manual payments and share links, shipments and events (also carrier webhooks), refunds, gateway credentials saved (provider only), members
   invited/role changed/removed, invitations, domains, billing checkout/portal and Stripe subscription changes, agents, channels, conversations (status, staff replies: no bodies), order
@@ -901,13 +890,13 @@ tenant is audited (`admin.tenant.viewed`, in the tenant's own trail), and every 
 | `GET /v1/admin/ai-jobs?status=dead\|failed`, `POST /v1/admin/ai-jobs/:id/retry` | inspect and re-queue (`409` if the conversation already has a queued job) |
 | `GET /v1/admin/domains?status` | custom domains (default: pending and failed) |
 | `GET /v1/admin/channels?status&attention&q` | every WhatsApp channel across tenants, the ones needing attention first (`X-Total-Count`): tenant, store, integration, stored status, agent (name, active), last inbound / outbound (agent or staff) message, conversations waiting for a person (`human`), and `attentionReasons` (`disconnected`, `no_agent`, `agent_inactive`, `agent_not_answering` = a contact message of the last 24 h in an agent-handled conversation unanswered for 15+ minutes). `attention=true` keeps only those. Agents, conversations and messages are read in each tenant's own scope (one short transaction per tenant with channels); instance credentials and contact numbers are never returned |
-| `GET /v1/admin/ai-usage?month=YYYY-MM` | AI usage per tenant for a Brazilian calendar month (default: current; never future), heaviest first (`X-Total-Count` = tenants): agent replies and design runs (the counters the plan allowance uses) vs the **current** plan's limits with `percentUsed`, AI jobs that ended dead/failed in the month, and `estimatedCostCents` (an **estimate**: R$ 0,02 per reply + R$ 0,30 per design run, constants in `src/modules/admin/domain/insights.ts`); `totals` cover every tenant. Reads each tenant in its own scope |
+| `GET /v1/admin/ai-usage?month=YYYY-MM` | AI usage per tenant for a Brazilian calendar month (default: current; never future), heaviest first (`X-Total-Count` = tenants): agent replies (the counter the plan allowance uses) vs the **current** plan's limit with `percentUsed`, AI jobs that ended dead/failed in the month, and `estimatedCostCents` (an **estimate**: R$ 0,02 per reply, constant in `src/modules/admin/domain/insights.ts`); `totals` cover every tenant. Reads each tenant in its own scope |
 | `GET /v1/admin/billing/fee-periods?status` | `invoiced \| paid \| waived \| overdue` (overdue = invoiced and unpaid 14+ days after the period ended) |
 | `GET /v1/admin/refunds?status` | refunds across tenants (default `pending`, oldest first, `X-Total-Count`; `resolvable` = pending for 15+ minutes) |
 | `POST /v1/admin/refunds/:id/resolve` | `{ "outcome": "succeeded" \| "failed", "note" }`: closes a refund stuck in `pending` (see [Refunds](#refunds-pagarme-with-the-tenants-own-key)); audited `admin.refund.resolved` |
 | `GET /v1/admin/billing/plans`, `GET .../plans/:id` | every plan (archived included) with `prices` (current first, then retired) and `subscribers` per plan and per price (entitled subscriptions; `null` for the default plan); `X-Total-Count` |
-| `POST /v1/admin/billing/plans` | `{ key, name, description?, feeBps, limits: { stores, members, channels, agents, aiRepliesPerMonth, designRunsPerMonth }, trialDays?, sortOrder?, monthlyPriceCents \| stripePriceId }` (all six limits required, `null` = unlimited; exactly one of the last two; optional `Idempotency-Key`): `201` with the plan. `monthlyPriceCents` creates the Stripe Product and monthly BRL Price; `stripePriceId` adopts and validates an existing one. `409` duplicate key or price, `422 billing_not_configured` without Stripe. Audited `admin.billing.plan.created` |
-| `PATCH /v1/admin/billing/plans/:id` | `{ name?, description?, feeBps?, limits?, trialDays?, sortOrder? }` (`limits`, when sent, replaces all six: send every key; the `key` is immutable; the default plan has no trial). Audited `admin.billing.plan.updated` |
+| `POST /v1/admin/billing/plans` | `{ key, name, description?, feeBps, limits: { stores, members, channels, agents, aiRepliesPerMonth }, trialDays?, sortOrder?, monthlyPriceCents \| stripePriceId }` (all five limits required, `null` = unlimited; exactly one of the last two; optional `Idempotency-Key`): `201` with the plan. `monthlyPriceCents` creates the Stripe Product and monthly BRL Price; `stripePriceId` adopts and validates an existing one. `409` duplicate key or price, `422 billing_not_configured` without Stripe. Audited `admin.billing.plan.created` |
+| `PATCH /v1/admin/billing/plans/:id` | `{ name?, description?, feeBps?, limits?, trialDays?, sortOrder? }` (`limits`, when sent, replaces all five: send every key; the `key` is immutable; the default plan has no trial). Audited `admin.billing.plan.updated` |
 | `POST /v1/admin/billing/plans/:id/price` | `{ monthlyPriceCents }`: new Stripe price, the old one retired but kept by its subscribers; answers `{ plan, subscribersOnRetiredPrices, portalSync: "done" \| "manual" }`. Audited `admin.billing.plan.price_changed` |
 | `POST /v1/admin/billing/plans/:id/archive` / `unarchive` | archived plans cannot be chosen by new subscribers but keep serving theirs; the default plan cannot be archived (`422`). Audited `admin.billing.plan.archived` / `unarchived`. There is no delete |
 | `GET /v1/admin/tenants/:id/plan-grant` | `{ active, history }`: the active plan grant (or `null`) and the last 50 grants, newest first, each with `status` (`scheduled \| active \| expired \| revoked`), `reason`, `grantedBy` (Clerk id), `startsAt`, `expiresAt`, `revokedAt`/`revokedBy` |
@@ -940,7 +929,7 @@ Gaps, on purpose: **Stripe webhook failures are not listed**, because the platfo
 `failed` status either, hence `overdue`.
 
 **Platform health** (`GET /v1/admin/health`): a misconfigured provider (e.g. the AI Gateway refusing every call) shows up here instead of only in the logs.
-- **Last success / last error** of the language model (`llm`), the design model (`design_llm`), WhatsApp (`evolution`), e-mail (`email`, the message names the provider) and Stripe
+- **Last success / last error** of the language model (`llm`), WhatsApp (`evolution`), e-mail (`email`, the message names the provider) and Stripe
   (`stripe`) are recorded **in memory by each API process** where the calls happen (the adapters are wrapped by `trackIntegration`, the e-mail providers by `recordEmailOutcomes`): they
   reset on restart and, with several replicas, each answers with what it saw. Our own refusals (validation, not found, plan limits) are not provider failures. Messages are scrubbed
   (secrets, e-mail addresses, phone numbers) and cut at ~300 characters. State: `failing` when the last call failed (no success since), `ok`, `unknown` (configured, not called yet),
@@ -973,7 +962,7 @@ each recorded in `tenant_deletions.completed_steps` as soon as it is done:
 5. `storage`: every object under the tenant's prefix (`<tenantId>/...`: product images, logos, banners) is deleted.
 6. `data`: **one transaction** in the tenant's own scope (RLS applies): every row of every tenant table, children first (`TENANT_TABLES_IN_DELETE_ORDER` in
    `drizzle-tenant-deletion.repository.ts`: orders, items, shipments and events, payments, refunds, customers, catalog, stores and slugs, conversations, messages, AI jobs, agents,
-   channels, members, invitations, subscription, fee ledger, notification ledger, design runs, webhook events...), then the tenant's **audit entries** and the `tenants` row.
+   channels, members, invitations, subscription, fee ledger, notification ledger, webhook events...), then the tenant's **audit entries** and the `tenants` row.
 
 A step that fails stops the run (`status: failed`, `lastError` = step + a safe message; unexpected errors are only logged); calling `POST .../delete` again (same `confirmName`)
 **resumes** from that step. Every step is idempotent. A run interrupted by a restart stays `running` and becomes resumable after 15 minutes without progress. Until `data`

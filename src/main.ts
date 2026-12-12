@@ -2,7 +2,6 @@ import 'reflect-metadata';
 import type { Server } from 'node:http';
 import { NestFactory } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
-import { json, type NextFunction, type Request, type Response } from 'express';
 import { AppModule } from './app.module';
 import { RATE_LIMIT_STORE, type RateLimitStore } from './shared/application/rate-limit-store.port';
 import { API_PREFIX, UNVERSIONED_ROUTES } from './shared/infrastructure/http/api-version';
@@ -63,14 +62,6 @@ async function bootstrap(): Promise<void> {
   // First in line: every later middleware, guard, use case and log line sees the request id
   applyRequestObservability(app, { logger, metrics });
 
-  // Design suggestions carry up to three small images (base64): a larger body, but only on that route and only for
-  // requests that bring a bearer token. Everything else keeps the small limit. Registered before the global parser,
-  // which skips bodies that were already parsed.
-  const largeJson = json({ limit: '7mb' });
-  app.use(`/${API_PREFIX}/stores`, (request: Request, response: Response, next: NextFunction) => {
-    const wantsLarge = request.method === 'POST' && /^\/[^/]+\/theme\/suggest\/?$/.test(request.path) && /^Bearer\s/i.test(request.header('authorization') ?? '');
-    return wantsLarge ? largeJson(request, response, next) : next();
-  });
   app.useBodyParser('json', { limit: '256kb' });
   // The storefront's own server (shared egress IPs) may vouch for the visitor's IP; see FRONTEND_TRUST_TOKEN. Before anything that counts per IP.
   if (env.FRONTEND_TRUST_TOKEN) app.use(`/${API_PREFIX}/public`, trustedFrontendMiddleware(env.FRONTEND_TRUST_TOKEN, env.FRONTEND_RATE_LIMIT_PER_MINUTE));

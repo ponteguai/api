@@ -443,14 +443,6 @@ export const notificationLedger = pgTable('notification_ledger', {
   updatedAt: updatedAt(),
 });
 
-// One row per successful AI design generation, to count them per month for the plan limit. Constraints and RLS live in the migration.
-export const designRuns = pgTable('design_runs', {
-  id: uuid('id').primaryKey().defaultRandom(),
-  tenantId: uuid('tenant_id').notNull(),
-  storeId: uuid('store_id').notNull(),
-  createdAt: createdAt(),
-});
-
 // Append-only audit trail (UPDATE/DELETE are refused by the database). Constraints, RLS and the trigger live in the migration.
 export const auditLogs = pgTable('audit_logs', {
   id: uuid('id').primaryKey().defaultRandom(),

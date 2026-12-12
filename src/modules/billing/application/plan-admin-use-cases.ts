@@ -79,7 +79,6 @@ export function auditShape(plan: Plan): Record<string, unknown> {
     limitsChannels: plan.limits.channels,
     limitsAgents: plan.limits.agents,
     limitsAiRepliesPerMonth: plan.limits.aiRepliesPerMonth,
-    limitsDesignRunsPerMonth: plan.limits.designRunsPerMonth,
     trialDays: plan.trialDays,
     sortOrder: plan.sortOrder,
     status: plan.status,

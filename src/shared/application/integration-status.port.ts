@@ -1,5 +1,5 @@
 /** External integrations whose calls are recorded by the `IntegrationStatusRecorder`. */
-export const TRACKED_INTEGRATIONS = ['llm', 'design_llm', 'evolution', 'email', 'stripe'] as const;
+export const TRACKED_INTEGRATIONS = ['llm', 'evolution', 'email', 'stripe'] as const;
 export type TrackedIntegration = (typeof TRACKED_INTEGRATIONS)[number];
 
 /** What this process saw of an integration since it started (in memory, per process, never persisted). */

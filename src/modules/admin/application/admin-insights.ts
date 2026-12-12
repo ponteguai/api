@@ -8,7 +8,6 @@ import { ValidationError } from '../../../shared/domain/errors';
 import {
   CHANNEL_STATUSES,
   ESTIMATED_COST_PER_AI_REPLY_CENTS,
-  ESTIMATED_COST_PER_DESIGN_RUN_CENTS,
   UNANSWERED_AFTER_MS,
   UNANSWERED_WINDOW_MS,
   channelAttention,
@@ -65,7 +64,6 @@ export interface AdminAiUsageRow {
   /** The tenant's plan today (plan history is not kept), also for past months. */
   plan: { key: string; name: string };
   aiReplies: { used: number; limit: number | null; percentUsed: number | null };
-  designRuns: { used: number; limit: number | null; percentUsed: number | null };
   /** Jobs that ended `dead`/`failed` (last updated) in the month. */
   aiJobs: { dead: number; failed: number };
   estimatedCostCents: number;
@@ -76,14 +74,14 @@ export interface AdminAiUsage {
   periodStart: Date;
   periodEnd: Date;
   /** The assumed unit costs behind `estimatedCostCents`. */
-  unitCostCents: { aiReply: number; designRun: number };
-  totals: { tenants: number; aiReplies: number; designRuns: number; aiJobsDead: number; aiJobsFailed: number; estimatedCostCents: number };
+  unitCostCents: { aiReply: number };
+  totals: { tenants: number; aiReplies: number; aiJobsDead: number; aiJobsFailed: number; estimatedCostCents: number };
   items: AdminAiUsageRow[];
 }
 
 /**
  * Cross-tenant reads for the channels and AI usage pages. The `system` methods run in the system scope; the `tenant` ones in
- * ONE tenant's scope (row-level security keeps conversations, messages, agents and design runs tenant-only).
+ * ONE tenant's scope (row-level security keeps conversations, messages and agents tenant-only).
  */
 export interface AdminInsightsReader {
   /** System scope. */
@@ -92,8 +90,8 @@ export interface AdminInsightsReader {
   channelActivity(window: { since: Date; staleBefore: Date }): Promise<AdminChannelActivity[]>;
   /** System scope: every tenant, with its AI jobs that ended dead/failed in the month. */
   listUsageTenants(month: UsageMonth): Promise<AdminUsageTenant[]>;
-  /** Tenant scope: the counters the plan allowance uses (agent replies, design runs) for the month. */
-  tenantAiUsage(month: UsageMonth): Promise<{ aiReplies: number; designRuns: number }>;
+  /** Tenant scope: the counter the plan allowance uses (agent replies) for the month. */
+  tenantAiUsage(month: UsageMonth): Promise<{ aiReplies: number }>;
 }
 
 export const ADMIN_INSIGHTS_READER = Symbol('AdminInsightsReader');
@@ -172,7 +170,6 @@ export class GetAdminAiUsage {
     rows.sort(
       (a, b) =>
         b.aiReplies.used - a.aiReplies.used ||
-        b.designRuns.used - a.designRuns.used ||
         b.aiJobs.dead + b.aiJobs.failed - (a.aiJobs.dead + a.aiJobs.failed) ||
         a.tenant.name.localeCompare(b.tenant.name),
     );
@@ -181,11 +178,10 @@ export class GetAdminAiUsage {
       month: month.month,
       periodStart: month.start,
       periodEnd: month.end,
-      unitCostCents: { aiReply: ESTIMATED_COST_PER_AI_REPLY_CENTS, designRun: ESTIMATED_COST_PER_DESIGN_RUN_CENTS },
+      unitCostCents: { aiReply: ESTIMATED_COST_PER_AI_REPLY_CENTS },
       totals: {
         tenants: rows.length,
         aiReplies: sum((row) => row.aiReplies.used),
-        designRuns: sum((row) => row.designRuns.used),
         aiJobsDead: sum((row) => row.aiJobs.dead),
         aiJobsFailed: sum((row) => row.aiJobs.failed),
         estimatedCostCents: sum((row) => row.estimatedCostCents),
@@ -196,15 +192,14 @@ export class GetAdminAiUsage {
   }
 }
 
-function usageRow(tenant: AdminUsageTenant, usage: { aiReplies: number; designRuns: number }, plans: readonly Plan[]): AdminAiUsageRow {
+function usageRow(tenant: AdminUsageTenant, usage: { aiReplies: number }, plans: readonly Plan[]): AdminAiUsageRow {
   const subscription = tenant.subscription ? { status: tenant.subscription.status as SubscriptionStatus, planKey: tenant.subscription.planKey } : null;
   const plan = effectivePlan(subscription, plans);
   return {
     tenant: { id: tenant.id, name: tenant.name, status: tenant.status },
     plan: { key: plan.key, name: plan.name },
     aiReplies: { used: usage.aiReplies, limit: plan.limits.aiRepliesPerMonth, percentUsed: percentUsed(usage.aiReplies, plan.limits.aiRepliesPerMonth) },
-    designRuns: { used: usage.designRuns, limit: plan.limits.designRunsPerMonth, percentUsed: percentUsed(usage.designRuns, plan.limits.designRunsPerMonth) },
     aiJobs: tenant.aiJobs,
-    estimatedCostCents: estimatedAiCostCents(usage.aiReplies, usage.designRuns),
+    estimatedCostCents: estimatedAiCostCents(usage.aiReplies),
   };
 }

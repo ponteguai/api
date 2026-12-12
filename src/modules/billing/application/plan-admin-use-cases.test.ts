@@ -69,7 +69,7 @@ describe('creating a plan', () => {
     assert.equal(s.audit[0]!.tenantId, null);
     assert.deepEqual(s.audit[0]!.changes, {
       key: { after: 'scale' }, name: { after: 'Scale' }, description: { after: null }, feeBps: { after: 50 }, limitsStores: { after: null }, limitsMembers: { after: 20 },
-      limitsChannels: { after: 3 }, limitsAgents: { after: null }, limitsAiRepliesPerMonth: { after: 2_000 }, limitsDesignRunsPerMonth: { after: null },
+      limitsChannels: { after: 3 }, limitsAgents: { after: null }, limitsAiRepliesPerMonth: { after: 2_000 },
       trialDays: { after: 0 }, sortOrder: { after: 0 }, status: { after: 'active' }, monthlyPriceCents: { after: 79_900 }, stripePriceId: { after: plan.prices[0]!.stripePriceId },
     });
   });

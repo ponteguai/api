@@ -53,7 +53,6 @@ describe('describeIntegrations', () => {
       database: true,
       redis: false,
       llm: false,
-      design_llm: false,
       evolution: false,
       email: false,
       stripe: false,

@@ -44,10 +44,8 @@ export function compareByAttention<T extends { attentionReasons: readonly Attent
  * LLM and image providers' (tokens, images), which the platform does not read.
  */
 export const ESTIMATED_COST_PER_AI_REPLY_CENTS = 2; // R$ 0,02 per agent reply
-export const ESTIMATED_COST_PER_DESIGN_RUN_CENTS = 30; // R$ 0,30 per design run
 
-export const estimatedAiCostCents = (aiReplies: number, designRuns: number): number =>
-  aiReplies * ESTIMATED_COST_PER_AI_REPLY_CENTS + designRuns * ESTIMATED_COST_PER_DESIGN_RUN_CENTS;
+export const estimatedAiCostCents = (aiReplies: number): number => aiReplies * ESTIMATED_COST_PER_AI_REPLY_CENTS;
 
 /** Whole percent of the plan limit used (floored, so 100 means the limit was reached); null when unlimited. */
 export function percentUsed(used: number, limit: number | null): number | null {

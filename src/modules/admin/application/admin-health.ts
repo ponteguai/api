@@ -14,7 +14,7 @@ export type HealthStatus = 'ok' | 'degraded' | 'down';
  */
 export type IntegrationState = 'ok' | 'failing' | 'down' | 'disabled' | 'unknown';
 
-export const INTEGRATION_NAMES = ['database', 'redis', 'llm', 'design_llm', 'evolution', 'email', 'stripe', 'storage', 'vercel_domains', 'clerk', 'sentry', 'mcp_server'] as const;
+export const INTEGRATION_NAMES = ['database', 'redis', 'llm', 'evolution', 'email', 'stripe', 'storage', 'vercel_domains', 'clerk', 'sentry', 'mcp_server'] as const;
 export type IntegrationName = (typeof INTEGRATION_NAMES)[number];
 
 /** Configuration facts only: hosts, model ids, provider names, on/off. Never a key, a password or a full connection string. */
