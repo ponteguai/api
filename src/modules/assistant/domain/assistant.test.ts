@@ -167,6 +167,13 @@ describe('buildSystemPrompt', () => {
     assert.match(full, /custom request/);
   });
 
+  it('speaks in the first person and, for a custom request, asks the customer to wait for the quote without mentioning the team', () => {
+    const full = buildSystemPrompt({ ...base, tools: AGENT_TOOLS });
+    assert.match(full, /first person singular/);
+    assert.match(full, /Aguarde que retorno com a cotação/);
+    assert.match(full, /Never say someone from the team will answer/);
+  });
+
   it('tells the model to search again for product ids, to write plain text and to share photo links', () => {
     const full = buildSystemPrompt({ ...base, tools: AGENT_TOOLS });
     assert.match(full, /call search_catalog again/);

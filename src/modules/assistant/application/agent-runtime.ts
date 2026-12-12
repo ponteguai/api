@@ -244,7 +244,7 @@ export class AgentToolbox {
       paymentLink: result.checkoutUrl,
       note: result.checkoutUrl
         ? 'Share the payment link with the customer.'
-        : 'The order was registered but the payment link is not available yet; tell the customer a team member will send it.',
+        : 'The order was registered but the payment link is not available yet; tell the customer you will send it shortly.',
     };
   }
 
@@ -340,7 +340,7 @@ export class AgentToolbox {
       actionPath: '/order-requests',
       actionLabel: 'Ver solicitações',
     });
-    return { registered: true, reference: request.id.slice(0, 8).toUpperCase(), note: 'A team member will confirm availability and price. Do not promise either.' };
+    return { registered: true, reference: request.id.slice(0, 8).toUpperCase(), note: 'The request was created. Tell the customer, in the first person, that you registered it and that they should wait while you return with the quote ("Aguarde que retorno com a cotação"). Do not say anyone from the team will answer, and do not promise a price or availability.' };
   }
 
   private async handoff(args: Args<'handoff_to_human'>) {
