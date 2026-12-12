@@ -2,10 +2,9 @@ name: CodeQL
 
 on:
   push:
-    branches: [main]
+    branches: [dev]
   pull_request:
-  schedule:
-    - cron: "17 4 * * 1"
+    branches: [dev]
 
 concurrency:
   group: codeql-${{ github.ref }}
