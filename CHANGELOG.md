@@ -20,6 +20,7 @@ Deploy: one migration runs before this version starts (automatically through `de
 
 ### Changed
 
+- **The WhatsApp agent always speaks in the first person** ("eu", "vou verificar") and no longer talks about "the team" as the one who will follow up (only a real hand-off to a person says so). After it creates a custom (pedido avulso) request it tells the customer to wait while it returns with the quote ("Aguarde que retorno com a cotação"), without promising a price or availability. Prompt rules, tool descriptions and tool notes changed; the dashboard's instructions template says the same.
 - **A store has either an external frontend (allowed origins) or a custom domain, never both.** Adding a custom domain to a store with allowed origins, or setting allowed origins on a store with a custom domain, is refused with a `422` business-rule error (clearing the origins, or removing the domains, is always allowed). A host lookup (`resolve?host=`) of a store with allowed origins answers `404` even for a domain registered before, and a path lookup returns `customDomain: null`.
 
 ## [0.4.0] - 2026-12-11
