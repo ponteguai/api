@@ -257,7 +257,7 @@ const log = (message: string, error?: unknown) => logger.error(error === undefin
       useFactory: (r: Runner, o: OrderRequestRepository, audit: AuditLogger) => new RejectOrderRequest(r, o, undefined, audit),
     },
   ],
-  exports: [ListOrderRequests, GetOrderRequest, ApproveOrderRequest, RejectOrderRequest],
+  exports: [ListOrderRequests, GetOrderRequest, ApproveOrderRequest, RejectOrderRequest, MESSAGING_GATEWAY],
 })
 export class AssistantModule implements OnApplicationBootstrap, BeforeApplicationShutdown {
   constructor(@Inject(AI_JOB_WORKER) private readonly worker: AiJobWorker | null) {}

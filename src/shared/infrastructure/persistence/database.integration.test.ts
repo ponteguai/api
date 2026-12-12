@@ -2198,6 +2198,10 @@ describe('database: RLS and repositories', { skip: url ? false : 'TEST_DATABASE_
         },
         createPortalSession: async () => ({ url: 'https://billing.stripe.test/p' }),
         getSubscription: async (id) => this.subs.get(id)!,
+        cancelSubscription: async (id) => {
+          const view = this.subs.get(id);
+          if (view) this.subs.set(id, { ...view, status: 'canceled', endedAt: new Date() });
+        },
         addInvoiceItem: async (input) => {
           if (this.failing) throw new Error('stripe is down');
           this.items.push(input);

@@ -13,6 +13,7 @@ interface Captured {
   authorization?: string;
   idempotencyKey?: string;
   form: URLSearchParams;
+  query: URLSearchParams;
 }
 
 describe('StripeBillingGateway (against a local fake Stripe)', () => {
@@ -33,6 +34,7 @@ describe('StripeBillingGateway (against a local fake Stripe)', () => {
           authorization: request.headers.authorization,
           idempotencyKey: request.headers['idempotency-key'] as string | undefined,
           form: new URLSearchParams(Buffer.concat(chunks).toString('utf8')),
+          query: url.searchParams,
         });
         response.writeHead(reply.status, { 'content-type': 'application/json' });
         response.end(JSON.stringify(reply.body));
@@ -191,6 +193,15 @@ describe('StripeBillingGateway (against a local fake Stripe)', () => {
     assert.equal(calls[1]!.form.get('auto_advance'), 'true');
     assert.equal(calls[1]!.form.get('pending_invoice_items_behavior'), 'include');
     assert.equal(calls[1]!.form.get('metadata[ledger_key]'), 'final:sub_1');
+  });
+
+  it('cancels a subscription now, without proration or a final invoice, idempotently', async () => {
+    respond({ id: 'sub_1', object: 'subscription', status: 'canceled' });
+    await gateway().cancelSubscription('sub_1');
+
+    assert.deepEqual([last().method, last().path, last().idempotencyKey], ['DELETE', '/v1/subscriptions/sub_1', 'cancel:sub_1']);
+    const params = last().form.size > 0 ? last().form : last().query;
+    assert.deepEqual([params.get('prorate'), params.get('invoice_now')], ['false', 'false']);
   });
 });
 

@@ -15,6 +15,16 @@ import {
 import { IdentityModule } from '../identity/identity.module';
 import { AnnouncementsModule } from '../announcements/announcements.module';
 import { PaymentsModule } from '../payments/payments.module';
+import { AssistantModule } from '../assistant/assistant.module';
+import { MESSAGING_GATEWAY, type MessagingGateway } from '../assistant/application/ports';
+import type { HandleStripeWebhook } from '../billing/application/billing-use-cases';
+import { BillingModule } from '../billing/billing.module';
+import { STRIPE_WEBHOOK_HANDLER } from '../billing/infrastructure/billing.controllers';
+import { DOMAIN_PROVISIONER, type DomainProvisioner } from '../domains/application/ports';
+import { DomainsModule } from '../domains/domains.module';
+import { TENANT_STORAGE_ERASER, type TenantStorageEraser } from '../storage/application/ports';
+import { GetTenantDeletion, RequestTenantDeletion, RunTenantDeletion } from './application/tenant-deletion';
+import { DrizzleTenantDeletionRepository } from './infrastructure/drizzle-tenant-deletion.repository';
 import {
   ADMIN_READER,
   GetAdminOverview,
@@ -42,13 +52,34 @@ type Runner = TenantTransactionRunner;
 
 const logger = new Logger('AdminBilling');
 const log = (message: string) => logger.error(message);
+const deletionLogger = new Logger('TenantDeletion');
 
 @Module({
-  imports: [IdentityModule, EntitlementsModule, PaymentsModule, AnnouncementsModule],
+  imports: [IdentityModule, EntitlementsModule, PaymentsModule, AnnouncementsModule, BillingModule, AssistantModule, DomainsModule],
   controllers: [AdminController, AdminPlansController, AdminPlanGrantsController, AdminAnnouncementsController],
   providers: [
     PlatformAdminGuard,
     { provide: ADMIN_READER, useClass: DrizzleAdminReader },
+    DrizzleTenantDeletionRepository,
+    {
+      provide: RunTenantDeletion,
+      inject: [TENANT_TRANSACTION_RUNNER, DrizzleTenantDeletionRepository, STRIPE_WEBHOOK_HANDLER, MESSAGING_GATEWAY, DOMAIN_PROVISIONER, TENANT_STORAGE_ERASER, AUDIT_LOGGER],
+      useFactory: (
+        r: Runner,
+        deletions: DrizzleTenantDeletionRepository,
+        billing: HandleStripeWebhook | null,
+        whatsapp: MessagingGateway,
+        domains: DomainProvisioner,
+        storage: TenantStorageEraser | null,
+        audit: AuditLogger,
+      ) => new RunTenantDeletion({ runner: r, deletions, billing, whatsapp, domains, storage, audit, log: (message) => deletionLogger.error(message) }),
+    },
+    {
+      provide: RequestTenantDeletion,
+      inject: [TENANT_TRANSACTION_RUNNER, DrizzleTenantDeletionRepository, RunTenantDeletion, AUDIT_LOGGER],
+      useFactory: (r: Runner, deletions: DrizzleTenantDeletionRepository, run: RunTenantDeletion, audit: AuditLogger) => new RequestTenantDeletion(r, deletions, run, { audit }),
+    },
+    { provide: GetTenantDeletion, inject: [TENANT_TRANSACTION_RUNNER, DrizzleTenantDeletionRepository], useFactory: (r: Runner, deletions: DrizzleTenantDeletionRepository) => new GetTenantDeletion(r, deletions) },
     { provide: GetAdminOverview, inject: [TENANT_TRANSACTION_RUNNER, ADMIN_READER, PLAN_CATALOG], useFactory: (r: Runner, reader: AdminReader, catalog: PlanCatalog) => new GetAdminOverview(r, reader, catalog) },
     { provide: ListAdminTenants, inject: [TENANT_TRANSACTION_RUNNER, ADMIN_READER, PLAN_CATALOG], useFactory: (r: Runner, reader: AdminReader, catalog: PlanCatalog) => new ListAdminTenants(r, reader, catalog) },
     {
@@ -99,7 +130,11 @@ const log = (message: string) => logger.error(message);
       useFactory: (r: Runner, reader: AdminReader, grants: PlanGrantRepository, catalog: PlanCatalog, audit: AuditLogger) => new RevokePlanGrant(r, reader, grants, catalog, audit),
     },
     { provide: SuspendTenant, inject: [TENANT_TRANSACTION_RUNNER, ADMIN_READER, AUDIT_LOGGER], useFactory: (r: Runner, reader: AdminReader, audit: AuditLogger) => new SuspendTenant(r, reader, audit) },
-    { provide: UnsuspendTenant, inject: [TENANT_TRANSACTION_RUNNER, ADMIN_READER, AUDIT_LOGGER], useFactory: (r: Runner, reader: AdminReader, audit: AuditLogger) => new UnsuspendTenant(r, reader, audit) },
+    {
+      provide: UnsuspendTenant,
+      inject: [TENANT_TRANSACTION_RUNNER, ADMIN_READER, AUDIT_LOGGER, DrizzleTenantDeletionRepository],
+      useFactory: (r: Runner, reader: AdminReader, audit: AuditLogger, deletions: DrizzleTenantDeletionRepository) => new UnsuspendTenant(r, reader, audit, deletions),
+    },
     { provide: ListAdminAuditLogs, inject: [TENANT_TRANSACTION_RUNNER, AUDIT_LOG_READER], useFactory: (r: Runner, logs: AuditLogReader) => new ListAdminAuditLogs(r, logs) },
     { provide: ListAdminAiJobs, inject: [TENANT_TRANSACTION_RUNNER, ADMIN_READER], useFactory: (r: Runner, reader: AdminReader) => new ListAdminAiJobs(r, reader) },
     { provide: RetryAdminAiJob, inject: [TENANT_TRANSACTION_RUNNER, ADMIN_READER, AUDIT_LOGGER], useFactory: (r: Runner, reader: AdminReader, audit: AuditLogger) => new RetryAdminAiJob(r, reader, audit) },

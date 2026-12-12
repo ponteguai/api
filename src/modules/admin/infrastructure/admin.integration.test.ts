@@ -41,6 +41,8 @@ import { AnnouncementDispatcher } from '../../announcements/application/announce
 import { CreateAnnouncement, GetAnnouncement, SendAnnouncement, UpdateAnnouncement } from '../../announcements/application/announcement-use-cases';
 import { DrizzleAnnouncementRepository } from '../../announcements/infrastructure/drizzle-announcement.repository';
 import { DrizzleAdminReader } from './drizzle-admin.reader';
+import { GetTenantDeletion, RequestTenantDeletion, RunTenantDeletion } from '../application/tenant-deletion';
+import { DrizzleTenantDeletionRepository, TENANT_TABLES_IN_DELETE_ORDER } from './drizzle-tenant-deletion.repository';
 
 const url = process.env.TEST_DATABASE_URL;
 
@@ -399,6 +401,106 @@ describe('platform admin against a migrated database', { skip: url ? false : 'TE
       const detail = await get.execute(id);
       assert.deepEqual([detail.status, detail.counts, detail.failures], ['sent', { recipients: 2, sent: 2, failed: 0, pending: 0 }, []]);
       await assert.rejects(db.runAsSystem(() => db.tx.execute(sql`insert into announcement_deliveries (announcement_id, tenant_id, email) values (${id}::uuid, ${a.tenant.id}::uuid, ${a.user.email!.toLowerCase()})`)), causedBy(/announcement_deliveries_once/));
+    });
+  });
+
+  describe('tenant deletion, end to end against the database', () => {
+    const deletions = () => new DrizzleTenantDeletionRepository(db);
+    const deletionUseCases = (removed: string[]) => {
+      const run = new RunTenantDeletion({
+        runner: db,
+        deletions: deletions(),
+        billing: { closeForDeletion: async () => 'none' },
+        whatsapp: { deleteInstance: async (name) => void removed.push(`whatsapp:${name}`) },
+        domains: { remove: async (domain) => (removed.push(`domain:${domain.hostname}`), 'removed' as const) },
+        storage: { deleteTenantObjects: async () => (removed.push('storage'), 0) },
+        audit,
+      });
+      const scheduled: (() => Promise<unknown>)[] = [];
+      const request = new RequestTenantDeletion(db, deletions(), run, { audit, schedule: (work) => scheduled.push(work) });
+      return { request, drain: async () => { for (const work of scheduled.splice(0)) await work(); } };
+    };
+    const countIn = async (tenantId: string, table: string) => {
+      const column = table === 'tenants' ? 'id' : 'tenant_id';
+      const { rows } = await db.run(tenantId, () => db.tx.execute(sql.raw(`select count(*)::int as n from ${table} where ${column} = '${tenantId}'`)));
+      return Number((rows[0] as { n: number }).n);
+    };
+
+    it('deletes every row, secret and audit entry of the tenant (and only of that tenant), keeping the platform record and the users', async () => {
+      const victim = await seed();
+      const bystander = await seed();
+      const { tenant, store, user } = victim;
+      await kit.shipment(tenant.id, victim.order);
+      const { channel } = await new CreateChannel(db, new DrizzleChannelRepository(db), gateway, 'https://api.example.com').execute(tenant.id, { storeId: store.id, name: 'Vendas', integration: 'baileys' });
+      const conversation = await db.run(tenant.id, () => new DrizzleConversationRepository(db).upsertForContact({ tenantId: tenant.id, channelId: channel.id, contactPhone: '5545900003333', contactName: 'Comprador', now: new Date() }));
+      await db.run(tenant.id, () => new DrizzleAiJobQueue(db, { debounceMs: 0, maxAttempts: 5 }).enqueue(tenant.id, conversation.id));
+      const hostname = `del-${randomUUID().slice(0, 8)}.example.com`;
+      await db.run(tenant.id, () => new DrizzleStoreDomainRepository(db).insert({
+        id: randomUUID(), tenantId: tenant.id, storeId: store.id, hostname, status: 'active', provider: 'vercel', providerId: hostname,
+        dnsInstructions: [], statusReason: null, verifiedAt: new Date(), createdAt: new Date(), updatedAt: new Date(),
+      }));
+      await db.run(tenant.id, () => new DrizzleSubscriptionRepository(db).insertIfAbsent({
+        id: randomUUID(), tenantId: tenant.id, stripeCustomerId: `cus_${randomUUID().slice(0, 8)}`, stripeSubscriptionId: null, planKey: null, stripePriceId: null, status: 'none',
+        currency: null, startedAt: null, currentPeriodStart: null, currentPeriodEnd: null, cancelAtPeriodEnd: false, finalSettledAt: null, createdAt: new Date(), updatedAt: new Date(),
+      }));
+      await db.run(tenant.id, () => db.tx.execute(sql`insert into payment_credentials (tenant_id, store_id, provider, secret_ciphertext, webhook_username, webhook_password_hash) values (${tenant.id}::uuid, ${store.id}::uuid, 'pagarme', 'sealed', 'hook', 'hash')`));
+      const removed: string[] = [];
+      const { request, drain } = deletionUseCases(removed);
+
+      // Preconditions: suspended first, exact name
+      await assert.rejects(asAdmin(() => request.execute(tenant.id, adminActor.id, { confirmName: victim.name })), /suspend the tenant/);
+      await asAdmin(() => suspend().execute(tenant.id, adminActor.id, { reason: 'Pedido de exclusão (LGPD)' }));
+      await assert.rejects(asAdmin(() => request.execute(tenant.id, adminActor.id, { confirmName: 'outro nome' })), /does not match/);
+
+      const started = await asAdmin(() => request.execute(tenant.id, adminActor.id, { confirmName: victim.name }));
+      assert.equal(started.status, 'running');
+      await drain();
+
+      const done = await new GetTenantDeletion(db, deletions()).execute(tenant.id);
+      assert.equal(done.status, 'completed');
+      assert.deepEqual(removed, [`whatsapp:${channel.instanceName}`, `domain:${hostname}`, 'storage']);
+      assert.ok(Number(done.report.rows) > 10);
+      assert.ok(Number(done.report.auditEntries) >= 2, 'the tenant trail (creation, suspension...) is purged');
+      assert.equal(done.report.secrets, 1);
+
+      for (const table of [...TENANT_TABLES_IN_DELETE_ORDER, 'audit_logs', 'tenants']) {
+        assert.equal(await countIn(tenant.id, table), 0, `${table} still has rows of the deleted tenant`);
+      }
+      assert.equal(await countIn(bystander.tenant.id, 'tenants'), 1);
+      assert.equal(await countIn(bystander.tenant.id, 'orders'), 1, 'another tenant is untouched');
+
+      // Kept: the user (may belong to other companies; only the membership went) and the platform-level record
+      const [owner] = await db.runAsSystem(() => db.tx.select().from(schema.users).where(eq(schema.users.id, user.id)));
+      assert.ok(owner);
+      const platform = await db.runAsSystem(() => logs.list({ entityId: tenant.id }, { limit: 10, offset: 0 }));
+      assert.deepEqual(platform.map((entry) => [entry.tenantId, entry.action]).sort(), [[null, 'admin.tenant.deleted'], [null, 'admin.tenant.deletion_requested']]);
+      assert.equal(platform.find((entry) => entry.action === 'admin.tenant.deletion_requested')!.actorType, 'platform_admin');
+      await assert.rejects(asAdmin(() => request.execute(tenant.id, adminActor.id, { confirmName: victim.name })), ConflictError);
+    });
+
+    it('refuses to delete a tenant or purge its audit log outside a running deletion, and keeps the record out of the runtime role\'s reach', async () => {
+      const a = await seed();
+      const b = await seed();
+      await assert.rejects(db.run(a.tenant.id, () => db.tx.execute(sql`delete from tenants where id = ${a.tenant.id}::uuid`)), causedBy(/platform deletion/));
+      await assert.rejects(db.run(a.tenant.id, () => db.tx.execute(sql`select purge_tenant_audit_logs(${a.tenant.id}::uuid)`)), causedBy(/while its deletion is running/));
+      await assert.rejects(db.run(a.tenant.id, () => db.tx.execute(sql`select purge_tenant_audit_logs(${b.tenant.id}::uuid)`)), causedBy(/from that tenant's scope/));
+      await assert.rejects(db.runAsSystem(() => db.tx.execute(sql`select purge_tenant_audit_logs(${a.tenant.id}::uuid)`)), causedBy(/from that tenant's scope/));
+      await assert.rejects(
+        db.run(a.tenant.id, () => db.tx.execute(sql`insert into tenant_deletions (tenant_id, tenant_name, requested_by) values (${a.tenant.id}::uuid, 'x', 'y')`)),
+        causedBy(/row-level security/),
+      );
+      await db.runAsSystem(() => db.tx.execute(sql`insert into tenant_deletions (tenant_id, tenant_name, requested_by, status, completed_at) values (${b.tenant.id}::uuid, 'x', 'y', 'completed', now())`));
+      await assert.rejects(db.runAsSystem(() => db.tx.execute(sql`delete from tenant_deletions where tenant_id = ${b.tenant.id}::uuid`)), causedBy(/permission denied/));
+      assert.equal(await countIn(a.tenant.id, 'tenant_deletions'), 0, 'a tenant sees no other tenant\'s deletion');
+      // A deletion that is not running does not open the purge either (b is active, its record says completed)
+      await assert.rejects(db.run(b.tenant.id, () => db.tx.execute(sql`select purge_tenant_audit_logs(${b.tenant.id}::uuid)`)), causedBy(/while its deletion is running/));
+    });
+
+    it('a tenant whose deletion started cannot be reinstated', async () => {
+      const ctx = await seed();
+      await asAdmin(() => suspend().execute(ctx.tenant.id, adminActor.id, { reason: 'Pedido de exclusão' }));
+      await asAdmin(() => deletionUseCases([]).request.execute(ctx.tenant.id, adminActor.id, { confirmName: ctx.name }));
+      await assert.rejects(asAdmin(() => new UnsuspendTenant(db, reader, audit, deletions()).execute(ctx.tenant.id, { reason: 'voltar atrás' })), /being deleted/);
     });
   });
 });

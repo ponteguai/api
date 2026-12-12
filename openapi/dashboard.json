@@ -2015,6 +2015,134 @@
         "x-permission-granted-to": "platform staff: Clerk users with publicMetadata.role = \"admin\" (no x-tenant-id)"
       }
     },
+    "/v1/admin/tenants/{tenantId}/delete": {
+      "post": {
+        "operationId": "adminDeleteTenant",
+        "tags": [
+          "Admin"
+        ],
+        "summary": "Delete a tenant and all its data (irreversible)",
+        "description": "Also how an LGPD erasure request for a whole company is served. Preconditions: the tenant is **suspended** (422 `business_rule_violation` otherwise) and `confirmName` is its exact name (400 otherwise). Answers **202** with the progress at once; the steps run in the background (follow them with `GET .../deletion`): cancel the Stripe subscription now (no proration credit) and bill the revenue fee earned since the last renewal through the final settlement; delete gateway/carrier credentials and WhatsApp instance tokens; delete the Evolution instances of every channel; remove the custom domains from the Vercel project; delete every uploaded file under the tenant's storage prefix; then, in one transaction, every row of the tenant (stores, catalog, customers, orders, payments, refunds, conversations, agents, channels, members, invitations, subscription, fee ledger, usage...), its audit entries and the tenant itself. Clerk users are not deleted (they may belong to other companies): only their memberships. Kept on purpose: the platform-level record (`tenant_deletions`: id, name, who asked, when, counts) and two platform audit entries (`admin.tenant.deletion_requested`, `admin.tenant.deleted`, no tenant id); the Stripe customer and its invoices stay in Stripe. Every step is idempotent: a failed or interrupted deletion is resumed by calling this again (same `confirmName`). The suspension can no longer be lifted once a deletion exists.\n\n404 unknown tenant; 409 already deleted; while it is running, a repeat returns the current progress without starting a second run.",
+        "parameters": [
+          {
+            "name": "tenantId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "confirmName": {
+                    "type": "string",
+                    "maxLength": 200
+                  }
+                },
+                "required": [
+                  "confirmName"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Accepted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminTenantDeletion"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidInput"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "security": [
+          {
+            "clerkBearer": []
+          }
+        ],
+        "x-required-permission": "platform_admin",
+        "x-permission-granted-to": "platform staff: Clerk users with publicMetadata.role = \"admin\" (no x-tenant-id)",
+        "x-audit-actions": [
+          "admin.tenant.deletion_requested",
+          "admin.tenant.deleted"
+        ]
+      }
+    },
+    "/v1/admin/tenants/{tenantId}/deletion": {
+      "get": {
+        "operationId": "adminGetTenantDeletion",
+        "tags": [
+          "Admin"
+        ],
+        "summary": "Progress (or record) of a tenant deletion",
+        "description": "404 when no deletion was ever requested for this tenant. Still answers after the tenant is gone (`status: completed`).",
+        "parameters": [
+          {
+            "name": "tenantId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminTenantDeletion"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidInput"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "security": [
+          {
+            "clerkBearer": []
+          }
+        ],
+        "x-required-permission": "platform_admin",
+        "x-permission-granted-to": "platform staff: Clerk users with publicMetadata.role = \"admin\" (no x-tenant-id)"
+      }
+    },
     "/v1/admin/tenants/{tenantId}/plan-grant": {
       "get": {
         "operationId": "adminGetPlanGrants",
@@ -2294,7 +2422,7 @@
           "Admin"
         ],
         "summary": "Reinstate a suspended tenant",
-        "description": "`reason` is required. 409 when the tenant is not suspended.",
+        "description": "`reason` is required. 409 when the tenant is not suspended, or when its deletion has started (there is no way back).",
         "parameters": [
           {
             "name": "tenantId",
@@ -11642,6 +11770,126 @@
               "active",
               "suspended"
             ]
+          }
+        }
+      },
+      "AdminTenantDeletion": {
+        "type": "object",
+        "required": [
+          "tenantId",
+          "tenantName",
+          "requestedBy",
+          "status",
+          "steps",
+          "completedSteps",
+          "report",
+          "lastError",
+          "attempts",
+          "requestedAt",
+          "updatedAt",
+          "completedAt",
+          "resumable"
+        ],
+        "properties": {
+          "tenantId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "tenantName": {
+            "type": "string",
+            "description": "Kept after the deletion: the platform-level record of which company was deleted"
+          },
+          "requestedBy": {
+            "type": "string",
+            "description": "Clerk user id of the platform admin who asked"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "running",
+              "failed",
+              "completed"
+            ],
+            "description": "`failed`: a step failed (see `lastError`); `POST .../delete` again resumes from that step"
+          },
+          "steps": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "key",
+                "done"
+              ],
+              "properties": {
+                "key": {
+                  "type": "string",
+                  "enum": [
+                    "billing",
+                    "secrets",
+                    "whatsapp",
+                    "domains",
+                    "storage",
+                    "data"
+                  ]
+                },
+                "done": {
+                  "type": "boolean"
+                }
+              }
+            },
+            "description": "In order: cancel the Stripe subscription and settle the last revenue fee; delete gateway/carrier credentials and WhatsApp instance tokens; delete the WhatsApp (Evolution) instances; remove the custom domains from Vercel; delete the uploaded files; delete every row of the tenant, its audit entries and the tenant itself (one transaction)"
+          },
+          "completedSteps": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "billing",
+                "secrets",
+                "whatsapp",
+                "domains",
+                "storage",
+                "data"
+              ]
+            }
+          },
+          "report": {
+            "type": "object",
+            "additionalProperties": {
+              "type": [
+                "integer",
+                "string"
+              ]
+            },
+            "description": "Counts per step (`secrets`, `whatsappInstances`, `customDomains`, `storageObjects`, `rows`, `auditEntries`) and `subscription` (`none`, `canceled`, `billing_not_configured`). No personal data"
+          },
+          "lastError": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "attempts": {
+            "type": "integer"
+          },
+          "requestedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "completedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "resumable": {
+            "type": "boolean",
+            "description": "`failed`, or `running` without progress for 15 minutes (interrupted): `POST .../delete` resumes it"
           }
         }
       },

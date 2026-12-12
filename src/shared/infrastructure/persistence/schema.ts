@@ -507,3 +507,18 @@ export const announcementDeliveries = pgTable('announcement_deliveries', {
   createdAt: createdAt(),
   updatedAt: updatedAt(),
 });
+
+// Platform-level progress and record of a tenant deletion (no foreign key: it outlives the tenant). System scope writes only.
+export const tenantDeletions = pgTable('tenant_deletions', {
+  tenantId: uuid('tenant_id').primaryKey(),
+  tenantName: text('tenant_name').notNull(),
+  requestedBy: text('requested_by').notNull(),
+  status: text('status').notNull().default('running'),
+  completedSteps: text('completed_steps').array().notNull().default([]),
+  report: jsonb('report').$type<Record<string, number | string>>().notNull().default({}),
+  lastError: text('last_error'),
+  attempts: integer('attempts').notNull().default(1),
+  requestedAt: timestamp('requested_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),
+  updatedAt: updatedAt(),
+  completedAt: timestamp('completed_at', { withTimezone: true, mode: 'date' }),
+});

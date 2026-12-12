@@ -43,11 +43,19 @@ export interface StorageAdmin {
   getBucket(id: string): Promise<BucketInfo | null>;
   createBucket(id: string, spec: BucketSpec): Promise<void>;
   updateBucket(id: string, spec: BucketSpec): Promise<void>;
-  /** Every object of the bucket, walking the folders. */
-  listObjects(bucket: string): AsyncGenerator<StorageObjectInfo>;
+  /** Every object of the bucket (or under `prefix`), walking the folders. */
+  listObjects(bucket: string, prefix?: string): AsyncGenerator<StorageObjectInfo>;
   /** Deletes up to a few hundred keys in one call; returns how many the storage reports as removed. */
   deleteObjects(bucket: string, keys: string[]): Promise<number>;
 }
 
 /** Null when no storage is configured. */
 export type OptionalStorage = StoragePort | null;
+
+/** Removes every object a tenant ever uploaded (keys under `<tenantId>/`), for the platform deletion of the tenant. */
+export interface TenantStorageEraser {
+  /** Idempotent: returns how many objects were removed (0 when there was nothing left). */
+  deleteTenantObjects(tenantId: string): Promise<number>;
+}
+
+export const TENANT_STORAGE_ERASER = Symbol('TenantStorageEraser');

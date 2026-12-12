@@ -52,6 +52,7 @@ class World {
   paidOrders: { paidAt: Date; totalCents: number }[] = [];
   invoiceItems: Parameters<BillingGateway['addInvoiceItem']>[0][] = [];
   settlements: Parameters<BillingGateway['createSettlementInvoice']>[0][] = [];
+  cancelled: string[] = [];
   customersCreated = 0;
   checkouts: Parameters<BillingGateway['createCheckoutSession']>[0][] = [];
   invoicesFinalized = new Set<string>();
@@ -79,6 +80,12 @@ class World {
       const view = this.stripe.get(id);
       if (!view) throw new Error(`unknown subscription ${id}`);
       return view;
+    },
+    cancelSubscription: async (id) => {
+      const view = this.stripe.get(id);
+      if (!view) throw new Error(`unknown subscription ${id}`);
+      this.cancelled.push(id);
+      this.stripe.set(id, { ...view, status: 'canceled', endedAt: this.now, cancelAtPeriodEnd: false });
     },
     addInvoiceItem: async (input) => {
       if (this.invoicesFinalized.has(input.invoiceId)) throw new InvoiceNotEditableError();
@@ -438,6 +445,30 @@ describe('final settlement after the subscription ends', () => {
     await world.send(subscriptionEvent('customer.subscription.deleted'));
     assert.equal(world.settlements.length, 0);
     assert.equal(world.ledger.find((entry) => entry.stripeInvoiceId === 'final:sub_1')!.status, 'waived');
+  });
+});
+
+describe('closing the subscription for a tenant deletion', () => {
+  it('cancels now and bills the revenue since the last renewal through the final settlement, once', async () => {
+    const world = new World();
+    world.subscribeToPro();
+    world.now = d('2026-06-10T12:00:00Z');
+    world.paidOrders = [{ paidAt: d('2026-06-01T10:00:00Z'), totalCents: 300_000 }];
+
+    assert.equal(await world.handler().closeForDeletion(TENANT), 'canceled');
+    assert.deepEqual(world.cancelled, ['sub_1']);
+    assert.equal(world.subscription!.status, 'canceled');
+    assert.deepEqual(world.settlements.map((settlement) => [settlement.ledgerKey, settlement.amountCents]), [['final:sub_1', 3_000]]);
+
+    assert.equal(await world.handler().closeForDeletion(TENANT), 'canceled', 'a retry is harmless');
+    assert.deepEqual(world.cancelled, ['sub_1'], 'an ended subscription is not cancelled again');
+    assert.equal(world.settlements.length, 1, 'nor billed again');
+  });
+
+  it('has nothing to do for a tenant that never subscribed', async () => {
+    const world = new World();
+    assert.equal(await world.handler().closeForDeletion(TENANT), 'none');
+    assert.deepEqual([world.cancelled, world.settlements], [[], []]);
   });
 });
 
