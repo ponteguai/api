@@ -1923,6 +1923,15 @@ describe('database: RLS and repositories', { skip: url ? false : 'TEST_DATABASE_
 
       const cleared = await productsUc.update().execute(a.id, khamrah.id, { brand: null, tags: null });
       assert.deepEqual([cleared.brand, cleared.tags], [null, []]);
+
+      // Accents are ignored too: one brand, shown with its most used spelling (the accented one on a tie)
+      const idole = await create(a.id, { name: 'Idôle', brand: 'Lancôme' });
+      const lavie = await create(a.id, { name: 'La Vie Est Belle', brand: 'LANCOME' });
+      assert.deepEqual(await ids({ brand: 'lancome' }), [idole.id, lavie.id].sort());
+      assert.deepEqual(await ids({ brand: 'Lancôme' }), [idole.id, lavie.id].sort());
+      assert.deepEqual(await ids({ q: 'idole' }), [idole.id], 'the text search ignores accents');
+      const accented = await new GetCatalogFacets(db, new DrizzleProductRepository(db)).execute(a.id);
+      assert.deepEqual(accented.brands.filter((brand) => brand.name.toLowerCase().startsWith('lanc')), [{ name: 'Lancôme', productCount: 2 }]);
       await assert.rejects(productsUc.update().execute(a.id, sauvage.id, { tags: Array.from({ length: 21 }, (_, i) => `t${i}`) }), ValidationError);
     });
 

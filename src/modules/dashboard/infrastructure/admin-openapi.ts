@@ -211,7 +211,7 @@ function schemas(): Record<string, Json> {
       sku: text,
       name: text,
       description: nullable(text),
-      brand: { ...nullable(text), description: 'Brand or manufacturer as typed; filters compare it case-insensitively' },
+      brand: { ...nullable(text), description: 'Brand or manufacturer as typed; filters compare it ignoring case and accents (Lancôme = lancome)' },
       tags: { ...array(text), description: 'Lowercase, unique labels (at most 20)' },
       retailPriceCents: int,
       wholesalePriceCents: nullable(int),
@@ -220,7 +220,7 @@ function schemas(): Record<string, Json> {
       createdAt: dateTime,
     }),
     CatalogFacets: object({
-      brands: { ...array(object({ name: text, productCount: int })), description: 'Brands in use (grouped case-insensitively), most used first' },
+      brands: { ...array(object({ name: text, productCount: int })), description: 'Brands in use (grouped ignoring case and accents, shown with the most used spelling), most used first' },
       tags: { ...array(object({ name: text, productCount: int })), description: 'Tags in use, most used first' },
     }),
     StoreProduct: object({
@@ -865,7 +865,7 @@ export const ADMIN_OPERATIONS: Record<string, Doc> = {
     id: 'listProducts',
     tag: 'Catalog',
     summary: 'List products',
-    description: '`q` matches name, sku or brand; `brand` matches the whole brand case-insensitively; `tag` (repeatable) requires every tag.',
+    description: '`q` matches name, sku or brand; `brand` matches the whole brand ignoring case and accents (name and brand in `q` too); `tag` (repeatable) requires every tag.',
     query: catalogHttp.listQuery,
     response: list('Product'),
     paginated: true,

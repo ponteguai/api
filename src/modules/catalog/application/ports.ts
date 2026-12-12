@@ -3,7 +3,7 @@ import type { CatalogFacets, CatalogFilter, Product } from '../domain/product';
 export interface ProductFilter extends CatalogFilter {
   limit: number;
   offset: number;
-  /** Case-insensitive match on name, SKU or brand. */
+  /** Match on name, SKU or brand, ignoring case (and accents for name and brand). */
   search?: string;
   active?: boolean;
 }

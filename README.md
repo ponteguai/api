@@ -449,7 +449,8 @@ It is on outside production and **off in production** unless `ENABLE_ADMIN_OPENA
 ### Public storefront (no authentication, rate limited)
 
 `GET /public/resolve` (host/slug -> store), `GET /public/stores/:slug` (profile), `GET /public/stores/:slug/products[/:id]`
-(`?q=` name or brand, `?brand=`, repeatable `?tag=`), `GET /public/stores/:slug/facets` (brands and tags of the published
+(`?q=` name or brand, `?brand=`, repeatable `?tag=`; brand and text search ignore case and accents, so `lancome` finds
+"Lancôme"), `GET /public/stores/:slug/facets` (brands and tags of the published
 products, with counts), `GET /public/postal-codes/:cep` (street, neighborhood, city and state of a CEP to prefill address
 forms: BrasilAPI with ViaCEP as fallback, cached in memory), `POST .../quote`, `POST .../checkout` (server-side prices, `Idempotency-Key` supported), `GET /public/orders/:token`,
 `POST /public/orders/:token/payment-link`. Prices always come from the store's published catalog; the customer's order

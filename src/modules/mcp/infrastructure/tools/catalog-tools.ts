@@ -24,7 +24,7 @@ export function catalogTools(uc: McpUseCases): ToolDefinition[] {
       untrusted: false,
       input: z.strictObject({
         q: searchField('Search by product name, sku or brand.'),
-        brand: z.string().trim().max(80).optional().describe('Only this brand (whole name, case-insensitive).'),
+        brand: z.string().trim().max(80).optional().describe('Only this brand (whole name, ignoring case and accents).'),
         tags: z.array(z.string().trim().min(1).max(40)).max(5).optional().describe('Only products with all of these tags.'),
         storeId: uuidField('Only products published in this store').optional(),
         status: z.enum(['active', 'inactive', 'all']).optional().describe('`active` (default: all) = sellable; `inactive` = deactivated, hidden from every store.'),

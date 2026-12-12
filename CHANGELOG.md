@@ -5,9 +5,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); ver
 
 ## [0.4.0] - 2026-12-11
 
-Deploy: three migrations run before this version starts (automatically through `deploy.yml`): `0003_plan_grants.sql`,
-`0004_announcements.sql` and `0005_tenant_deletion.sql`, all additive (new tables, policies, a guarded purge function and a
-delete trigger on `tenants`). New optional environment variable `MCP_HEALTH_URL` (default `http://mcp:3100/health`, `off` to
+Deploy: four migrations run before this version starts (automatically through `deploy.yml`): `0003_plan_grants.sql`,
+`0004_announcements.sql`, `0005_tenant_deletion.sql` and `0006_brand_accents.sql`, all additive (new tables, policies, a guarded purge function, a
+delete trigger on `tenants`, and the brand index rebuilt to ignore accents). New optional environment variable `MCP_HEALTH_URL` (default `http://mcp:3100/health`, `off` to
 skip). Announcements start a background dispatcher in every API process.
 
 ### Added (platform admin)
@@ -33,6 +33,13 @@ skip). Announcements start a background dispatcher in every API process.
   `GET /v1/admin/ai-usage?month=` (AI replies and design runs vs plan limits, dead/failed AI jobs, estimated cost, totals).
 - **Global search**: `GET /v1/admin/search?q` across tenant names, store slugs (current and former) and names, custom domains,
   allowed origins, member e-mails/names and pasted tenant/store/order ids; exact matches first.
+
+### Fixed (catalog)
+
+- **Brands ignore accents**: the brand filter (`?brand=`, dashboard and public API, MCP `list_products`), the facets and the
+  text search (`q`, name and brand) compare ignoring accents as well as case, so "Lancôme", "Lancome" and "LANCOME" are one
+  brand; the facet shows the most used spelling (the accented one on a tie). Plain `translate()`, no extension; migration
+  `0006_brand_accents.sql` rebuilds the brand index on the same expression.
 
 ### Fixed (platform admin)
 

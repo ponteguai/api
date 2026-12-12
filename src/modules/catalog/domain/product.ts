@@ -186,7 +186,7 @@ export function applyProductUpdate(product: Product, input: ProductUpdateInput, 
 
 export const MAX_FILTER_TAGS = 5;
 
-/** Narrows a product list: the brand matches case-insensitively, and every tag must be present (AND). */
+/** Narrows a product list: the brand matches ignoring case and accents, and every tag must be present (AND). */
 export interface CatalogFilter {
   brand?: string;
   tags?: string[];

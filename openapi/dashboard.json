@@ -6197,7 +6197,7 @@
           "Catalog"
         ],
         "summary": "List products",
-        "description": "`q` matches name, sku or brand; `brand` matches the whole brand case-insensitively; `tag` (repeatable) requires every tag.",
+        "description": "`q` matches name, sku or brand; `brand` matches the whole brand ignoring case and accents (name and brand in `q` too); `tag` (repeatable) requires every tag.",
         "parameters": [
           {
             "name": "limit",
@@ -8891,7 +8891,7 @@
               "string",
               "null"
             ],
-            "description": "Brand or manufacturer as typed; filters compare it case-insensitively"
+            "description": "Brand or manufacturer as typed; filters compare it ignoring case and accents (Lancôme = lancome)"
           },
           "tags": {
             "type": "array",
@@ -8949,7 +8949,7 @@
                 }
               }
             },
-            "description": "Brands in use (grouped case-insensitively), most used first"
+            "description": "Brands in use (grouped ignoring case and accents, shown with the most used spelling), most used first"
           },
           "tags": {
             "type": "array",
