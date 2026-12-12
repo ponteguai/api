@@ -5,7 +5,39 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); ver
 
 ## [0.4.0] - 2026-12-11
 
-No migration and no new environment variable.
+Deploy: three migrations run before this version starts (automatically through `deploy.yml`): `0003_plan_grants.sql`,
+`0004_announcements.sql` and `0005_tenant_deletion.sql`, all additive (new tables, policies, a guarded purge function and a
+delete trigger on `tenants`). New optional environment variable `MCP_HEALTH_URL` (default `http://mcp:3100/health`, `off` to
+skip). Announcements start a background dispatcher in every API process.
+
+### Added (platform admin)
+
+- **Plan grants**: the admin can grant a tenant a plan without Stripe (courtesy, partnership, test companies), with a required
+  reason and an optional expiry (`GET/POST /v1/admin/tenants/:id/plan-grant`, `POST .../revoke`, migration 0003). An active grant
+  takes precedence over the subscription and the default plan (limits, AI replies, design runs, `GET /billing` with
+  `planSource` and `grant`); the Stripe subscription, if any, keeps being billed with its own plan's fee; a granted tenant
+  without a subscription pays nothing. Tenant list, detail and overview show the effective plan and its source.
+- **Announcements**: service notices (maintenance, new prices) e-mailed to the owners (optionally admins) of all active
+  companies, of the companies on given plans (granted plans included) or of chosen companies, with preview, test-to-self and an
+  idempotent, resumable background send in small batches (`/v1/admin/announcements`, migration 0004).
+- **Tenant deletion** (also how an LGPD erasure request for a whole company is served): `POST /v1/admin/tenants/:id/delete`
+  with `confirmName` (suspended tenants only, 202) and `GET .../deletion`. Resumable steps: Stripe cancellation with the final
+  fee settlement, credentials and secrets, WhatsApp instances, Vercel domains, storage files, then every tenant row, plan
+  grants, announcement deliveries and audit entries in one transaction (guarded functions, migration 0005). A platform-level
+  record and two platform audit entries are kept; the suspension cannot be lifted once a deletion exists.
+- **Platform health**: `GET /v1/admin/health` (status `ok/degraded/down` with reasons, version, uptime, migrations,
+  integration configuration with in-memory last success/last error, MCP server reachability and version, AI job failures in
+  24 h) and a rate-limited `POST /v1/admin/health/check/{llm|evolution}` live check.
+- **WhatsApp channels and AI usage across tenants**: `GET /v1/admin/channels` (agent, last inbound/outbound, conversations
+  waiting for a person, attention reasons: disconnected, no agent, agent inactive, agent not answering) and
+  `GET /v1/admin/ai-usage?month=` (AI replies and design runs vs plan limits, dead/failed AI jobs, estimated cost, totals).
+- **Global search**: `GET /v1/admin/search?q` across tenant names, store slugs (current and former) and names, custom domains,
+  allowed origins, member e-mails/names and pasted tenant/store/order ids; exact matches first.
+
+### Fixed (platform admin)
+
+- The tenant detail counted agents, AI replies and design runs in the system scope, where those tables are invisible, so they
+  always read 0; they are now counted in the tenant's own scope.
 
 ### Fixed
 
