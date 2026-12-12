@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { beforeEach, describe, it } from 'node:test';
 import { BusinessRuleError, PlanLimitError, UnauthenticatedError, ValidationError } from '../../../shared/domain/errors';
 import type { FeeWindow } from '../domain/fees';
+import type { PlanGrant } from '../domain/plan-grant';
 import type { Subscription } from '../domain/subscription';
 import { limitsFixture, priceFixture, testCatalog } from '../infrastructure/testing/in-memory-plans';
 import { GetBillingOverview, HandleStripeWebhook, StartCheckout } from './billing-use-cases';
@@ -19,6 +20,20 @@ const STORE = '22222222-2222-4222-8222-222222222222';
 const CUSTOMER = 'cus_1';
 const d = (iso: string) => new Date(iso);
 
+const grantFixture = (planKey: string, overrides: Partial<PlanGrant> = {}): PlanGrant => ({
+  id: '33333333-3333-4333-8333-333333333333',
+  tenantId: TENANT,
+  planKey,
+  reason: 'Parceria',
+  grantedBy: 'user_admin',
+  startsAt: d('2026-07-01T00:00:00Z'),
+  expiresAt: null,
+  revokedAt: null,
+  revokedBy: null,
+  createdAt: d('2026-07-01T00:00:00Z'),
+  ...overrides,
+});
+
 
 const runner = {
   run: <T>(_tenantId: string, work: () => Promise<T>) => work(),
@@ -30,6 +45,7 @@ class World {
   planStore = testCatalog();
   catalog = this.planStore.catalog;
   subscription: Subscription | null = null;
+  grant: PlanGrant | null = null;
   ledger: FeePeriod[] = [];
   eventIds = new Set<string>();
   stripe = new Map<string, StripeSubscriptionView>();
@@ -90,6 +106,15 @@ class World {
       this.subscription = subscription;
     },
     findByCustomerId: async (customerId: string) => (this.subscription?.stripeCustomerId === customerId ? this.subscription : null),
+  };
+
+  grants = {
+    findOpen: async () => (this.grant && !this.grant.revokedAt ? this.grant : null),
+    list: async () => (this.grant ? [this.grant] : []),
+    insert: async (grant: PlanGrant) => {
+      this.grant = grant;
+    },
+    close: async () => false,
   };
 
   fees = {
@@ -510,7 +535,7 @@ describe('subscription sync', () => {
 
 describe('plan entitlements', () => {
   const world = () => new World();
-  const entitlements = (w: World) => new PlanEntitlements(runner, w.subscriptions, w.usage, w.catalog, () => w.now);
+  const entitlements = (w: World) => new PlanEntitlements(runner, w.subscriptions, w.usage, w.catalog, w.grants, () => w.now);
 
   it('limits stores by the plan, with the default plan for tenants without a paid subscription', async () => {
     const w = world();
@@ -611,6 +636,32 @@ describe('plan entitlements', () => {
     await off.assertCanAddStore();
     await off.assertCanAddMember();
   });
+
+  it('applies an active plan grant ahead of the subscription and the default plan, until it expires or is revoked', async () => {
+    const w = world();
+    w.stores = 3;
+    await assert.rejects(entitlements(w).assertCanAddStore(TENANT), PlanLimitError, 'Free allows 1 store');
+
+    w.grant = grantFixture('scale', { expiresAt: d('2026-08-01T00:00:00Z') });
+    await entitlements(w).assertCanAddStore(TENANT);
+
+    w.now = d('2026-08-01T00:00:00Z');
+    await assert.rejects(entitlements(w).assertCanAddStore(TENANT), PlanLimitError, 'expired: back to the default plan');
+
+    w.now = d('2026-07-20T12:00:00Z');
+    w.grant = { ...w.grant, revokedAt: d('2026-07-10T00:00:00Z'), revokedBy: 'user_admin' };
+    await assert.rejects(entitlements(w).assertCanAddStore(TENANT), PlanLimitError, 'revoked');
+  });
+
+  it('lets the grant win even over a bigger paid plan (the admin decided)', async () => {
+    const w = world();
+    w.subscribeToPro();
+    w.subscription!.planKey = 'scale';
+    w.stores = 5;
+    await entitlements(w).assertCanAddStore(TENANT);
+    w.grant = grantFixture('pro');
+    await assert.rejects(entitlements(w).assertCanAddStore(TENANT), (error: unknown) => error instanceof PlanLimitError && /Pro plan allows 5 stores/.test(error.message));
+  });
 });
 
 describe('checkout', () => {
@@ -693,7 +744,7 @@ describe('billing overview', () => {
       revenueCents: 1_000_000, feeBps: 100, feeCents: 10_000, currency: 'brl', status: 'paid', stripeInvoiceItemId: 'ii_1', createdAt: d('2026-06-15T12:00:00Z'), updatedAt: d('2026-06-15T12:00:00Z'),
     });
 
-    const overview = await new GetBillingOverview(true, runner, w.subscriptions, w.fees, w.revenue, w.usage, w.catalog, { newId: () => 'x', now: () => w.now }).execute(TENANT);
+    const overview = await new GetBillingOverview(true, runner, w.subscriptions, w.fees, w.revenue, w.usage, w.catalog, w.grants, { newId: () => 'x', now: () => w.now }).execute(TENANT);
 
     assert.equal(overview.currentPlan.key, 'pro');
     assert.deepEqual(overview.usage, { stores: 2, members: 4, channels: 0, agents: 0, aiReplies: 0, designRuns: 0 });
@@ -704,9 +755,28 @@ describe('billing overview', () => {
     assert.equal(JSON.stringify(overview).includes('price_pro'), false, 'Stripe ids are not exposed');
   });
 
+  it('shows a granted plan with its source and expiry, while the fee estimate keeps the subscription plan\'s rate', async () => {
+    const w = new World();
+    w.subscribeToPro();
+    w.paidOrders = [{ paidAt: d('2026-07-10T10:00:00Z'), totalCents: 400_000 }];
+    w.grant = grantFixture('scale', { expiresAt: d('2026-12-31T23:59:59-03:00') });
+
+    const overview = await new GetBillingOverview(true, runner, w.subscriptions, w.fees, w.revenue, w.usage, w.catalog, w.grants, { newId: () => 'x', now: () => w.now }).execute(TENANT);
+
+    assert.equal(overview.currentPlan.key, 'scale');
+    assert.equal(overview.planSource, 'grant');
+    assert.deepEqual(overview.grant, { planKey: 'scale', startsAt: d('2026-07-01T00:00:00Z'), expiresAt: d('2027-01-01T02:59:59Z') });
+    assert.equal(overview.upcomingFee?.feeBps, 100, 'Pro\'s 1%: the Stripe subscription is untouched');
+    assert.equal(JSON.stringify(overview).includes('Parceria'), false, 'the reason stays with the platform');
+
+    w.grant = null;
+    const back = await new GetBillingOverview(true, runner, w.subscriptions, w.fees, w.revenue, w.usage, w.catalog, w.grants, { newId: () => 'x', now: () => w.now }).execute(TENANT);
+    assert.deepEqual([back.currentPlan.key, back.planSource, back.grant], ['pro', 'subscription', null]);
+  });
+
   it('reports billing as disabled with the default plan', async () => {
     const w = new World();
-    const overview = await new GetBillingOverview(false, runner, w.subscriptions, w.fees, w.revenue, w.usage, w.catalog).execute(TENANT);
+    const overview = await new GetBillingOverview(false, runner, w.subscriptions, w.fees, w.revenue, w.usage, w.catalog, w.grants).execute(TENANT);
     assert.equal(overview.enabled, false);
     assert.equal(overview.currentPlan.key, 'default');
     assert.equal(overview.plans.length, 1);
@@ -723,7 +793,7 @@ describe('billing overview', () => {
     repository.plans.find((plan) => plan.key === 'scale')!.status = 'archived';
     w.catalog.invalidate();
 
-    const overview = await new GetBillingOverview(true, runner, w.subscriptions, w.fees, w.revenue, w.usage, w.catalog).execute(TENANT);
+    const overview = await new GetBillingOverview(true, runner, w.subscriptions, w.fees, w.revenue, w.usage, w.catalog, w.grants).execute(TENANT);
 
     assert.deepEqual(overview.plans.map((plan) => plan.key), ['free', 'pro'], 'archived scale is hidden, archived pro stays for its subscriber');
     assert.equal(overview.currentPlan.monthlyPriceCents, 19_900);
@@ -787,7 +857,7 @@ describe('plans in the database', () => {
     const w = new World();
     w.subscribeToPro();
     w.stores = 4;
-    const entitlements = new PlanEntitlements(runner, w.subscriptions, w.usage, w.catalog, () => w.now);
+    const entitlements = new PlanEntitlements(runner, w.subscriptions, w.usage, w.catalog, w.grants, () => w.now);
     await entitlements.assertCanAddStore(TENANT);
 
     pro(w).limits = limitsFixture({ stores: 2, members: 10 });
@@ -802,7 +872,7 @@ describe('plans in the database', () => {
     pro(w).status = 'archived';
     w.catalog.invalidate();
     w.stores = 3;
-    await new PlanEntitlements(runner, w.subscriptions, w.usage, w.catalog, () => w.now).assertCanAddStore(TENANT);
+    await new PlanEntitlements(runner, w.subscriptions, w.usage, w.catalog, w.grants, () => w.now).assertCanAddStore(TENANT);
     w.paidOrders = [{ paidAt: d('2026-06-10T10:00:00Z'), totalCents: 1_000_000 }];
     await w.send(invoiceCreated('in_june', '2026-06-15T12:00:00Z'));
     assert.equal(w.ledger[0]!.feeBps, 100);

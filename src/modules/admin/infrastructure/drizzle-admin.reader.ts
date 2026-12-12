@@ -4,6 +4,8 @@ import { ConflictError } from '../../../shared/domain/errors';
 import { isUniqueViolation } from '../../../shared/infrastructure/persistence/pg-errors';
 import { TenantDatabase } from '../../../shared/infrastructure/persistence/tenant-database';
 import { defaultPlan, legacyPrice, priceOf, usageMonthStart, type Plan } from '../../billing/domain/plans';
+import { resolvePlan, type PlanGrant, type PlanSource } from '../../billing/domain/plan-grant';
+import type { SubscriptionStatus } from '../../billing/domain/subscription';
 import type {
   AdminAiJob,
   AdminDomain,
@@ -28,13 +30,41 @@ const date = (value: unknown): Date | null => (value === null || value === undef
 const text = (value: unknown): string | null => (typeof value === 'string' ? value : null);
 const asStatus = (value: unknown): TenantStatus => (value === 'suspended' ? 'suspended' : 'active');
 
+const toPlanGrant = (row: Row): PlanGrant => ({
+  id: String(row.id),
+  tenantId: String(row.tenant_id),
+  planKey: String(row.plan_key),
+  reason: String(row.reason),
+  grantedBy: String(row.granted_by),
+  startsAt: date(row.starts_at)!,
+  expiresAt: date(row.expires_at),
+  revokedAt: date(row.revoked_at),
+  revokedBy: text(row.revoked_by),
+  createdAt: date(row.created_at)!,
+});
+
 const textList = (values: readonly string[]): SQL => (values.length === 0 ? sql`''` : sql.join(values.map((value) => sql`${value}`), sql`, `));
 
-/** The plan a tenant gets: its paid plan while the subscription is entitled (trialing, active, past_due), otherwise the default plan. */
+/** At most one: a tenant has at most one open (not revoked) grant. Joins as `g` next to `tn` (tenants). */
+const ACTIVE_GRANT_JOIN = sql`left join plan_grants g on g.tenant_id = tn.id and g.revoked_at is null and g.starts_at <= now() and (g.expires_at is null or g.expires_at > now())`;
+
+/**
+ * The plan a tenant gets (same precedence as `resolvePlan`): an active grant of a known non-default plan, else its paid plan
+ * while the subscription is entitled (trialing, active, past_due), otherwise the default plan. Needs `g` and `s` joined.
+ */
 const effectivePlanKey = (plans: readonly Plan[]): SQL => {
   const paid = plans.filter((plan) => !plan.isDefault).map((plan) => plan.key);
-  return sql`case when s.status in ('trialing', 'active', 'past_due') and s.plan_key in (${textList(paid)}) then s.plan_key else ${defaultPlan(plans).key} end`;
+  return sql`case when g.plan_key in (${textList(paid)}) then g.plan_key
+    when s.status in ('trialing', 'active', 'past_due') and s.plan_key in (${textList(paid)}) then s.plan_key else ${defaultPlan(plans).key} end`;
 };
+
+const planSource = (plans: readonly Plan[]): SQL => {
+  const paid = plans.filter((plan) => !plan.isDefault).map((plan) => plan.key);
+  return sql`case when g.plan_key in (${textList(paid)}) then 'grant'
+    when s.status in ('trialing', 'active', 'past_due') and s.plan_key in (${textList(paid)}) then 'subscription' else 'default' end`;
+};
+
+const asPlanSource = (value: unknown): PlanSource => (value === 'grant' || value === 'subscription' ? value : 'default');
 
 const toAiJob = (row: Row): AdminAiJob => ({
   id: String(row.id),
@@ -69,7 +99,7 @@ export class DrizzleAdminReader implements AdminReader {
   async overview(plans: readonly Plan[]): Promise<AdminOverview> {
     const [statusRows, planRows, money, orders, jobs, domains, fees] = await this.inSequence(
       () => this.rows(sql`select status, count(*)::int as n from tenants group by status`),
-      () => this.rows(sql`select ${effectivePlanKey(plans)} as plan_key, count(*)::int as n from tenants tn left join subscriptions s on s.tenant_id = tn.id group by 1`),
+      () => this.rows(sql`select ${effectivePlanKey(plans)} as plan_key, count(*)::int as n from tenants tn left join subscriptions s on s.tenant_id = tn.id ${ACTIVE_GRANT_JOIN} group by 1`),
       () => this.rows(sql`
         select
           (select coalesce(sum(total_cents - refunded_cents), 0)::text from orders
@@ -118,14 +148,15 @@ export class DrizzleAdminReader implements AdminReader {
     const like = filter.q ? `%${filter.q.replace(/[\\%_]/g, (char) => `\\${char}`)}%` : null;
     const rows = await this.rows(sql`
       with t as (
-        select tn.id, tn.name, tn.status, tn.created_at, ${effectivePlanKey(plans)} as plan_key, coalesce(s.status, 'none') as subscription_status,
+        select tn.id, tn.name, tn.status, tn.created_at, ${effectivePlanKey(plans)} as plan_key, ${planSource(plans)} as plan_source,
+          g.expires_at as grant_expires_at, coalesce(s.status, 'none') as subscription_status,
           (select count(*) from stores st where st.tenant_id = tn.id)::int as stores,
           (select count(*) from memberships m where m.tenant_id = tn.id)::int as members,
           greatest(
             (select max(o.created_at) from orders o where o.tenant_id = tn.id),
             (select max(a.occurred_at) from audit_logs a where a.tenant_id = tn.id and a.actor_type = 'user')
           ) as last_activity_at
-        from tenants tn left join subscriptions s on s.tenant_id = tn.id
+        from tenants tn left join subscriptions s on s.tenant_id = tn.id ${ACTIVE_GRANT_JOIN}
         where ${filter.status ? sql`tn.status = ${filter.status}` : sql`true`}
           and ${like ? sql`(tn.name ilike ${like} escape '\\' or tn.id::text = ${filter.q ?? ''})` : sql`true`}
       )
@@ -141,6 +172,8 @@ export class DrizzleAdminReader implements AdminReader {
         status: asStatus(row.status),
         planKey: plan.key,
         planName: plan.name,
+        planSource: plan.isDefault ? 'default' : asPlanSource(row.plan_source),
+        grantExpiresAt: row.plan_source === 'grant' ? date(row.grant_expires_at) : null,
         subscriptionStatus: String(row.subscription_status),
         stores: num(row.stores),
         members: num(row.members),
@@ -151,7 +184,7 @@ export class DrizzleAdminReader implements AdminReader {
     if (items.length > 0) return { items, total: num(rows[0]!.total) };
     // A page past the end (or no match at all): count separately so X-Total-Count stays truthful
     const [count] = await this.rows(sql`
-      select count(*)::int as n from tenants tn left join subscriptions s on s.tenant_id = tn.id
+      select count(*)::int as n from tenants tn left join subscriptions s on s.tenant_id = tn.id ${ACTIVE_GRANT_JOIN}
       where ${filter.status ? sql`tn.status = ${filter.status}` : sql`true`}
         and ${like ? sql`(tn.name ilike ${like} escape '\\' or tn.id::text = ${filter.q ?? ''})` : sql`true`}
         and ${filter.planKey ? sql`${effectivePlanKey(plans)} = ${filter.planKey}` : sql`true`}`);
@@ -167,7 +200,7 @@ export class DrizzleAdminReader implements AdminReader {
     const [tenant] = await this.rows(sql`select id, name, status, created_at, suspended_reason, suspended_at, suspended_by from tenants where id = ${tenantId}::uuid`);
     if (!tenant) return null;
     const monthStart = usageMonthStart(new Date());
-    const [members, stores, domains, [subscription], gmv, [activity], jobs, [pending], credentials, testCounts, [channelCount], [agentCount], [replyCount], [designCount]] = await this.inSequence(
+    const [members, stores, domains, [subscription], gmv, [activity], jobs, [pending], credentials, testCounts, [channelCount], [agentCount], [replyCount], [designCount], [grantRow]] = await this.inSequence(
       () => this.rows(sql`
         select m.user_id, m.role, m.created_at, u.email, u.name from memberships m left join users u on u.id = m.user_id
         where m.tenant_id = ${tenantId}::uuid order by m.created_at`),
@@ -190,11 +223,18 @@ export class DrizzleAdminReader implements AdminReader {
       () => this.rows(sql`select count(*)::int as n from agents where tenant_id = ${tenantId}::uuid`),
       () => this.rows(sql`select count(*)::int as n from messages where tenant_id = ${tenantId}::uuid and direction = 'out' and sender = 'agent' and created_at >= ${monthStart}::timestamptz`),
       () => this.rows(sql`select count(*)::int as n from design_runs where tenant_id = ${tenantId}::uuid and created_at >= ${monthStart}::timestamptz`),
+      () => this.rows(sql`
+        select id, tenant_id, plan_key, reason, granted_by, starts_at, expires_at, revoked_at, revoked_by, created_at
+        from plan_grants where tenant_id = ${tenantId}::uuid and revoked_at is null`),
     );
 
-    const effective = subscription && ['trialing', 'active', 'past_due'].includes(String(subscription.status)) && subscription.plan_key
-      ? (plans.find((plan) => plan.key === subscription.plan_key && !plan.isDefault) ?? defaultPlan(plans))
-      : defaultPlan(plans);
+    const resolved = resolvePlan(
+      subscription ? { status: String(subscription.status) as SubscriptionStatus, planKey: text(subscription.plan_key) } : null,
+      grantRow ? toPlanGrant(grantRow) : null,
+      plans,
+      new Date(),
+    );
+    const effective = resolved.plan;
     const months: { month: string; gmvCents: number; orders: number }[] = [];
     const now = new Date();
     for (let back = 5; back >= 0; back -= 1) {
@@ -230,7 +270,19 @@ export class DrizzleAdminReader implements AdminReader {
       subscription: subscription
         ? { status: String(subscription.status), planKey: text(subscription.plan_key), currentPeriodEnd: date(subscription.current_period_end), cancelAtPeriodEnd: subscription.cancel_at_period_end === true }
         : null,
-      plan: { key: effective.key, name: effective.name },
+      plan: { key: effective.key, name: effective.name, source: resolved.source },
+      planGrant: resolved.grant
+        ? {
+            id: resolved.grant.id,
+            planKey: resolved.grant.planKey,
+            planName: effective.name,
+            reason: resolved.grant.reason,
+            grantedBy: resolved.grant.grantedBy,
+            startsAt: resolved.grant.startsAt,
+            expiresAt: resolved.grant.expiresAt,
+            createdAt: resolved.grant.createdAt,
+          }
+        : null,
       usage: {
         stores: { used: stores.length, limit: effective.limits.stores },
         members: { used: members.length + num(pending?.n), limit: effective.limits.members },

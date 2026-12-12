@@ -65,6 +65,8 @@ export const AUDITED_ROUTES: Record<string, readonly AuditAction[]> = {
   'POST /v1/admin/billing/plans/{planId}/price': [A.adminBillingPlanPriceChanged],
   'POST /v1/admin/billing/plans/{planId}/archive': [A.adminBillingPlanArchived],
   'POST /v1/admin/billing/plans/{planId}/unarchive': [A.adminBillingPlanUnarchived],
+  'POST /v1/admin/tenants/{tenantId}/plan-grant': [A.adminBillingPlanGranted],
+  'POST /v1/admin/tenants/{tenantId}/plan-grant/revoke': [A.adminBillingPlanGrantRevoked],
 };
 
 /** Mutating routes that deliberately write no entry, and why. Reviewed together with every addition. */

@@ -16,6 +16,8 @@ import { AdminController } from '../../admin/infrastructure/admin.controller';
 import * as adminHttp from '../../admin/infrastructure/admin.controller';
 import { AdminPlansController } from '../../admin/infrastructure/admin-plans.controller';
 import * as adminPlansHttp from '../../admin/infrastructure/admin-plans.controller';
+import { AdminPlanGrantsController } from '../../admin/infrastructure/admin-plan-grants.controller';
+import * as adminPlanGrantsHttp from '../../admin/infrastructure/admin-plan-grants.controller';
 import { AuditLogsController } from '../../audit/infrastructure/audit-logs.controller';
 import * as auditHttp from '../../audit/infrastructure/audit-logs.controller';
 import { AUDITED_ROUTES } from '../../audit/domain/audit-routes';
@@ -69,6 +71,7 @@ export const ADMIN_CONTROLLERS: readonly ControllerClass[] = [
   AuditLogsController,
   AdminController,
   AdminPlansController,
+  AdminPlanGrantsController,
 ];
 
 const TAGS = ['Account', 'Team', 'Stores', 'Catalog', 'Customers', 'Orders', 'Payments', 'Domains', 'Storefront', 'Design', 'Uploads', 'WhatsApp', 'Billing', 'Dashboard', 'Audit', 'Admin'] as const;
@@ -456,7 +459,9 @@ function schemas(): Record<string, Json> {
     BillingOverview: object({
       enabled: bool,
       plans: array(ref('BillingPlan')),
-      currentPlan: ref('BillingPlan'),
+      currentPlan: { ...ref('BillingPlan'), description: 'The plan the tenant gets right now: an active plan grant first, then the entitled subscription, then the default plan' },
+      planSource: { ...enumOf('grant', 'subscription', 'default'), description: 'Where `currentPlan` comes from. `grant`: given by the platform without payment (see `grant`)' },
+      grant: { ...nullable(object({ planKey: text, startsAt: dateTime, expiresAt: { ...nullable(dateTime), description: 'null = until the platform revokes it' } })), description: 'The active plan grant, when it decides `currentPlan`. A grant does not change the Stripe subscription; without one there is no invoice, so no revenue fee' },
       subscription: nullable(
         object({ status: text, planKey: nullable(text), startedAt: nullable(dateTime), currentPeriodEnd: nullable(dateTime), cancelAtPeriodEnd: bool }),
       ),
@@ -469,7 +474,7 @@ function schemas(): Record<string, Json> {
         designRuns: { ...int, description: 'AI design generations in the current month (`monthlyPeriod`)' },
       }),
       monthlyPeriod: { ...object({ start: dateTime, end: dateTime }), description: 'The calendar month (Brazil, UTC-3) the monthly limits `aiRepliesPerMonth` and `designRunsPerMonth` count in' },
-      upcomingFee: nullable(object({ periodStart: dateTime, revenueCents: int, feeBps: int, estimatedFeeCents: int, renewsAt: nullable(dateTime) })),
+      upcomingFee: { ...nullable(object({ periodStart: dateTime, revenueCents: int, feeBps: int, estimatedFeeCents: int, renewsAt: nullable(dateTime) })), description: 'Only with an entitled Stripe subscription; `feeBps` is the subscription plan\'s (a plan grant does not change it)' },
     }),
     FeePeriod: object({
       id: uuid,
@@ -550,8 +555,10 @@ function schemas(): Record<string, Json> {
       id: uuid,
       name: text,
       status: enumOf('active', 'suspended'),
-      planKey: text,
+      planKey: { ...text, description: 'The effective plan: an active plan grant, else the entitled subscription\'s plan, else the default plan' },
       planName: text,
+      planSource: enumOf('grant', 'subscription', 'default'),
+      grantExpiresAt: { ...nullable(dateTime), description: 'Expiry of the active plan grant; null without a grant or when it never expires' },
       subscriptionStatus: text,
       stores: int,
       members: int,
@@ -563,7 +570,8 @@ function schemas(): Record<string, Json> {
       members: array(object({ userId: uuid, role: enumOf(...ROLES), email: nullable(text), name: nullable(text), joinedAt: dateTime })),
       stores: array(object({ id: uuid, name: text, slug: text, status: enumOf('active', 'suspended'), createdAt: dateTime, paymentsMode: enumOf('test', 'live', 'none'), testOrders: int, domains: array(object({ hostname: text, status: enumOf('pending', 'active', 'failed') })) })),
       subscription: nullable(object({ status: text, planKey: nullable(text), currentPeriodEnd: nullable(dateTime), cancelAtPeriodEnd: bool })),
-      plan: object({ key: text, name: text }),
+      plan: { ...object({ key: text, name: text, source: enumOf('grant', 'subscription', 'default') }), description: 'The effective plan; the `usage` limits are its limits' },
+      planGrant: { ...nullable(object({ id: uuid, planKey: text, planName: text, reason: text, grantedBy: { ...text, description: 'Clerk user id of the platform admin' }, startsAt: dateTime, expiresAt: nullable(dateTime), createdAt: dateTime })), description: 'The active plan grant, when there is one' },
       usage: object({
         stores: object({ used: int, limit: nullable(int) }),
         members: object({ used: { ...int, description: 'Members plus pending invitations' }, limit: nullable(int) }),
@@ -578,6 +586,20 @@ function schemas(): Record<string, Json> {
       aiJobs: { type: 'object', additionalProperties: int, description: 'AI jobs of the tenant by status' },
       recentAudit: array(ref('AdminAuditLog')),
     }),
+    AdminPlanGrant: object({
+      id: uuid,
+      planKey: text,
+      planName: { ...text, description: 'The plan\'s current name' },
+      reason: text,
+      grantedBy: { ...text, description: 'Clerk user id of the platform admin' },
+      startsAt: dateTime,
+      expiresAt: { ...nullable(dateTime), description: 'null = until revoked' },
+      revokedAt: { ...nullable(dateTime), description: 'Also set when a newer grant replaced this one' },
+      revokedBy: nullable(text),
+      createdAt: dateTime,
+      status: { ...enumOf('scheduled', 'active', 'expired', 'revoked'), description: '`expired` when the expiry came first (even if a newer grant closed it later)' },
+    }),
+    AdminTenantPlanGrants: object({ active: nullable(ref('AdminPlanGrant')), history: { ...array(ref('AdminPlanGrant')), description: 'Newest first, at most 50, the active one included' } }),
     AdminTenantSuspension: object({ id: uuid, status: enumOf('active', 'suspended') }),
     AdminAiJob: object({ id: uuid, tenantId: uuid, conversationId: uuid, status: text, attempts: int, maxAttempts: int, lastError: nullable(text), updatedAt: dateTime }),
     AdminDomain: object({ id: uuid, tenantId: uuid, storeId: uuid, hostname: text, status: enumOf('pending', 'active', 'failed'), lastError: nullable(text), updatedAt: dateTime }),
@@ -863,6 +885,19 @@ export const ADMIN_OPERATIONS: Record<string, Doc> = {
     response: ref('AdminTenantSuspension'),
   },
   'POST /v1/admin/tenants/{tenantId}/unsuspend': { id: 'adminUnsuspendTenant', tag: 'Admin', summary: 'Reinstate a suspended tenant', body: adminHttp.suspensionBody, response: ref('AdminTenantSuspension'), notes: '`reason` is required. 409 when the tenant is not suspended.' },
+  'GET /v1/admin/tenants/{tenantId}/plan-grant': { id: 'adminGetPlanGrants', tag: 'Admin', summary: 'The tenant\'s active plan grant and the grant history', response: ref('AdminTenantPlanGrants'), notes: '404 unknown tenant.' },
+  'POST /v1/admin/tenants/{tenantId}/plan-grant': {
+    id: 'adminGrantPlan',
+    tag: 'Admin',
+    summary: 'Grant a plan to a tenant without Stripe (courtesy, partnership, tests)',
+    description:
+      'An active grant decides the tenant\'s plan (limits, AI replies) **ahead of** its Stripe subscription and of the default plan, until `expiresAt` (ISO date-time with a time zone, in the future, within 5 years; omit or null for no expiry) or until revoked. It replaces the tenant\'s current grant. Only an **active, non-default** plan can be granted (a grant whose plan is archived later keeps working). The Stripe subscription is not touched: it keeps being billed (with its own plan\'s revenue fee) if there is one; a tenant without a subscription has no invoice, so no fee is collected. `reason` (3-500 characters) is required. Audited as `admin.billing.plan_granted` in the tenant\'s own trail.',
+    body: adminPlanGrantsHttp.grantPlanBody,
+    status: 201,
+    response: ref('AdminPlanGrant'),
+    notes: '400 unknown, default or archived plan, or a bad `expiresAt`; 404 unknown tenant; 409 when a concurrent grant won.',
+  },
+  'POST /v1/admin/tenants/{tenantId}/plan-grant/revoke': { id: 'adminRevokePlanGrant', tag: 'Admin', summary: 'End the tenant\'s active plan grant now', description: 'The tenant goes back to its subscription\'s plan or the default plan (nothing is deleted: only new additions are blocked). Audited as `admin.billing.plan_grant_revoked`.', status: 200, response: ref('AdminPlanGrant'), notes: '404 unknown tenant; 409 when there is no active grant.' },
   'GET /v1/admin/audit-logs': { id: 'adminListAuditLogs', tag: 'Admin', summary: 'Audit log across tenants', description: 'Same filters as the tenant audit log plus `tenantId`.', query: adminHttp.adminAuditQuery, response: list('AdminAuditLog'), paginated: true },
   'GET /v1/admin/ai-jobs': { id: 'adminListAiJobs', tag: 'Admin', summary: 'Dead or failed AI jobs (default `dead`)', query: adminHttp.adminAiJobsQuery, response: list('AdminAiJob'), paginated: true },
   'POST /v1/admin/ai-jobs/{jobId}/retry': { id: 'adminRetryAiJob', tag: 'Admin', summary: 'Queue a dead or failed AI job again', status: 200, response: ref('AdminAiJob'), notes: '404 when the job is not dead/failed; 409 when its conversation already has a queued job.' },

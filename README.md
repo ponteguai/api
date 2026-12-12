@@ -109,7 +109,7 @@ src/
 | `billing` | Stripe subscriptions, plan limits and the revenue fee added to each renewal invoice. |
 | `storage` | Signed image uploads (Supabase Storage, or a local folder in development) and the rules for which image URLs a tenant may save. |
 | `audit` | The append-only audit log: who did what, when (written in the same transaction as the change), the tenant's `GET /audit-logs` and CSV export. |
-| `admin` | The platform owner's back-office API (`/v1/admin`): tenants, suspension, cross-tenant audit log, AI jobs, domains, fee periods. |
+| `admin` | The platform owner's back-office API (`/v1/admin`): tenants, suspension, plan grants, cross-tenant audit log, AI jobs, domains, fee periods. |
 | `mcp` | The authenticated MCP server at `/mcp`: AI clients (Claude, Cursor, VS Code) sign in with OAuth through Clerk and operate a company's shop with its role (see [Authenticated MCP](#authenticated-mcp-oauth-via-clerk)). |
 
 ### E-mail
@@ -675,6 +675,14 @@ platform never touches its tenants' sales money. Without Stripe configured nothi
   (HTTP 402 `plan_limit_reached`; pending invitations hold a seat), and before each AI reply (see *The six limits*). `GET /billing` returns
   `usage` (`stores`, `members`, `channels`, `agents`, `aiReplies`, `designRuns`) and `monthlyPeriod` (`start`, `end`: the month the monthly counters belong to). `past_due` keeps the paid plan while Stripe retries the card; after cancellation the tenant
   falls back to the default plan, and nothing is deleted: only new additions are blocked.
+- **Plan grants (no Stripe).** The platform admin can **grant** a tenant a plan without payment (courtesy, partnership, test companies) with a required `reason` and an
+  optional expiry (`POST /v1/admin/tenants/:id/plan-grant`, table `plan_grants`, see [Platform admin](#platform-admin-back-office-api)). **Precedence of "the plan a tenant gets right
+  now"** (limits, AI replies allowance, design runs, `GET /billing`): an **active grant** (not revoked, started, not expired) **wins**, even over a bigger paid plan, then an entitled
+  Stripe subscription, then the default plan. Only an active, non-default plan can be granted; a grant whose plan is archived later keeps serving the tenant. A new grant replaces the
+  current one; expiring or revoking it drops the tenant back to its subscription or the default plan (nothing deleted, only new additions blocked). A grant **never touches Stripe**: a
+  tenant that also has a subscription keeps being billed for it, with **its subscription plan's** `feeBps`; a granted tenant without a subscription has no Stripe invoice, so **no revenue
+  fee is collected**. `GET /billing` says where the plan comes from (`planSource`: `grant | subscription | default`) and, for a grant, `grant: { planKey, startsAt, expiresAt }` (the
+  reason and the admin stay internal).
 - **Stripe setup**: a webhook endpoint with the events listed in `.env.example`, and the Billing Portal enabled (plan switching, cancellation). You do **not** create prices by hand
   any more: `POST /v1/admin/billing/plans` with `monthlyPriceCents` creates the Stripe Product and a monthly BRL Price itself (idempotency keys derived from the plan id and the
   amount), or adopts an existing price you give as `stripePriceId` after checking it (active, recurring monthly, BRL; the amount is read from Stripe). A price change adds the new
@@ -893,6 +901,12 @@ tenant is audited (`admin.tenant.viewed`, in the tenant's own trail), and every 
 | `PATCH /v1/admin/billing/plans/:id` | `{ name?, description?, feeBps?, limits?, trialDays?, sortOrder? }` (`limits`, when sent, replaces all six: send every key; the `key` is immutable; the default plan has no trial). Audited `admin.billing.plan.updated` |
 | `POST /v1/admin/billing/plans/:id/price` | `{ monthlyPriceCents }`: new Stripe price, the old one retired but kept by its subscribers; answers `{ plan, subscribersOnRetiredPrices, portalSync: "done" \| "manual" }`. Audited `admin.billing.plan.price_changed` |
 | `POST /v1/admin/billing/plans/:id/archive` / `unarchive` | archived plans cannot be chosen by new subscribers but keep serving theirs; the default plan cannot be archived (`422`). Audited `admin.billing.plan.archived` / `unarchived`. There is no delete |
+| `GET /v1/admin/tenants/:id/plan-grant` | `{ active, history }`: the active plan grant (or `null`) and the last 50 grants, newest first, each with `status` (`scheduled \| active \| expired \| revoked`), `reason`, `grantedBy` (Clerk id), `startsAt`, `expiresAt`, `revokedAt`/`revokedBy` |
+| `POST /v1/admin/tenants/:id/plan-grant` | `{ planKey, reason, expiresAt? }`: gives the tenant an **active, non-default** plan without Stripe, until `expiresAt` (ISO date-time with a time zone, future, within 5 years; omit/`null` = until revoked). Replaces the current grant. `201` with the grant; `400` unknown/default/archived plan or bad date; `404` unknown tenant. Audited `admin.billing.plan_granted` in the tenant's trail. See *Plan grants* in [Billing](#billing-stripe-plans-in-the-database-subscription--revenue-fee) |
+| `POST /v1/admin/tenants/:id/plan-grant/revoke` | ends the active grant now (`409` when there is none). Audited `admin.billing.plan_grant_revoked` |
+
+The tenant list and detail show the **effective** plan (`planKey`/`planName` in rows, `plan` in the detail) with its `planSource` / `plan.source` (`grant | subscription | default`);
+rows carry `grantExpiresAt` and the detail the active `planGrant`. The `plan` filter of the list and the overview's `byPlan` count the effective plan too.
 
 Plan writes call Stripe first (idempotent), then write the plan, its prices and the audit entry in **one transaction**; if the insert fails after Stripe succeeded, the Stripe ids are logged loudly
 (the orphaned product/price is harmless and can be adopted with `stripePriceId`). See [Billing](#billing-stripe-plans-in-the-database-subscription--revenue-fee) for what each edit means for subscribers.

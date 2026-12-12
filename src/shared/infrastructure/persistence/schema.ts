@@ -309,6 +309,20 @@ export const billingPlanPrices = pgTable('billing_plan_prices', {
   retiredAt: timestamp('retired_at', { withTimezone: true, mode: 'date' }),
 });
 
+// Tenant scope reads its own grants; only the system scope (platform admin) writes them
+export const planGrants = pgTable('plan_grants', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull(),
+  planKey: text('plan_key').notNull(),
+  reason: text('reason').notNull(),
+  grantedBy: text('granted_by').notNull(),
+  startsAt: timestamp('starts_at', { withTimezone: true, mode: 'date' }).notNull(),
+  expiresAt: timestamp('expires_at', { withTimezone: true, mode: 'date' }),
+  revokedAt: timestamp('revoked_at', { withTimezone: true, mode: 'date' }),
+  revokedBy: text('revoked_by'),
+  createdAt: createdAt(),
+});
+
 export const billingFeePeriods = pgTable('billing_fee_periods', {
   id: uuid('id').primaryKey().defaultRandom(),
   tenantId: uuid('tenant_id').notNull(),
