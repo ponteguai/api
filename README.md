@@ -114,6 +114,7 @@ src/
 | `announcements` | Service notices (maintenance, new prices) e-mailed by platform admins to the companies' owners, and the background dispatcher that sends them in batches. |
 | `admin` | The platform owner's back-office API (`/v1/admin`): tenants, suspension and deletion, cross-tenant audit log, AI jobs, domains, fee periods. |
 | `admin` | The platform owner's back-office API (`/v1/admin`): tenants, suspension, cross-tenant audit log, AI jobs, domains, fee periods, platform health. |
+| `admin` | The platform owner's back-office API (`/v1/admin`): tenants, suspension, cross-tenant audit log, AI jobs, domains, fee periods, WhatsApp channels, AI usage. |
 | `mcp` | The authenticated MCP server at `/mcp`: AI clients (Claude, Cursor, VS Code) sign in with OAuth through Clerk and operate a company's shop with its role (see [Authenticated MCP](#authenticated-mcp-oauth-via-clerk)). |
 
 ### E-mail
@@ -901,6 +902,8 @@ tenant is audited (`admin.tenant.viewed`, in the tenant's own trail), and every 
 | `GET /v1/admin/audit-logs` | the audit log across tenants (same filters plus `tenantId`) |
 | `GET /v1/admin/ai-jobs?status=dead\|failed`, `POST /v1/admin/ai-jobs/:id/retry` | inspect and re-queue (`409` if the conversation already has a queued job) |
 | `GET /v1/admin/domains?status` | custom domains (default: pending and failed) |
+| `GET /v1/admin/channels?status&attention&q` | every WhatsApp channel across tenants, the ones needing attention first (`X-Total-Count`): tenant, store, integration, stored status, agent (name, active), last inbound / outbound (agent or staff) message, conversations waiting for a person (`human`), and `attentionReasons` (`disconnected`, `no_agent`, `agent_inactive`, `agent_not_answering` = a contact message of the last 24 h in an agent-handled conversation unanswered for 15+ minutes). `attention=true` keeps only those. Agents, conversations and messages are read in each tenant's own scope (one short transaction per tenant with channels); instance credentials and contact numbers are never returned |
+| `GET /v1/admin/ai-usage?month=YYYY-MM` | AI usage per tenant for a Brazilian calendar month (default: current; never future), heaviest first (`X-Total-Count` = tenants): agent replies and design runs (the counters the plan allowance uses) vs the **current** plan's limits with `percentUsed`, AI jobs that ended dead/failed in the month, and `estimatedCostCents` (an **estimate**: R$ 0,02 per reply + R$ 0,30 per design run, constants in `src/modules/admin/domain/insights.ts`); `totals` cover every tenant. Reads each tenant in its own scope |
 | `GET /v1/admin/billing/fee-periods?status` | `invoiced \| paid \| waived \| overdue` (overdue = invoiced and unpaid 14+ days after the period ended) |
 | `GET /v1/admin/refunds?status` | refunds across tenants (default `pending`, oldest first, `X-Total-Count`; `resolvable` = pending for 15+ minutes) |
 | `POST /v1/admin/refunds/:id/resolve` | `{ "outcome": "succeeded" \| "failed", "note" }`: closes a refund stuck in `pending` (see [Refunds](#refunds-pagarme-with-the-tenants-own-key)); audited `admin.refund.resolved` |

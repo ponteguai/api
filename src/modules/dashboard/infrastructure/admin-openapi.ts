@@ -22,6 +22,8 @@ import { AdminAnnouncementsController } from '../../admin/infrastructure/admin-a
 import * as adminAnnouncementsHttp from '../../admin/infrastructure/admin-announcements.controller';
 import { AdminHealthController } from '../../admin/infrastructure/admin-health.controller';
 import { INTEGRATION_NAMES, PROBED_INTEGRATIONS } from '../../admin/application/admin-health';
+import { AdminInsightsController } from '../../admin/infrastructure/admin-insights.controller';
+import * as adminInsightsHttp from '../../admin/infrastructure/admin-insights.controller';
 import { AuditLogsController } from '../../audit/infrastructure/audit-logs.controller';
 import * as auditHttp from '../../audit/infrastructure/audit-logs.controller';
 import { AUDITED_ROUTES } from '../../audit/domain/audit-routes';
@@ -78,6 +80,7 @@ export const ADMIN_CONTROLLERS: readonly ControllerClass[] = [
   AdminPlanGrantsController,
   AdminAnnouncementsController,
   AdminHealthController,
+  AdminInsightsController,
 ];
 
 const TAGS = ['Account', 'Team', 'Stores', 'Catalog', 'Customers', 'Orders', 'Payments', 'Domains', 'Storefront', 'Design', 'Uploads', 'WhatsApp', 'Billing', 'Dashboard', 'Audit', 'Admin'] as const;
@@ -627,6 +630,39 @@ function schemas(): Record<string, Json> {
     }),
     AdminAiJob: object({ id: uuid, tenantId: uuid, conversationId: uuid, status: text, attempts: int, maxAttempts: int, lastError: nullable(text), updatedAt: dateTime }),
     AdminDomain: object({ id: uuid, tenantId: uuid, storeId: uuid, hostname: text, status: enumOf('pending', 'active', 'failed'), lastError: nullable(text), updatedAt: dateTime }),
+    AdminChannel: object({
+      id: uuid,
+      tenant: object({ id: uuid, name: text }),
+      store: object({ id: uuid, name: text, slug: text }),
+      name: text,
+      integration: enumOf('baileys', 'cloud'),
+      status: { ...enumOf('created', 'connecting', 'connected', 'disconnected'), description: 'As last stored from the WhatsApp provider\'s events (not re-checked live)' },
+      phoneNumber: { ...nullable(text), description: 'The channel\'s own WhatsApp number, when known. Contact numbers are never listed.' },
+      createdAt: dateTime,
+      agent: nullable(object({ id: uuid, name: text, active: bool })),
+      lastInboundAt: { ...nullable(dateTime), description: 'Last message received from a contact' },
+      lastOutboundAt: { ...nullable(dateTime), description: 'Last message sent by the agent or the staff' },
+      humanConversations: { ...int, description: 'Conversations waiting for a person (status `human`)' },
+      unansweredConversations: { ...int, description: 'Agent-handled conversations whose last contact message (last 24 h) has had no reply for more than 15 minutes' },
+      attention: bool,
+      attentionReasons: { ...array(enumOf('disconnected', 'no_agent', 'agent_inactive', 'agent_not_answering')), description: 'Most severe first; empty when the channel is fine' },
+    }),
+    AdminAiUsageRow: object({
+      tenant: object({ id: uuid, name: text, status: enumOf('active', 'suspended') }),
+      plan: { ...object({ key: text, name: text }), description: 'The tenant\'s plan today, also for past months (plan history is not kept)' },
+      aiReplies: object({ used: int, limit: { ...nullable(int), description: 'null = unlimited' }, percentUsed: { ...nullable(int), description: 'Floored whole percent of the limit; null when unlimited' } }),
+      designRuns: object({ used: int, limit: nullable(int), percentUsed: nullable(int) }),
+      aiJobs: { ...object({ dead: int, failed: int }), description: 'AI jobs that ended dead/failed (last updated) in the month' },
+      estimatedCostCents: { ...int, description: 'ESTIMATE: aiReplies x unitCostCents.aiReply + designRuns x unitCostCents.designRun' },
+    }),
+    AdminAiUsage: object({
+      month: { ...text, description: 'YYYY-MM (Brazil, UTC-3)' },
+      periodStart: dateTime,
+      periodEnd: dateTime,
+      unitCostCents: { ...object({ aiReply: int, designRun: int }), description: 'Assumed unit costs behind the estimate (BRL cents)' },
+      totals: object({ tenants: int, aiReplies: int, designRuns: int, aiJobsDead: int, aiJobsFailed: int, estimatedCostCents: int }),
+      items: array(ref('AdminAiUsageRow')),
+    }),
     AdminFeePeriod: object({ id: uuid, tenantId: uuid, kind: enumOf('renewal', 'final'), periodStart: dateTime, periodEnd: dateTime, revenueCents: int, feeCents: int, status: enumOf('invoiced', 'paid', 'waived'), createdAt: dateTime }),
     AdminRefund: object({
       id: uuid,
@@ -1003,6 +1039,26 @@ export const ADMIN_OPERATIONS: Record<string, Doc> = {
   'GET /v1/admin/ai-jobs': { id: 'adminListAiJobs', tag: 'Admin', summary: 'Dead or failed AI jobs (default `dead`)', query: adminHttp.adminAiJobsQuery, response: list('AdminAiJob'), paginated: true },
   'POST /v1/admin/ai-jobs/{jobId}/retry': { id: 'adminRetryAiJob', tag: 'Admin', summary: 'Queue a dead or failed AI job again', status: 200, response: ref('AdminAiJob'), notes: '404 when the job is not dead/failed; 409 when its conversation already has a queued job.' },
   'GET /v1/admin/domains': { id: 'adminListDomains', tag: 'Admin', summary: 'Custom domains by status (default: pending and failed)', query: adminHttp.adminStatusQuery, response: list('AdminDomain'), paginated: true },
+  'GET /v1/admin/channels': {
+    id: 'adminListChannels',
+    tag: 'Admin',
+    summary: 'WhatsApp channels of every tenant, the ones needing attention first',
+    description:
+      '`attentionReasons`: `disconnected` (stored status), `no_agent`, `agent_inactive`, `agent_not_answering` (a contact message of the last 24 h in an agent-handled conversation has had no reply, from the agent or the staff, for more than 15 minutes). Filters: `status`, `attention=true` (only channels needing attention), `q` (tenant, store or channel name, store slug, tenant id). Instance credentials and contact numbers are never returned.',
+    query: adminInsightsHttp.adminChannelsQuery,
+    response: list('AdminChannel'),
+    paginated: true,
+  },
+  'GET /v1/admin/ai-usage': {
+    id: 'adminAiUsage',
+    tag: 'Admin',
+    summary: 'AI usage per tenant for a month, heaviest first, with month totals',
+    description:
+      '`month` = `YYYY-MM` (default: the current month, Brazil UTC-3; never a future one). AI replies and design runs are the counters the plan allowance uses; `estimatedCostCents` is an **estimate** from assumed unit costs (`unitCostCents`), not a provider bill. `totals` cover every tenant; `items` is the requested page and `X-Total-Count` the number of tenants.',
+    query: adminInsightsHttp.adminAiUsageQuery,
+    response: ref('AdminAiUsage'),
+    paginated: true,
+  },
   'GET /v1/admin/refunds': {
     id: 'adminListRefunds',
     tag: 'Admin',
