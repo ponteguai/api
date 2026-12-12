@@ -560,7 +560,7 @@ describe('platform admin against a migrated database', { skip: url ? false : 'TE
       const hostname = `loja-${tag}.example.com`;
       await db.run(tenant.id, async () => {
         await db.tx.insert(schema.storeSlugs).values({ slug: former, tenantId: tenant.id, storeId: store.id, isCurrent: false });
-        await db.tx.update(schema.stores).set({ allowedOrigins: [`https://vitrine-${tag}.vercel.app`] }).where(eq(schema.stores.id, store.id));
+        await db.tx.update(schema.stores).set({ externalFrontendUrl: `https://vitrine-${tag}.vercel.app`, allowedOrigins: [`https://extra-${tag}.vercel.app`] }).where(eq(schema.stores.id, store.id));
       });
       await db.run(tenant.id, () => new DrizzleStoreDomainRepository(db).insert({
         id: randomUUID(), tenantId: tenant.id, storeId: store.id, hostname, status: 'active', provider: 'vercel', providerId: null,
@@ -574,6 +574,7 @@ describe('platform admin against a migrated database', { skip: url ? false : 'TE
       assert.deepEqual([(await first(former)).matched.field, (await first(former)).tenant.id], ['store_former_slug', tenant.id]);
       const byOrigin = await first(`https://vitrine-${tag}.vercel.app/produtos`);
       assert.deepEqual([byOrigin.kind, byOrigin.matched.field, byOrigin.matched.exact, byOrigin.tenant.id], ['domain', 'allowed_origin', true, tenant.id]);
+      assert.deepEqual([(await first(`https://extra-${tag}.vercel.app`)).matched.field, (await first(`extra-${tag}.vercel.app`)).tenant.id], ['allowed_origin', tenant.id]);
       assert.deepEqual([(await first(hostname)).matched.field, (await first(hostname)).detail], ['domain_hostname', 'active']);
       const byEmail = await first(user.email!);
       assert.deepEqual([byEmail.kind, byEmail.detail, byEmail.tenant.id, byEmail.matched.exact], ['member', 'owner', tenant.id, true]);

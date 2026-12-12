@@ -127,7 +127,7 @@ export const AUDIT_FIELD_ALLOWLIST: Record<string, readonly string[]> = {
   tenant: ['name', 'status', 'reason', 'plan', 'aiAccessEnabled'],
   member: ['role', 'userId', 'emailMasked'],
   invitation: ['role', 'emailMasked'],
-  store: ['name', 'slug', 'status', 'description', 'primaryColor', 'logoUrl', 'allowedOrigins', 'notifyBuyersOnShipment', 'notifyBuyersOnRefund', 'notifyBuyersWhatsappOnOrder', 'notifyBuyersWhatsappOnShipment', 'notifyBuyersWhatsappOnRefund'],
+  store: ['name', 'slug', 'status', 'description', 'primaryColor', 'logoUrl', 'externalFrontendUrl', 'allowedOrigins', 'notifyBuyersOnShipment', 'notifyBuyersOnRefund', 'notifyBuyersWhatsappOnOrder', 'notifyBuyersWhatsappOnShipment', 'notifyBuyersWhatsappOnRefund'],
   store_theme: ['published', 'themeVersion'],
   store_product: ['productId', 'visible', 'priceCents', 'position'],
   product: ['sku', 'name', 'description', 'brand', 'tags', 'active', 'retailPriceCents', 'wholesalePriceCents', 'imageUrls'],

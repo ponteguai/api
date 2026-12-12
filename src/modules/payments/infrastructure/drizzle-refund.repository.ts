@@ -1,7 +1,6 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { and, desc, eq, sql } from 'drizzle-orm';
 import { BusinessRuleError } from '../../../shared/domain/errors';
-import { externalFrontendUrl } from '../../../shared/domain/external-frontend';
 import * as schema from '../../../shared/infrastructure/persistence/schema';
 import { TenantDatabase } from '../../../shared/infrastructure/persistence/tenant-database';
 import type { RefundNotificationContext, RefundNotificationReader, RefundRepository } from '../application/ports';
@@ -81,7 +80,7 @@ export class DrizzleRefundNotificationReader implements RefundNotificationReader
         buyerEmail: schema.customers.email,
         storeName: schema.stores.name,
         storeContactEmail: schema.stores.contactEmail,
-        allowedOrigins: schema.stores.allowedOrigins,
+        externalFrontendUrl: schema.stores.externalFrontendUrl,
         storeId: schema.stores.id,
         buyerPhone: schema.customers.phone,
         notifyWhatsapp: schema.stores.notifyBuyersWhatsappOnRefund,
@@ -100,7 +99,7 @@ export class DrizzleRefundNotificationReader implements RefundNotificationReader
       buyerEmail: row.buyerEmail,
       storeName: row.storeName,
       storeContactEmail: row.storeContactEmail,
-      storeUrl: externalFrontendUrl(row.allowedOrigins),
+      storeUrl: row.externalFrontendUrl,
       storeId: row.storeId,
       buyerPhone: row.buyerPhone,
       notifyWhatsapp: row.notifyWhatsapp,

@@ -432,17 +432,18 @@ describe('authenticated MCP server: the real application, the real database, the
       assert.deepEqual(stores.data.stores.map((store: { slug: string }) => store.slug), [owner.store.slug]);
       assert.equal(stores.data.stores[0].paymentsMode, 'live', 'the seeded gateway credentials are not a sandbox key');
 
-      const updated = await client.call('update_store_settings', { storeId: owner.store.id, description: 'Importados do Paraguai', primaryColor: '#112233', contactEmail: 'Contato@Loja.com', notifyBuyersOnShipment: false, allowedOrigins: ['https://minha-loja.vercel.app'] });
+      const updated = await client.call('update_store_settings', { storeId: owner.store.id, description: 'Importados do Paraguai', primaryColor: '#112233', contactEmail: 'Contato@Loja.com',       notifyBuyersOnShipment: false, externalFrontendUrl: 'https://minha-loja.vercel.app', allowedOrigins: ['https://extra.minha-loja.com'] });
       assert.equal(updated.isError, false, updated.text);
       assert.equal(updated.data.store.primaryColor, '#112233');
       assert.equal(updated.data.store.contactEmail, 'contato@loja.com');
       assert.equal(updated.data.store.notifyBuyersOnShipment, false);
-      assert.deepEqual(updated.data.store.allowedOrigins, ['https://minha-loja.vercel.app']);
+            assert.equal(updated.data.store.externalFrontendUrl, 'https://minha-loja.vercel.app');
+            assert.deepEqual(updated.data.store.allowedOrigins, ['https://extra.minha-loja.com']);
       assert.equal(updated.data.store.slug, owner.store.slug);
       assert.equal((await client.call('update_store_settings', { storeId: owner.store.id, slug: 'novo-slug' })).code, 'invalid_input', 'slug is not settable here');
       assert.equal((await client.call('update_store_settings', { storeId: owner.store.id, status: 'suspended' })).code, 'invalid_input');
       assert.equal((await client.call('update_store_settings', { storeId: owner.store.id, primaryColor: 'red' })).code, 'validation_error');
-      assert.equal((await client.call('update_store_settings', { storeId: owner.store.id, allowedOrigins: ['http://insecure.example.com'] })).code, 'validation_error');
+      assert.equal((await client.call('update_store_settings', { storeId: owner.store.id, externalFrontendUrl: 'http://insecure.example.com' })).code, 'validation_error');
       assert.equal((await client.call('get_store', { storeId: owner.store.id })).data.store.description, 'Importados do Paraguai');
       assert.equal((await client.call('get_store', { storeId: owner.store.id })).data.store.paymentsMode, 'live');
 

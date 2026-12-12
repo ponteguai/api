@@ -32,6 +32,7 @@ export function presentStore(store: StoreView) {
     primaryColor: store.primaryColor,
     contactEmail: store.contactEmail,
     contactPhone: store.contactPhone,
+    externalFrontendUrl: store.externalFrontendUrl,
     allowedOrigins: store.allowedOrigins,
     notifyBuyersOnShipment: store.notifyBuyersOnShipment,
     notifyBuyersOnRefund: store.notifyBuyersOnRefund,

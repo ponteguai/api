@@ -11,6 +11,7 @@ const settingsFields = {
   primaryColor: z.string().nullable().optional(),
   contactEmail: z.string().nullable().optional(),
   contactPhone: z.string().nullable().optional(),
+  externalFrontendUrl: z.string().nullable().optional(),
   allowedOrigins: z.array(z.string()).optional(),
   notifyBuyersOnShipment: z.boolean().optional(),
   notifyBuyersOnRefund: z.boolean().optional(),

@@ -772,26 +772,28 @@ describe('database: RLS and repositories', { skip: url ? false : 'TEST_DATABASE_
       assert.ok(!vercel.domains.has(hostname), 'the hostname was detached from the Vercel project');
     });
 
-    it('a store has either an external frontend (allowed origins) or a custom domain, never both', async () => {
+    it('a store has either an external frontend (main address) or a custom domain, never both', async () => {
       const tenant = await createTenant('Exclusive Co');
       const store = await createStore(tenant.id);
       const update = new UpdateStore(db, new DrizzleStoreRepository(db));
-      const origins = ['https://loja.exemplo.com.br'];
+      const main = 'https://loja.exemplo.com.br';
 
-      await update.execute(tenant.id, store.id, { allowedOrigins: origins });
+      await update.execute(tenant.id, store.id, { externalFrontendUrl: main, allowedOrigins: ['https://outra.exemplo.com.br'] });
       await assert.rejects(addDomain().execute(tenant.id, store.id, host()), BusinessRuleError, 'no custom domain with an external frontend');
-      assert.deepEqual(await resolve().execute({ host: PLATFORM, slug: store.slug }).then((found) => [found?.externalFrontendUrl, found?.customDomain]), [origins[0], null]);
+      assert.deepEqual(await resolve().execute({ host: PLATFORM, slug: store.slug }).then((found) => [found?.externalFrontendUrl, found?.customDomain]), [main, null]);
 
-      await update.execute(tenant.id, store.id, { allowedOrigins: [] });
+      await update.execute(tenant.id, store.id, { externalFrontendUrl: null });
+      const cleared = await db.run(tenant.id, () => new DrizzleStoreRepository(db).findById(store.id));
+      assert.deepEqual(cleared?.allowedOrigins, [], 'the extra origins go with the main address');
       const hostname = host();
       const added = await addDomain().execute(tenant.id, store.id, hostname);
-      await assert.rejects(update.execute(tenant.id, store.id, { allowedOrigins: origins }), BusinessRuleError, 'no external frontend with a custom domain');
+      await assert.rejects(update.execute(tenant.id, store.id, { externalFrontendUrl: main }), BusinessRuleError, 'no external frontend with a custom domain');
 
-      // A domain that was active before the origin was set (legacy data) stops serving the store
+      // A domain that was active before the main address was set (legacy data) stops serving the store
       vercel.dnsConfigured.add(hostname);
       await verifyDomain().execute(tenant.id, store.id, added.id);
       assert.equal((await resolve().execute({ host: hostname }))?.slug, store.slug);
-      await db.run(tenant.id, () => db.tx.execute(sql`update stores set allowed_origins = array[${origins[0]!}]::text[] where id = ${store.id}`));
+      await db.run(tenant.id, () => db.tx.execute(sql`update stores set external_frontend_url = ${main} where id = ${store.id}`));
       assert.equal(await resolve().execute({ host: hostname }), null);
     });
 
@@ -2027,9 +2029,10 @@ describe('database: RLS and repositories', { skip: url ? false : 'TEST_DATABASE_
         primaryColor: '#AA00BB',
         contactEmail: 'Contato@Loja.com',
         contactPhone: '+55 45 99999-0000',
-        allowedOrigins: ['https://vitrine.example.com'],
+        externalFrontendUrl: 'https://vitrine.example.com',
+        allowedOrigins: ['https://extra.example.com'],
       });
-      assert.deepEqual([updated.primaryColor, updated.contactEmail, updated.allowedOrigins], ['#aa00bb', 'contato@loja.com', ['https://vitrine.example.com']]);
+      assert.deepEqual([updated.primaryColor, updated.contactEmail, updated.externalFrontendUrl, updated.allowedOrigins], ['#aa00bb', 'contato@loja.com', 'https://vitrine.example.com', ['https://extra.example.com']]);
       await assert.rejects(storeSettings(tenant.id, store.id, { logoUrl: 'http://x.com/a.png' }), ValidationError);
       await assert.rejects(storeSettings(tenant.id, store.id, {}), ValidationError);
       await assert.rejects(storeSettings(tenant.id, store.id, { status: 'banished' }), ValidationError);
@@ -2051,7 +2054,7 @@ describe('database: RLS and repositories', { skip: url ? false : 'TEST_DATABASE_
         testMode: false,
         onlinePayments: false,
       });
-      assert.ok(!JSON.stringify(profile).includes(tenant.id) && !('allowedOrigins' in profile), 'the allowed origins list stays private: only the first one is public, as the external frontend');
+      assert.ok(!JSON.stringify(profile).includes(tenant.id) && !('allowedOrigins' in profile), 'the extra origins stay private: only the main address is public, as the external frontend');
 
       const renamed = `novo-${randomUUID().slice(0, 6)}`;
       await storeSettings(tenant.id, store.id, { slug: renamed });
@@ -2059,7 +2062,7 @@ describe('database: RLS and repositories', { skip: url ? false : 'TEST_DATABASE_
 
       await storeSettings(tenant.id, store.id, { status: 'suspended' });
       await assert.rejects(profileOf(renamed), NotFoundError);
-      await storeSettings(tenant.id, store.id, { status: 'active', allowedOrigins: [], description: null });
+      await storeSettings(tenant.id, store.id, { status: 'active', externalFrontendUrl: null, description: null });
       assert.equal((await profileOf(renamed)).description, null);
     });
 
@@ -2067,10 +2070,12 @@ describe('database: RLS and repositories', { skip: url ? false : 'TEST_DATABASE_
       const [a, b] = await Promise.all([createTenant('Cors A'), createTenant('Cors B')]);
       const storeA = await createStore(a.id);
       const storeB = await createStore(b.id);
-      await storeSettings(a.id, storeA.id, { allowedOrigins: ['https://vitrine-a.example.com'] });
+      await storeSettings(a.id, storeA.id, { externalFrontendUrl: 'https://vitrine-a.example.com', allowedOrigins: ['https://extra-a.example.com'] });
       const cors = new ResolvePublicCors(db, new DrizzleStorefrontDirectory(db), 'plat.example.com', 0);
 
       assert.equal(await cors.allowedOrigin('https://vitrine-a.example.com', storeA.slug), 'https://vitrine-a.example.com');
+      assert.equal(await cors.allowedOrigin('https://extra-a.example.com', storeA.slug), 'https://extra-a.example.com', 'an "also allowed" origin');
+      assert.equal(await cors.allowedOrigin('https://extra-a.example.com'), 'https://extra-a.example.com');
       assert.equal(await cors.allowedOrigin('https://vitrine-a.example.com', storeB.slug), null);
       assert.equal(await cors.allowedOrigin('https://vitrine-a.example.com'), 'https://vitrine-a.example.com', 'order pages find the store through the origin');
       assert.equal(await cors.allowedOrigin('https://nao-listada.example.com'), null);
@@ -2078,8 +2083,9 @@ describe('database: RLS and repositories', { skip: url ? false : 'TEST_DATABASE_
       assert.equal(await cors.allowedOrigin(`https://${storeB.slug}.plat.example.com`, storeB.slug), null, 'platform subdomains are not store addresses');
       assert.equal(await cors.allowedOrigin(`https://${storeB.slug}.plat.example.com`), null);
 
-      await storeSettings(a.id, storeA.id, { allowedOrigins: [] });
-      assert.equal(await cors.allowedOrigin('https://vitrine-a.example.com', storeA.slug), null, 'removing the origin revokes access');
+      await storeSettings(a.id, storeA.id, { externalFrontendUrl: null });
+      assert.equal(await cors.allowedOrigin('https://vitrine-a.example.com', storeA.slug), null, 'removing the main address revokes access');
+      assert.equal(await cors.allowedOrigin('https://extra-a.example.com', storeA.slug), null, 'and the extra origins with it');
     });
 
     it('stores the delivery address on orders: at creation, by staff, and in the public view', async () => {

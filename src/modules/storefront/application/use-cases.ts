@@ -2,7 +2,6 @@ import { randomUUID } from 'node:crypto';
 import type { SecretVault } from '../../../shared/application/secret-vault.port';
 import type { TenantTransactionRunner } from '../../../shared/application/tenant-transaction-runner.port';
 import { BusinessRuleError, GatewayError, NotFoundError, ValidationError } from '../../../shared/domain/errors';
-import { externalFrontendUrl } from '../../../shared/domain/external-frontend';
 import type { Page } from '../../../shared/domain/pagination';
 import { assertCents, assertUuid, isUuid } from '../../../shared/domain/validation';
 import { newCustomer } from '../../customers/domain/customer';
@@ -79,7 +78,7 @@ export class StoreLocator {
     }
     const store = await this.runner.runAsSystem(() => this.directory.findBySlug(slug));
     if (!store || store.status !== 'active') throw new NotFoundError('Store');
-    return { tenantId: store.tenantId, storeId: store.storeId, slug: store.slug, name: store.name, contactEmail: store.settings.contactEmail, externalFrontendUrl: externalFrontendUrl(store.settings.allowedOrigins), notifyWhatsappOnOrder: store.settings.notifyBuyersWhatsappOnOrder };
+    return { tenantId: store.tenantId, storeId: store.storeId, slug: store.slug, name: store.name, contactEmail: store.settings.contactEmail, externalFrontendUrl: store.settings.externalFrontendUrl, notifyWhatsappOnOrder: store.settings.notifyBuyersWhatsappOnOrder };
   }
 }
 
@@ -136,9 +135,9 @@ export class GetPublicStore {
       primaryColor,
       contactEmail,
       contactPhone,
-      customDomain: externalFrontendUrl(store.settings.allowedOrigins) ? null : store.customHostname,
+      customDomain: store.settings.externalFrontendUrl ? null : store.customHostname,
       redirectToSlug: store.matchedSlug === store.slug ? null : store.slug,
-      externalFrontendUrl: externalFrontendUrl(store.settings.allowedOrigins),
+      externalFrontendUrl: store.settings.externalFrontendUrl,
       theme: tryParseStoreTheme(store.theme),
       testMode: store.paymentsMode === 'test',
       onlinePayments: store.paymentsMode === 'test' || store.paymentsMode === 'live',

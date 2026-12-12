@@ -85,7 +85,8 @@ export class DrizzleAdminSearchReader implements AdminSearchReader {
       (row) => hit('domain', 'domain_hostname', row, { key: str(row.domain_id), label: str(row.hostname), value: str(row.hostname), detail: str(row.domain_status) }),
     );
     await run(
-      sql`select ${TENANT_COLUMNS}, ${STORE_COLUMNS}, o.origin from stores st cross join lateral unnest(st.allowed_origins) as o(origin)
+      sql`select ${TENANT_COLUMNS}, ${STORE_COLUMNS}, o.origin from stores st
+          cross join lateral unnest(case when st.external_frontend_url is null then st.allowed_origins else array_prepend(st.external_frontend_url, st.allowed_origins) end) as o(origin)
           join tenants tn on tn.id = st.tenant_id
           where o.origin ilike ${hostLike} escape '\\'
           order by (lower(o.origin) in (${term}, ${`https://${host}`}, ${`http://${host}`})) desc, length(o.origin), o.origin limit ${limit}`,

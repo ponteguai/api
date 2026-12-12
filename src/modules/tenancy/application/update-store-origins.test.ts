@@ -28,16 +28,17 @@ function setup(hasDomains: boolean) {
 }
 
 describe('UpdateStore: external frontend and custom domain are exclusive', () => {
-  it('refuses allowed origins while the store has a custom domain', async () => {
+  it('refuses a main address while the store has a custom domain', async () => {
     const { update, stored } = setup(true);
-    await assert.rejects(update.execute(TENANT, STORE, { allowedOrigins: ['https://loja.exemplo.com.br'] }), BusinessRuleError);
-    assert.deepEqual(stored().allowedOrigins, []);
+    await assert.rejects(update.execute(TENANT, STORE, { externalFrontendUrl: 'https://loja.exemplo.com.br' }), BusinessRuleError);
+    assert.equal(stored().externalFrontendUrl, null);
   });
 
-  it('accepts allowed origins without a custom domain, and clearing them with one', async () => {
+  it('accepts a main address without a custom domain, and clearing it with one', async () => {
     const free = setup(false);
-    assert.deepEqual((await free.update.execute(TENANT, STORE, { allowedOrigins: ['https://loja.exemplo.com.br'] })).allowedOrigins, ['https://loja.exemplo.com.br']);
+    const set = await free.update.execute(TENANT, STORE, { externalFrontendUrl: 'https://loja.exemplo.com.br', allowedOrigins: ['https://outra.exemplo.com.br'] });
+    assert.deepEqual([set.externalFrontendUrl, set.allowedOrigins], ['https://loja.exemplo.com.br', ['https://outra.exemplo.com.br']]);
     const withDomain = setup(true);
-    assert.deepEqual((await withDomain.update.execute(TENANT, STORE, { allowedOrigins: [] })).allowedOrigins, []);
+    assert.equal((await withDomain.update.execute(TENANT, STORE, { externalFrontendUrl: null })).externalFrontendUrl, null);
   });
 });

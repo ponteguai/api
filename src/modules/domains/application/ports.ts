@@ -27,7 +27,7 @@ export interface StoreDomainRepository {
   findById(storeId: string, id: string): Promise<StoreDomain | null>;
   listForStore(storeId: string): Promise<StoreDomain[]>;
   /** The origins the store allows for its own frontend (empty: the store is served by the storefront). */
-  allowedOrigins(storeId: string): Promise<string[]>;
+  externalFrontendUrl(storeId: string): Promise<string | null>;
   delete(id: string): Promise<void>;
 }
 

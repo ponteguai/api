@@ -16,8 +16,8 @@ const runner = {
   runAsSystem: <T>(work: () => Promise<T>) => work(),
 };
 
-const SETTINGS = { description: null, logoUrl: null, primaryColor: null, contactEmail: null, contactPhone: null, allowedOrigins: [] as string[], notifyBuyersOnShipment: true, notifyBuyersOnRefund: true, notifyBuyersWhatsappOnOrder: false, notifyBuyersWhatsappOnShipment: false, notifyBuyersWhatsappOnRefund: false };
-const STORE: ResolvedStore = { tenantId: 't1', storeId: 's1', slug: 'loja-x', name: 'Loja X', status: 'active', customHostname: 'loja.cliente.com.br', settings: { ...SETTINGS, allowedOrigins: ['https://vitrine.vercel.app'] } };
+const SETTINGS = { description: null, logoUrl: null, primaryColor: null, contactEmail: null, contactPhone: null, externalFrontendUrl: null, allowedOrigins: [] as string[], notifyBuyersOnShipment: true, notifyBuyersOnRefund: true, notifyBuyersWhatsappOnOrder: false, notifyBuyersWhatsappOnShipment: false, notifyBuyersWhatsappOnRefund: false };
+const STORE: ResolvedStore = { tenantId: 't1', storeId: 's1', slug: 'loja-x', name: 'Loja X', status: 'active', customHostname: 'loja.cliente.com.br', settings: { ...SETTINGS, externalFrontendUrl: 'https://vitrine.vercel.app', allowedOrigins: ['https://extra.example.com'] } };
 const OTHER: ResolvedStore = { tenantId: 't2', storeId: 's2', slug: 'outra', name: 'Outra', status: 'active', customHostname: null, settings: SETTINGS };
 const SUSPENDED: ResolvedStore = { tenantId: 't3', storeId: 's3', slug: 'parada', name: 'Parada', status: 'suspended', customHostname: null, settings: SETTINGS };
 
@@ -30,7 +30,7 @@ class FakeDirectory implements StorefrontDirectory {
   ]);
   async findByAllowedOrigin(origin: string) {
     this.lookups += 1;
-    return [STORE, OTHER, SUSPENDED].find((candidate) => candidate.settings.allowedOrigins.includes(origin)) ?? null;
+    return [STORE, OTHER, SUSPENDED].find((candidate) => candidate.settings.externalFrontendUrl === origin || candidate.settings.allowedOrigins.includes(origin)) ?? null;
   }
   async findByHostname(hostname: string) {
     this.lookups += 1;
@@ -110,9 +110,11 @@ describe('ResolvePublicCors', () => {
     assert.equal(await cors.allowedOrigin('https://nova.cliente.com.br', 'loja-x'), 'https://nova.cliente.com.br');
   });
 
-  it('allows the extra origins the store owner listed, for that store only', async () => {
+  it('allows the main address and the "also allowed" origins of the store owner, for that store only', async () => {
     const { cors } = build();
     assert.equal(await cors.allowedOrigin('https://vitrine.vercel.app', 'loja-x'), 'https://vitrine.vercel.app');
+    assert.equal(await cors.allowedOrigin('https://extra.example.com', 'loja-x'), 'https://extra.example.com', 'an extra origin');
+    assert.equal(await cors.allowedOrigin('https://extra.example.com'), 'https://extra.example.com');
     assert.equal(await cors.allowedOrigin('https://vitrine.vercel.app', 'outra'), null, 'listed for another store');
     assert.equal(await cors.allowedOrigin('https://vitrine.vercel.app:8443', 'loja-x'), null, 'the port is part of the origin');
     assert.equal(await cors.allowedOrigin('http://vitrine.vercel.app', 'loja-x'), null, 'so is the scheme');

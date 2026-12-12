@@ -6820,6 +6820,12 @@
                       "null"
                     ]
                   },
+                  "externalFrontendUrl": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
                   "allowedOrigins": {
                     "type": "array",
                     "items": {
@@ -8657,6 +8663,7 @@
           "primaryColor",
           "contactEmail",
           "contactPhone",
+          "externalFrontendUrl",
           "allowedOrigins",
           "notifyBuyersOnShipment",
           "notifyBuyersOnRefund",
@@ -8722,11 +8729,19 @@
               "null"
             ]
           },
+          "externalFrontendUrl": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The store's own frontend (its main address, an https origin) or null when the platform serves the store. A store with one cannot have custom domains. It may call the public API from a browser, and buyer e-mails and the platform address point to it"
+          },
           "allowedOrigins": {
             "type": "array",
             "items": {
               "type": "string"
-            }
+            },
+            "description": "Extra https origins that are also allowed to call the public API (at most 3; only with an `externalFrontendUrl`)"
           },
           "notifyBuyersOnShipment": {
             "type": "boolean",

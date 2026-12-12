@@ -5,7 +5,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); ver
 
 ## [0.5.0] - 2026-12-12
 
-Deploy: two migrations run before this version starts (automatically through `deploy.yml`): `0007_remove_ai_design.sql` (drops the `design_runs` table and the `designRunsPerMonth` key of the plan limits, constraint included) and `0008_whatsapp_buyer_notifications.sql` (three `stores` switches, default off, and the notification ledger's new kinds and outcomes; additive). The environment variables `DESIGN_LLM_MODEL` and `DESIGN_AI_PER_HOUR` are no longer read (the startup warns when they are set); `LLM_API_KEY`, `LLM_API_URL` and `LLM_MODEL` now serve the WhatsApp agents only. Dashboard 0.4.0 must ship with this version (it no longer sends or reads the design limit, and it has the WhatsApp switches).
+Deploy: three migrations run before this version starts (automatically through `deploy.yml`): `0007_remove_ai_design.sql` (drops the `design_runs` table and the `designRunsPerMonth` key of the plan limits, constraint included), `0008_whatsapp_buyer_notifications.sql` (three `stores` switches, default off, and the notification ledger's new kinds and outcomes; additive) and `0009_store_external_frontend_url.sql` (the store's main address: see below; it moves each store's first allowed origin to the new column and **keeps at most the next three** as "also allowed", dropping the rest). The environment variables `DESIGN_LLM_MODEL` and `DESIGN_AI_PER_HOUR` are no longer read (the startup warns when they are set); `LLM_API_KEY`, `LLM_API_URL` and `LLM_MODEL` now serve the WhatsApp agents only. Dashboard 0.4.0 must ship with this version (it no longer sends or reads the design limit, and it has the WhatsApp switches).
 
 ### Added (buyer WhatsApp notifications)
 
@@ -20,13 +20,14 @@ Deploy: two migrations run before this version starts (automatically through `de
 
 ### Added
 
-- **`externalFrontendUrl`** in the public store resolve and store profile answers (`GET /v1/public/resolve`, `GET /v1/public/stores/:slug`): the store's own frontend, i.e. the first of its allowed origins, or null. Storefronts must not render such a store, only point visitors to that address.
+- **`externalFrontendUrl`** in the public store resolve and store profile answers (`GET /v1/public/resolve`, `GET /v1/public/stores/:slug`): the store's own frontend, i.e. its main address, or null. Storefronts must not render such a store, only point visitors to that address.
 - Buyer e-mails (order confirmation, shipment, refund) of a store with an external frontend get an "Ir para a loja" button to that address.
 
 ### Changed
 
 - **The WhatsApp agent always speaks in the first person** ("eu", "vou verificar") and no longer talks about "the team" as the one who will follow up (only a real hand-off to a person says so). After it creates a custom (pedido avulso) request it tells the customer to wait while it returns with the quote ("Aguarde que retorno com a cotação"), without promising a price or availability. Prompt rules, tool descriptions and tool notes changed; the dashboard's instructions template says the same.
-- **A store has either an external frontend (allowed origins) or a custom domain, never both.** Adding a custom domain to a store with allowed origins, or setting allowed origins on a store with a custom domain, is refused with a `422` business-rule error (clearing the origins, or removing the domains, is always allowed). A host lookup (`resolve?host=`) of a store with allowed origins answers `404` even for a domain registered before, and a path lookup returns `customDomain: null`.
+- **The store's own frontend has an explicit main address.** `PATCH /v1/stores/:id` takes `externalFrontendUrl` (an https origin, `null` clears it; also in the admin OpenAPI and the MCP `update_store_settings`), and `allowedOrigins` now only lists the origins that are "also allowed" to call the public API: at most **3** (it was 10), only while the store has a main address (clearing the main address clears them too; the main address is never repeated in the list). Both can call the public API from a browser (CORS) and both show in the platform admin search. Migration 0009 moves each store's first origin to `externalFrontendUrl`.
+- **A store has either an external frontend (a main address) or a custom domain, never both.** Adding a custom domain to a store with a main address, or setting a main address on a store with a custom domain, is refused with a `422` business-rule error (clearing the address, or removing the domains, is always allowed). A host lookup (`resolve?host=`) of a store with a main address answers `404` even for a domain registered before, and a path lookup returns `customDomain: null`.
 
 ## [0.4.0] - 2026-12-11
 

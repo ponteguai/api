@@ -32,6 +32,7 @@ export const stores = pgTable('stores', {
   primaryColor: text('primary_color'),
   contactEmail: text('contact_email'),
   contactPhone: text('contact_phone'),
+  externalFrontendUrl: text('external_frontend_url'),
   allowedOrigins: text('allowed_origins').array().notNull().default([]),
   notifyBuyersOnShipment: boolean('notify_buyers_on_shipment').notNull().default(true),
   notifyBuyersOnRefund: boolean('notify_buyers_on_refund').notNull().default(true),

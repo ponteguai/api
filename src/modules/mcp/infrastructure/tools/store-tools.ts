@@ -43,7 +43,7 @@ export function storeTools(uc: McpUseCases, config: McpToolsConfig): ToolDefinit
       name: 'update_store_settings',
       title: 'Update store settings',
       description:
-        'Updates a store\'s public profile and settings: name, description, logo, brand color, public contact e-mail/phone, the two buyer-notification switches and `allowedOrigins`. Send only what changes; `null` clears optional text fields. It cannot change the store status, slug or domains. Contact e-mail and phone are shown to buyers (the e-mail is the Reply-To of the e-mails they receive); `allowedOrigins` lets pages hosted on those https origins call the store\'s public API from a browser.',
+        'Updates a store\'s public profile and settings: name, description, logo, brand color, public contact e-mail/phone, the buyer-notification switches, `externalFrontendUrl` (the store\'s own frontend) and `allowedOrigins`. Send only what changes; `null` clears optional text fields. It cannot change the store status, slug or domains. Contact e-mail and phone are shown to buyers (the e-mail is the Reply-To of the e-mails they receive); `externalFrontendUrl` and `allowedOrigins` let pages hosted on those https origins call the store\'s public API from a browser.',
       mode: 'write',
       permission: 'stores:manage',
       annotations: { idempotentHint: true },
@@ -61,7 +61,8 @@ export function storeTools(uc: McpUseCases, config: McpToolsConfig): ToolDefinit
         notifyBuyersWhatsappOnOrder: z.boolean().optional().describe('WhatsApp the buyer when their order is received (needs a phone on the order and a connected channel of the store).'),
         notifyBuyersWhatsappOnShipment: z.boolean().optional().describe('WhatsApp the buyer when a shipment ships, is delivered or has a problem.'),
         notifyBuyersWhatsappOnRefund: z.boolean().optional().describe('WhatsApp the buyer when a refund of their order succeeds.'),
-        allowedOrigins: z.array(z.string().max(200)).max(10).optional().describe('The complete list (replaces the old one, max 10) of extra https origins, e.g. https://shop.example.com, whose pages may call the public API. localhost is always allowed.'),
+        externalFrontendUrl: z.string().max(200).nullable().optional().describe('Address of the store\'s own frontend (https origin, e.g. https://shop.example.com), or null to let the platform serve the store. A store with one cannot have custom domains (it is refused while domains exist). It may call the public API from a browser, and buyer e-mails link to it.'),
+        allowedOrigins: z.array(z.string().max(200)).max(3).optional().describe('The complete list (replaces the old one, max 3) of extra https origins that are also allowed to call the public API. Needs an `externalFrontendUrl`. localhost is always allowed.'),
       }),
       run: async ({ company }, { storeId: id, ...changes }) => ({ store: presentStore(await uc.updateStore.execute(company.id, id, defined(changes))) }),
     }),

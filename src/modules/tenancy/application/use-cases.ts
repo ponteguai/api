@@ -15,7 +15,7 @@ import type { StoreRepository } from './ports';
 /** A store as the dashboard sees it: its settings plus the mode of its payment gateway credentials. */
 export type StoreView = Store & { paymentsMode: PaymentsMode };
 
-const STORE_FIELDS = ['name', 'slug', 'status', 'description', 'logoUrl', 'primaryColor', 'contactEmail', 'contactPhone', 'allowedOrigins', 'notifyBuyersOnShipment', 'notifyBuyersOnRefund', 'notifyBuyersWhatsappOnOrder', 'notifyBuyersWhatsappOnShipment', 'notifyBuyersWhatsappOnRefund'] as const;
+const STORE_FIELDS = ['name', 'slug', 'status', 'description', 'logoUrl', 'primaryColor', 'contactEmail', 'contactPhone', 'externalFrontendUrl', 'allowedOrigins', 'notifyBuyersOnShipment', 'notifyBuyersOnRefund', 'notifyBuyersWhatsappOnOrder', 'notifyBuyersWhatsappOnShipment', 'notifyBuyersWhatsappOnRefund'] as const;
 
 export class CreateStore {
   constructor(
@@ -83,7 +83,7 @@ export class UpdateStore {
         slug: input.slug === undefined ? store.slug : normalizeSlug(input.slug),
         status: (input.status as Store['status'] | undefined) ?? store.status,
       };
-      if (input.allowedOrigins !== undefined && updated.allowedOrigins.length > 0 && (await this.stores.hasDomains(storeId))) {
+      if (input.externalFrontendUrl !== undefined && updated.externalFrontendUrl !== null && (await this.stores.hasDomains(storeId))) {
         throw new BusinessRuleError('a store with a custom domain cannot have an external frontend: remove its custom domains first');
       }
       await this.stores.update(updated);

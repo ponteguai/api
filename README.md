@@ -375,7 +375,8 @@ Products and customers have full CRUD (`GET/PATCH /products/:id`, `/customers/:i
 `active`); editing a product never changes past orders (names and prices are copied into the order). Stores carry a
 public profile and settings (`PATCH /stores/:id`): description, logo (https, or an uploaded image: see [Image uploads](#image-uploads)),
 brand color (`#rrggbb`), contact e-mail and phone (public; the e-mail is also the **Reply-To** of the order confirmation and
-shipment e-mails buyers receive, which are sent under the store's name), status (`active`/`suspended`), `allowedOrigins` and
+shipment e-mails buyers receive, which are sent under the store's name), status (`active`/`suspended`), `externalFrontendUrl` (the store's
+own frontend, its main address), `allowedOrigins` (at most 3 origins that are "also allowed", only with a main address) and
 `notifyBuyersOnShipment` (default `true`, see [Shipment e-mails](#shipment-e-mails-to-buyers)). `GET /dashboard/summary` feeds the home
 screen (live orders by status, revenue today / month / previous month in the São Paulo calendar, pending order requests,
 conversations waiting for staff, and `orders.testOrders`: test orders are counted apart, see [Store test mode](#store-test-mode)).
@@ -481,9 +482,9 @@ the trusted-frontend allowance are enough.
 
 **For store frontends (and AI tools that generate them).** `GET /v1/public/openapi.json` describes the whole public API
 (a test fails if a public route is missing from it). `/v1/public/*` answers CORS per store: a browser page may call a
-store's API from that store's verified (active) custom domains, `<PLATFORM_DOMAIN>` and `www.<PLATFORM_DOMAIN>`, any https origin
-the owner lists in the store's `allowedOrigins` (a frontend hosted elsewhere, e.g. a `*.vercel.app` preview: those are **never**
-allowed implicitly, only when listed) and `localhost`/`127.0.0.1`; other origins get no CORS headers (no credentials are ever involved).
+store's API from that store's verified (active) custom domains, `<PLATFORM_DOMAIN>` and `www.<PLATFORM_DOMAIN>`, the store's
+`externalFrontendUrl` and up to 3 origins the owner lists in `allowedOrigins` (a frontend hosted elsewhere, e.g. a `*.vercel.app` preview: those are **never**
+allowed implicitly, only when set) and `localhost`/`127.0.0.1`; other origins get no CORS headers (no credentials are ever involved).
 Server-to-server calls (the storefront's server on Vercel) send no `Origin` and need no CORS. Rate limits are per client
 IP: browsers are counted by their own IP, and the storefront's server vouches for the visitor's IP with the
 [trusted frontend headers](#rate-limiting). The separate `ponteguai-mcp` project exposes this
@@ -559,7 +560,7 @@ fields, values outside the allowed lists and markup in texts are rejected, and t
   `GET /public/stores/:slug/theme-preview?token=`, so the dashboard can show live previews without storing drafts.
 - There is no AI design generation. An owner who wants a fully custom look hands the dashboard's copyable prompt to their own
   AI tool (ChatGPT, Claude, Lovable, ...), which builds a frontend through the public MCP server (`ponteguai-mcp`) against the
-  public API; the frontend's address goes in the store's allowed origins (the first one becomes the store's `externalFrontendUrl`).
+  public API; the frontend's address is set as the store's `externalFrontendUrl` (its main address; `allowedOrigins` holds up to 3 more that may also call the API).
 
 ### Buyer WhatsApp notifications
 
@@ -771,7 +772,7 @@ Hints: **R** read-only, **D** destructive/irreversible (clients should confirm),
 | `update_shipment` | `shipments:write` | I **W** U | carrier, tracking code (format validated, `force` overrides), estimate, status (e-mails the buyer once per event) |
 | `add_shipment_event` | `orders:write` | U | timeline note (`visibleToBuyer`) |
 | `update_customer` | `customers:write` | I U | name, phone, e-mail, kind |
-| `update_store_settings` | `stores:manage` | I | name, description, logo, brand color, contact, buyer-notification switches, `allowedOrigins` (not status/slug/domains) |
+| `update_store_settings` | `stores:manage` | I | name, description, logo, brand color, contact, buyer-notification switches, `externalFrontendUrl`, `allowedOrigins` (not status/slug/domains) |
 | `update_theme` | `stores:manage` | **D** I | publish a structured theme (strict zod + contrast rules) or `null` to remove it |
 | `approve_order_request` | `orders:write` | **D** | price every item and create the order |
 | `reject_order_request` | `orders:write` | **D** | turn a request down (+ optional note, kept in the audit trail) |
