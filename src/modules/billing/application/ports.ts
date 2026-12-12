@@ -1,4 +1,5 @@
 import type { FeeWindow } from '../domain/fees';
+import type { PlanGrant } from '../domain/plan-grant';
 import type { Plan, PlanPrice } from '../domain/plans';
 import type { Subscription, SubscriptionStatus } from '../domain/subscription';
 
@@ -195,3 +196,20 @@ export interface PlanRepository {
 
 export const PLAN_CATALOG = Symbol('PlanCatalog');
 export const PLAN_REPOSITORY = Symbol('PlanRepository');
+
+/**
+ * Plans granted by the platform admin. Every method filters by `tenantId` explicitly: in a tenant scope RLS already limits
+ * the rows to that tenant (read only), in the system scope (admin) this is what selects the tenant. Writes need the system scope.
+ */
+export interface PlanGrantRepository {
+  /** The grant that is not revoked (at most one per tenant), whether or not it has expired. */
+  findOpen(tenantId: string): Promise<PlanGrant | null>;
+  /** Newest first. */
+  list(tenantId: string, limit: number): Promise<PlanGrant[]>;
+  /** Throws ConflictError when the tenant already has an open grant (a concurrent grant won). */
+  insert(grant: PlanGrant): Promise<void>;
+  /** Sets revoked_at/by when still open; false when it was already closed. */
+  close(id: string, at: Date, by: string): Promise<boolean>;
+}
+
+export const PLAN_GRANT_REPOSITORY = Symbol('PlanGrantRepository');

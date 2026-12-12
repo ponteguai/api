@@ -5,6 +5,7 @@ import { assertUuid, requireText } from '../../../shared/domain/validation';
 import { NO_AUDIT, parseAuditFilter, parsePaging, type AuditLogFilter, type AuditLogReader, type AuditLogger, type StoredAuditLog } from '../../audit/application/audit';
 import { AUDIT_ACTIONS } from '../../audit/domain/audit';
 import type { PlanCatalog } from '../../billing/application/ports';
+import type { PlanSource } from '../../billing/domain/plan-grant';
 import type { Plan } from '../../billing/domain/plans';
 import { STUCK_REFUND_AFTER_MS } from '../../payments/application/refund-use-cases';
 
@@ -32,8 +33,12 @@ export interface AdminTenantRow {
   id: string;
   name: string;
   status: TenantStatus;
+  /** The effective plan: an active plan grant, else the entitled subscription's plan, else the default plan. */
   planKey: string;
   planName: string;
+  planSource: PlanSource;
+  /** Expiry of the active plan grant (null when there is none or it never expires). */
+  grantExpiresAt: Date | null;
   subscriptionStatus: string;
   stores: number;
   members: number;
@@ -46,7 +51,10 @@ export interface AdminTenantDetail {
   members: { userId: string; role: string; email: string | null; name: string | null; joinedAt: Date }[];
   stores: { id: string; name: string; slug: string; status: string; createdAt: Date; paymentsMode: 'test' | 'live' | 'none'; testOrders: number; domains: { hostname: string; status: string }[] }[];
   subscription: { status: string; planKey: string | null; currentPeriodEnd: Date | null; cancelAtPeriodEnd: boolean } | null;
-  plan: { key: string; name: string };
+  /** The effective plan (see AdminTenantRow.planKey). */
+  plan: { key: string; name: string; source: PlanSource };
+  /** The active plan grant, when there is one. */
+  planGrant: { id: string; planKey: string; planName: string; reason: string; grantedBy: string; startsAt: Date; expiresAt: Date | null; createdAt: Date } | null;
   usage: {
     stores: { used: number; limit: number | null };
     members: { used: number; limit: number | null };

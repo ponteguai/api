@@ -1481,6 +1481,204 @@
         "x-permission-granted-to": "platform staff: Clerk users with publicMetadata.role = \"admin\" (no x-tenant-id)"
       }
     },
+    "/v1/admin/tenants/{tenantId}/plan-grant": {
+      "get": {
+        "operationId": "adminGetPlanGrants",
+        "tags": [
+          "Admin"
+        ],
+        "summary": "The tenant's active plan grant and the grant history",
+        "description": "404 unknown tenant.",
+        "parameters": [
+          {
+            "name": "tenantId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminTenantPlanGrants"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidInput"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "security": [
+          {
+            "clerkBearer": []
+          }
+        ],
+        "x-required-permission": "platform_admin",
+        "x-permission-granted-to": "platform staff: Clerk users with publicMetadata.role = \"admin\" (no x-tenant-id)"
+      },
+      "post": {
+        "operationId": "adminGrantPlan",
+        "tags": [
+          "Admin"
+        ],
+        "summary": "Grant a plan to a tenant without Stripe (courtesy, partnership, tests)",
+        "description": "An active grant decides the tenant's plan (limits, AI replies) **ahead of** its Stripe subscription and of the default plan, until `expiresAt` (ISO date-time with a time zone, in the future, within 5 years; omit or null for no expiry) or until revoked. It replaces the tenant's current grant. Only an **active, non-default** plan can be granted (a grant whose plan is archived later keeps working). The Stripe subscription is not touched: it keeps being billed (with its own plan's revenue fee) if there is one; a tenant without a subscription has no invoice, so no fee is collected. `reason` (3-500 characters) is required. Audited as `admin.billing.plan_granted` in the tenant's own trail.\n\n400 unknown, default or archived plan, or a bad `expiresAt`; 404 unknown tenant; 409 when a concurrent grant won.",
+        "parameters": [
+          {
+            "name": "tenantId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "planKey": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 60
+                  },
+                  "reason": {
+                    "type": "string",
+                    "maxLength": 500
+                  },
+                  "expiresAt": {
+                    "description": "ISO date-time with a time zone; omit or null for no expiry",
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "maxLength": 40
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "planKey",
+                  "reason"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminPlanGrant"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidInput"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "security": [
+          {
+            "clerkBearer": []
+          }
+        ],
+        "x-required-permission": "platform_admin",
+        "x-permission-granted-to": "platform staff: Clerk users with publicMetadata.role = \"admin\" (no x-tenant-id)",
+        "x-audit-actions": [
+          "admin.billing.plan_granted"
+        ]
+      }
+    },
+    "/v1/admin/tenants/{tenantId}/plan-grant/revoke": {
+      "post": {
+        "operationId": "adminRevokePlanGrant",
+        "tags": [
+          "Admin"
+        ],
+        "summary": "End the tenant's active plan grant now",
+        "description": "The tenant goes back to its subscription's plan or the default plan (nothing is deleted: only new additions are blocked). Audited as `admin.billing.plan_grant_revoked`.\n\n404 unknown tenant; 409 when there is no active grant.",
+        "parameters": [
+          {
+            "name": "tenantId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminPlanGrant"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidInput"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "security": [
+          {
+            "clerkBearer": []
+          }
+        ],
+        "x-required-permission": "platform_admin",
+        "x-permission-granted-to": "platform staff: Clerk users with publicMetadata.role = \"admin\" (no x-tenant-id)",
+        "x-audit-actions": [
+          "admin.billing.plan_grant_revoked"
+        ]
+      }
+    },
     "/v1/admin/tenants/{tenantId}/suspend": {
       "post": {
         "operationId": "adminSuspendTenant",
@@ -9521,6 +9719,8 @@
           "enabled",
           "plans",
           "currentPlan",
+          "planSource",
+          "grant",
           "subscription",
           "usage",
           "monthlyPeriod",
@@ -9537,7 +9737,46 @@
             }
           },
           "currentPlan": {
-            "$ref": "#/components/schemas/BillingPlan"
+            "$ref": "#/components/schemas/BillingPlan",
+            "description": "The plan the tenant gets right now: an active plan grant first, then the entitled subscription, then the default plan"
+          },
+          "planSource": {
+            "type": "string",
+            "enum": [
+              "grant",
+              "subscription",
+              "default"
+            ],
+            "description": "Where `currentPlan` comes from. `grant`: given by the platform without payment (see `grant`)"
+          },
+          "grant": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "required": [
+              "planKey",
+              "startsAt",
+              "expiresAt"
+            ],
+            "properties": {
+              "planKey": {
+                "type": "string"
+              },
+              "startsAt": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "expiresAt": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "format": "date-time",
+                "description": "null = until the platform revokes it"
+              }
+            },
+            "description": "The active plan grant, when it decides `currentPlan`. A grant does not change the Stripe subscription; without one there is no invoice, so no revenue fee"
           },
           "subscription": {
             "type": [
@@ -9665,7 +9904,8 @@
                 ],
                 "format": "date-time"
               }
-            }
+            },
+            "description": "Only with an entitled Stripe subscription; `feeBps` is the subscription plan's (a plan grant does not change it)"
           }
         }
       },
@@ -10213,6 +10453,8 @@
           "status",
           "planKey",
           "planName",
+          "planSource",
+          "grantExpiresAt",
           "subscriptionStatus",
           "stores",
           "members",
@@ -10235,10 +10477,27 @@
             ]
           },
           "planKey": {
-            "type": "string"
+            "type": "string",
+            "description": "The effective plan: an active plan grant, else the entitled subscription's plan, else the default plan"
           },
           "planName": {
             "type": "string"
+          },
+          "planSource": {
+            "type": "string",
+            "enum": [
+              "grant",
+              "subscription",
+              "default"
+            ]
+          },
+          "grantExpiresAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "Expiry of the active plan grant; null without a grant or when it never expires"
           },
           "subscriptionStatus": {
             "type": "string"
@@ -10270,6 +10529,7 @@
           "stores",
           "subscription",
           "plan",
+          "planGrant",
           "usage",
           "gmvByMonth",
           "testOrders",
@@ -10483,7 +10743,8 @@
             "type": "object",
             "required": [
               "key",
-              "name"
+              "name",
+              "source"
             ],
             "properties": {
               "key": {
@@ -10491,8 +10752,68 @@
               },
               "name": {
                 "type": "string"
+              },
+              "source": {
+                "type": "string",
+                "enum": [
+                  "grant",
+                  "subscription",
+                  "default"
+                ]
               }
-            }
+            },
+            "description": "The effective plan; the `usage` limits are its limits"
+          },
+          "planGrant": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "required": [
+              "id",
+              "planKey",
+              "planName",
+              "reason",
+              "grantedBy",
+              "startsAt",
+              "expiresAt",
+              "createdAt"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "planKey": {
+                "type": "string"
+              },
+              "planName": {
+                "type": "string"
+              },
+              "reason": {
+                "type": "string"
+              },
+              "grantedBy": {
+                "type": "string",
+                "description": "Clerk user id of the platform admin"
+              },
+              "startsAt": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "expiresAt": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "format": "date-time"
+              },
+              "createdAt": {
+                "type": "string",
+                "format": "date-time"
+              }
+            },
+            "description": "The active plan grant, when there is one"
           },
           "usage": {
             "type": "object",
@@ -10665,6 +10986,108 @@
             "items": {
               "$ref": "#/components/schemas/AdminAuditLog"
             }
+          }
+        }
+      },
+      "AdminPlanGrant": {
+        "type": "object",
+        "required": [
+          "id",
+          "planKey",
+          "planName",
+          "reason",
+          "grantedBy",
+          "startsAt",
+          "expiresAt",
+          "revokedAt",
+          "revokedBy",
+          "createdAt",
+          "status"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "planKey": {
+            "type": "string"
+          },
+          "planName": {
+            "type": "string",
+            "description": "The plan's current name"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "grantedBy": {
+            "type": "string",
+            "description": "Clerk user id of the platform admin"
+          },
+          "startsAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "expiresAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "null = until revoked"
+          },
+          "revokedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "Also set when a newer grant replaced this one"
+          },
+          "revokedBy": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "scheduled",
+              "active",
+              "expired",
+              "revoked"
+            ],
+            "description": "`expired` when the expiry came first (even if a newer grant closed it later)"
+          }
+        }
+      },
+      "AdminTenantPlanGrants": {
+        "type": "object",
+        "required": [
+          "active",
+          "history"
+        ],
+        "properties": {
+          "active": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AdminPlanGrant"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "history": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AdminPlanGrant"
+            },
+            "description": "Newest first, at most 50, the active one included"
           }
         }
       },

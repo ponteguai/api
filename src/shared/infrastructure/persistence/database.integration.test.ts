@@ -145,6 +145,7 @@ import { GetBillingOverview, HandleStripeWebhook, StartCheckout } from '../../..
 import { PlanEntitlements } from '../../../modules/billing/application/entitlements';
 import type { BillingEvent, BillingGateway, StripeSubscriptionView } from '../../../modules/billing/application/ports';
 import { usageMonthStart } from '../../../modules/billing/domain/plans';
+import { DrizzlePlanGrantRepository } from '../../../modules/billing/infrastructure/drizzle-plan-grant-repository';
 import { planFixture, priceFixture, testCatalog } from '../../../modules/billing/infrastructure/testing/in-memory-plans';
 import {
   DrizzleFeePeriodRepository,
@@ -2481,7 +2482,7 @@ describe('database: RLS and repositories', { skip: url ? false : 'TEST_DATABASE_
     });
 
     describe('plan limits', () => {
-      const entitlements = () => new PlanEntitlements(db, subscriptions(), new DrizzleUsageRepository(db), PLANS);
+      const entitlements = () => new PlanEntitlements(db, subscriptions(), new DrizzleUsageRepository(db), PLANS, new DrizzlePlanGrantRepository(db));
       const addStore = (tenantId: string) =>
         new CreateStore(db, new DrizzleStoreRepository(db), undefined, undefined, entitlements()).execute(tenantId, { name: 'Loja', slug: `l-${randomUUID().slice(0, 8)}` });
       const invite = (actor: Actor, email: string) => new InviteMember(db, memberships(), invitations(), undefined, undefined, entitlements()).execute(actor, { email, role: 'operator' });
@@ -2524,7 +2525,7 @@ describe('database: RLS and repositories', { skip: url ? false : 'TEST_DATABASE_
         });
         assert.equal(await entitlements().aiRepliesAvailable(tenant.id), false, '2 of 2 used');
 
-        const overview = await new GetBillingOverview(true, db, subscriptions(), fees(), new DrizzleRevenueRepository(db), usage, PLANS).execute(tenant.id);
+        const overview = await new GetBillingOverview(true, db, subscriptions(), fees(), new DrizzleRevenueRepository(db), usage, PLANS, new DrizzlePlanGrantRepository(db)).execute(tenant.id);
         assert.deepEqual(overview.usage, { stores: 1, members: 1, channels: 1, agents: 1, aiReplies: 2, designRuns: 2 });
       });
 
@@ -2598,7 +2599,7 @@ describe('database: RLS and repositories', { skip: url ? false : 'TEST_DATABASE_
       const row = await db.run(tenant.id, () => subscriptions().find());
       assert.deepEqual([row!.status, [...customerIds][0] === row!.stripeCustomerId], ['none', true]);
 
-      const overview = await new GetBillingOverview(true, db, subscriptions(), fees(), new DrizzleRevenueRepository(db), new DrizzleUsageRepository(db), PLANS).execute(tenant.id);
+      const overview = await new GetBillingOverview(true, db, subscriptions(), fees(), new DrizzleRevenueRepository(db), new DrizzleUsageRepository(db), PLANS, new DrizzlePlanGrantRepository(db)).execute(tenant.id);
       assert.equal(overview.currentPlan.key, 'free');
       assert.deepEqual(overview.usage, { stores: 0, members: 1, channels: 0, agents: 0, aiReplies: 0, designRuns: 0 });
       assert.equal(overview.upcomingFee, null);

@@ -2,7 +2,7 @@ import { Logger, Module } from '@nestjs/common';
 import { TENANT_TRANSACTION_RUNNER, type TenantTransactionRunner } from '../../shared/application/tenant-transaction-runner.port';
 import { AUDIT_LOGGER, AUDIT_LOG_READER, type AuditLogReader, type AuditLogger } from '../audit/application/audit';
 import { EntitlementsModule } from '../billing/billing.module';
-import { BILLING_GATEWAY, PLAN_CATALOG, PLAN_REPOSITORY, type BillingGateway, type PlanCatalog, type PlanRepository } from '../billing/application/ports';
+import { BILLING_GATEWAY, PLAN_CATALOG, PLAN_GRANT_REPOSITORY, PLAN_REPOSITORY, type BillingGateway, type PlanCatalog, type PlanGrantRepository, type PlanRepository } from '../billing/application/ports';
 import {
   ArchiveAdminPlan,
   ChangeAdminPlanPrice,
@@ -29,7 +29,9 @@ import {
   UnsuspendTenant,
   type AdminReader,
 } from './application/admin';
+import { GetTenantPlanGrants, GrantPlan, RevokePlanGrant } from './application/plan-grants';
 import { AdminController } from './infrastructure/admin.controller';
+import { AdminPlanGrantsController } from './infrastructure/admin-plan-grants.controller';
 import { AdminPlansController } from './infrastructure/admin-plans.controller';
 import { DrizzleAdminReader } from './infrastructure/drizzle-admin.reader';
 import { PlatformAdminGuard } from './infrastructure/platform-admin.guard';
@@ -41,7 +43,7 @@ const log = (message: string) => logger.error(message);
 
 @Module({
   imports: [IdentityModule, EntitlementsModule, PaymentsModule],
-  controllers: [AdminController, AdminPlansController],
+  controllers: [AdminController, AdminPlansController, AdminPlanGrantsController],
   providers: [
     PlatformAdminGuard,
     { provide: ADMIN_READER, useClass: DrizzleAdminReader },
@@ -78,6 +80,21 @@ const log = (message: string) => logger.error(message);
       provide: UnarchiveAdminPlan,
       inject: [TENANT_TRANSACTION_RUNNER, PLAN_REPOSITORY, PLAN_CATALOG, AUDIT_LOGGER],
       useFactory: (r: Runner, plans: PlanRepository, catalog: PlanCatalog, audit: AuditLogger) => new UnarchiveAdminPlan(r, plans, catalog, audit),
+    },
+    {
+      provide: GetTenantPlanGrants,
+      inject: [TENANT_TRANSACTION_RUNNER, ADMIN_READER, PLAN_GRANT_REPOSITORY, PLAN_CATALOG],
+      useFactory: (r: Runner, reader: AdminReader, grants: PlanGrantRepository, catalog: PlanCatalog) => new GetTenantPlanGrants(r, reader, grants, catalog),
+    },
+    {
+      provide: GrantPlan,
+      inject: [TENANT_TRANSACTION_RUNNER, ADMIN_READER, PLAN_GRANT_REPOSITORY, PLAN_CATALOG, AUDIT_LOGGER],
+      useFactory: (r: Runner, reader: AdminReader, grants: PlanGrantRepository, catalog: PlanCatalog, audit: AuditLogger) => new GrantPlan(r, reader, grants, catalog, audit),
+    },
+    {
+      provide: RevokePlanGrant,
+      inject: [TENANT_TRANSACTION_RUNNER, ADMIN_READER, PLAN_GRANT_REPOSITORY, PLAN_CATALOG, AUDIT_LOGGER],
+      useFactory: (r: Runner, reader: AdminReader, grants: PlanGrantRepository, catalog: PlanCatalog, audit: AuditLogger) => new RevokePlanGrant(r, reader, grants, catalog, audit),
     },
     { provide: SuspendTenant, inject: [TENANT_TRANSACTION_RUNNER, ADMIN_READER, AUDIT_LOGGER], useFactory: (r: Runner, reader: AdminReader, audit: AuditLogger) => new SuspendTenant(r, reader, audit) },
     { provide: UnsuspendTenant, inject: [TENANT_TRANSACTION_RUNNER, ADMIN_READER, AUDIT_LOGGER], useFactory: (r: Runner, reader: AdminReader, audit: AuditLogger) => new UnsuspendTenant(r, reader, audit) },

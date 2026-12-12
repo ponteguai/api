@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { after, before, describe, it } from 'node:test';
 import { eq, sql } from 'drizzle-orm';
-import { ConflictError, NotFoundError, ValidationError } from '../../../shared/domain/errors';
+import { ConflictError, NotFoundError, PlanLimitError, ValidationError } from '../../../shared/domain/errors';
 import { requestContext } from '../../../shared/infrastructure/observability/request-context';
 import * as schema from '../../../shared/infrastructure/persistence/schema';
 import { causedBy, createSeedKit } from '../../../shared/infrastructure/persistence/testing/seed';
@@ -11,8 +11,11 @@ import type { MessagingGateway } from '../../assistant/application/ports';
 import { DrizzleAiJobQueue, DrizzleAiJobRepository } from '../../assistant/infrastructure/drizzle-ai-job.repository';
 import { DrizzleChannelRepository, DrizzleConversationRepository } from '../../assistant/infrastructure/drizzle-assistant.repositories';
 import { DrizzleAuditLogReader, DrizzleAuditLogger } from '../../audit/infrastructure/drizzle-audit';
-import { DrizzleFeePeriodRepository, DrizzleSubscriptionRepository } from '../../billing/infrastructure/drizzle-repositories';
-import type { Plan } from '../../billing/domain/plans';
+import { PlanEntitlements } from '../../billing/application/entitlements';
+import { DrizzlePlanGrantRepository } from '../../billing/infrastructure/drizzle-plan-grant-repository';
+import { DrizzleFeePeriodRepository, DrizzleSubscriptionRepository, DrizzleUsageRepository } from '../../billing/infrastructure/drizzle-repositories';
+import type { PlanGrant } from '../../billing/domain/plan-grant';
+import { NO_LIMITS, type Plan } from '../../billing/domain/plans';
 import { planFixture, priceFixture, testCatalog } from '../../billing/infrastructure/testing/in-memory-plans';
 import { ResolveStorefront } from '../../domains/application/use-cases';
 import { DrizzleStoreDomainRepository, DrizzleStorefrontDirectory } from '../../domains/infrastructure/drizzle-domain.repositories';
@@ -33,6 +36,7 @@ import {
   SuspendTenant,
   UnsuspendTenant,
 } from '../application/admin';
+import { GetTenantPlanGrants, GrantPlan, RevokePlanGrant } from '../application/plan-grants';
 import { DrizzleAdminReader } from './drizzle-admin.reader';
 
 const url = process.env.TEST_DATABASE_URL;
@@ -304,6 +308,59 @@ describe('platform admin against a migrated database', { skip: url ? false : 'TE
       await assert.rejects(new RetryAdminAiJob(db, reader, audit).execute(job.id), NotFoundError);
       const trail = await db.run(tenant.id, () => logs.list({ actionPrefix: 'admin.ai_job' }, { limit: 5, offset: 0 }));
       assert.equal(trail[0]?.actorType, 'platform_admin');
+    });
+  });
+
+  describe('plan grants', () => {
+    // plan_grants.plan_key references billing_plans.key: the granted plan must exist in the database too
+    const key = `grant-${randomUUID().slice(0, 8)}`;
+    const catalog = testCatalog([...PLANS, planFixture(key, { name: 'Parceria', limits: { stores: 10, members: 10 } })]).catalog;
+    const grants = () => new DrizzlePlanGrantRepository(db);
+    const grant = (tenantId: string): PlanGrant => ({
+      id: randomUUID(), tenantId, planKey: key, reason: 'Parceria', grantedBy: 'user_platform_admin', startsAt: new Date(), expiresAt: null, revokedAt: null, revokedBy: null, createdAt: new Date(),
+    });
+
+    before(async () => {
+      await db.runAsSystem(() => db.tx.insert(schema.billingPlans).values({ key, name: 'Parceria', limits: { ...NO_LIMITS, stores: 10, members: 10 } }));
+    });
+
+    it('only the system scope writes grants, a tenant reads only its own, and a tenant has one open grant at most', async () => {
+      const a = await seed();
+      const b = await seed();
+      await assert.rejects(db.run(a.tenant.id, () => grants().insert(grant(a.tenant.id))), 'a tenant cannot grant itself a plan');
+
+      const granted = await asAdmin(() => new GrantPlan(db, reader, grants(), catalog, audit).execute(a.tenant.id, 'user_platform_admin', { planKey: key, reason: 'Parceria' }));
+      assert.equal((await db.run(a.tenant.id, () => grants().findOpen(a.tenant.id)))?.id, granted.id);
+      assert.equal(await db.run(b.tenant.id, () => grants().findOpen(a.tenant.id)), null, 'RLS hides other tenants\' grants');
+      assert.equal(await db.run(a.tenant.id, () => grants().close(granted.id, new Date(), 'user_x')), false, 'a tenant cannot revoke it either');
+      await assert.rejects(db.runAsSystem(() => grants().insert(grant(a.tenant.id))), ConflictError);
+      await assert.rejects(db.runAsSystem(() => db.tx.delete(schema.planGrants).where(eq(schema.planGrants.id, granted.id))), 'grants are never deleted');
+    });
+
+    it('decides the plan for the limits, the tenant list and the detail until revoked', async () => {
+      const ctx = await seed();
+      const { tenant } = ctx;
+      const entitlements = new PlanEntitlements(db, new DrizzleSubscriptionRepository(db), new DrizzleUsageRepository(db), catalog, grants());
+      await assert.rejects(entitlements.assertCanAddStore(tenant.id), PlanLimitError, 'Free allows 1 store');
+
+      const expiresAt = new Date(Date.now() + 30 * 86_400_000);
+      await asAdmin(() => new GrantPlan(db, reader, grants(), catalog, audit).execute(tenant.id, 'user_platform_admin', { planKey: key, reason: 'Casa del Raro', expiresAt: expiresAt.toISOString() }));
+      await entitlements.assertCanAddStore(tenant.id);
+
+      const row = (await new ListAdminTenants(db, reader, catalog).execute({ q: ctx.name })).items[0]!;
+      assert.deepEqual([row.planKey, row.planSource, row.grantExpiresAt?.toISOString()], [key, 'grant', expiresAt.toISOString()]);
+      assert.equal((await new ListAdminTenants(db, reader, catalog).execute({ q: ctx.name, plan: key })).total, 1);
+      const detail = await asAdmin(() => new GetAdminTenant(db, reader, logs, audit, catalog).execute(tenant.id));
+      assert.deepEqual([detail.plan.key, detail.plan.source, detail.planGrant?.reason, detail.usage.stores.limit], [key, 'grant', 'Casa del Raro', 10]);
+
+      await asAdmin(() => new RevokePlanGrant(db, reader, grants(), catalog, audit).execute(tenant.id, 'user_platform_admin'));
+      await assert.rejects(entitlements.assertCanAddStore(tenant.id), PlanLimitError);
+      const reverted = (await new ListAdminTenants(db, reader, catalog).execute({ q: ctx.name })).items[0]!;
+      assert.deepEqual([reverted.planKey, reverted.planSource, reverted.grantExpiresAt], ['free', 'default', null]);
+      const history = await new GetTenantPlanGrants(db, reader, grants(), catalog).execute(tenant.id);
+      assert.deepEqual([history.active, history.history.map((item) => item.status)], [null, ['revoked']]);
+      const trail = await db.run(tenant.id, () => logs.list({ actionPrefix: 'admin.billing.plan_grant' }, { limit: 5, offset: 0 }));
+      assert.deepEqual(trail.map((entry) => `${entry.action} by ${entry.actorType}`).sort(), ['admin.billing.plan_grant_revoked by platform_admin', 'admin.billing.plan_granted by platform_admin']);
     });
   });
 });

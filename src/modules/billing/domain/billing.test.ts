@@ -20,6 +20,7 @@ import {
   type Plan,
 } from './plans';
 import { effectivePlan, isEntitled } from './subscription';
+import { isGrantActive, planGrantStatus, resolvePlan, type PlanGrant } from './plan-grant';
 
 const plans: Plan[] = [
   planFixture('free', { isDefault: true, name: 'Grátis', limits: { stores: 1, members: 2 } }),
@@ -209,5 +210,50 @@ describe('effectivePlan', () => {
     assert.equal(effectivePlan({ status: 'active', planKey: 'retired-plan' }, plans).key, 'free');
     assert.equal(effectivePlan({ status: 'active', planKey: 'free' }, plans).key, 'free');
     assert.equal(isEntitled(null), false);
+  });
+});
+
+describe('plan grants', () => {
+  const now = new Date('2026-07-20T12:00:00Z');
+  const grant = (overrides: Partial<PlanGrant> = {}): PlanGrant => ({
+    id: 'g1',
+    tenantId: 't1',
+    planKey: 'business',
+    reason: 'Parceria',
+    grantedBy: 'user_admin',
+    startsAt: new Date('2026-07-01T00:00:00Z'),
+    expiresAt: null,
+    revokedAt: null,
+    revokedBy: null,
+    createdAt: new Date('2026-07-01T00:00:00Z'),
+    ...overrides,
+  });
+
+  it('derives the status from the start, the expiry and the revocation', () => {
+    assert.equal(planGrantStatus(grant(), now), 'active');
+    assert.equal(planGrantStatus(grant({ startsAt: new Date('2026-08-01T00:00:00Z') }), now), 'scheduled');
+    assert.equal(planGrantStatus(grant({ expiresAt: now }), now), 'expired', 'the expiry instant is already out');
+    assert.equal(planGrantStatus(grant({ revokedAt: new Date('2026-07-10T00:00:00Z'), revokedBy: 'a' }), now), 'revoked');
+    // Closed by a newer grant after it had already expired: it reads as expired, not revoked
+    assert.equal(planGrantStatus(grant({ expiresAt: new Date('2026-07-05T00:00:00Z'), revokedAt: new Date('2026-07-10T00:00:00Z'), revokedBy: 'a' }), now), 'expired');
+    assert.equal(planGrantStatus(grant({ expiresAt: new Date('2026-07-15T00:00:00Z'), revokedAt: new Date('2026-07-10T00:00:00Z'), revokedBy: 'a' }), now), 'revoked');
+    assert.equal(isGrantActive(null, now), false);
+  });
+
+  it('puts an active grant ahead of the subscription and the default plan', () => {
+    const resolved = resolvePlan({ status: 'active', planKey: 'pro' }, grant(), plans, now);
+    assert.deepEqual([resolved.plan.key, resolved.source, resolved.grant?.id], ['business', 'grant', 'g1']);
+    const archived = plans.map((plan) => (plan.key === 'business' ? { ...plan, status: 'archived' as const } : plan));
+    assert.equal(resolvePlan(null, grant(), archived, now).plan.key, 'business', 'an archived plan keeps serving its grant');
+  });
+
+  it('falls back to the subscription, then the default plan, when the grant is not active or its plan is unknown', () => {
+    const expired = grant({ expiresAt: new Date('2026-07-10T00:00:00Z') });
+    const pick = (r: ReturnType<typeof resolvePlan>) => [r.plan.key, r.source, r.grant];
+    assert.deepEqual(pick(resolvePlan({ status: 'active', planKey: 'pro' }, expired, plans, now)), ['pro', 'subscription', null]);
+    assert.deepEqual(pick(resolvePlan({ status: 'canceled', planKey: 'pro' }, expired, plans, now)), ['free', 'default', null]);
+    assert.deepEqual(pick(resolvePlan(null, grant({ planKey: 'gone' }), plans, now)), ['free', 'default', null]);
+    assert.deepEqual(pick(resolvePlan(null, grant({ planKey: 'free' }), plans, now)), ['free', 'default', null]);
+    assert.deepEqual(pick(resolvePlan({ status: 'active', planKey: 'unknown' }, null, plans, now)), ['free', 'default', null]);
   });
 });
