@@ -67,6 +67,10 @@ export const AUDITED_ROUTES: Record<string, readonly AuditAction[]> = {
   'POST /v1/admin/billing/plans/{planId}/unarchive': [A.adminBillingPlanUnarchived],
   'POST /v1/admin/tenants/{tenantId}/plan-grant': [A.adminBillingPlanGranted],
   'POST /v1/admin/tenants/{tenantId}/plan-grant/revoke': [A.adminBillingPlanGrantRevoked],
+  'POST /v1/admin/announcements': [A.adminAnnouncementCreated],
+  'PATCH /v1/admin/announcements/{announcementId}': [A.adminAnnouncementUpdated],
+  'POST /v1/admin/announcements/{announcementId}/test': [A.adminAnnouncementTestSent],
+  'POST /v1/admin/announcements/{announcementId}/send': [A.adminAnnouncementSendStarted],
 };
 
 /** Mutating routes that deliberately write no entry, and why. Reviewed together with every addition. */
@@ -76,6 +80,7 @@ export const AUDIT_EXEMPT_ROUTES: Record<string, string> = {
   'POST /v1/stores/{storeId}/theme/suggest': 'asks the model for suggestions; nothing is saved (publishing is audited)',
   'POST /v1/channels/{channelId}/connect': 'asks the provider for a fresh QR code and refreshes the connection status it reports; no configuration changes',
   'PUT /v1/dev-uploads/*key': 'development-only upload target (the signed URL is the authorization)',
+  'POST /v1/admin/announcements/{announcementId}/preview': 'renders the e-mail of a saved announcement for display; nothing is sent or saved',
 };
 
 /** Public storefront routes: anonymous buyers, covered by the order and payment records themselves. */

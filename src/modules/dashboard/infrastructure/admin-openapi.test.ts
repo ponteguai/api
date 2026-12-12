@@ -109,6 +109,8 @@ describe('dashboard OpenAPI document', () => {
     const admin = implemented.filter((route) => route.path.startsWith('/v1/admin/'));
     assert.deepEqual(admin.map((route) => route.key).sort(), [
       'GET /v1/admin/ai-jobs',
+      'GET /v1/admin/announcements',
+      'GET /v1/admin/announcements/{announcementId}',
       'GET /v1/admin/audit-logs',
       'GET /v1/admin/billing/fee-periods',
       'GET /v1/admin/billing/plans',
@@ -119,8 +121,13 @@ describe('dashboard OpenAPI document', () => {
       'GET /v1/admin/tenants',
       'GET /v1/admin/tenants/{tenantId}',
       'GET /v1/admin/tenants/{tenantId}/plan-grant',
+      'PATCH /v1/admin/announcements/{announcementId}',
       'PATCH /v1/admin/billing/plans/{planId}',
       'POST /v1/admin/ai-jobs/{jobId}/retry',
+      'POST /v1/admin/announcements',
+      'POST /v1/admin/announcements/{announcementId}/preview',
+      'POST /v1/admin/announcements/{announcementId}/send',
+      'POST /v1/admin/announcements/{announcementId}/test',
       'POST /v1/admin/billing/plans',
       'POST /v1/admin/billing/plans/{planId}/archive',
       'POST /v1/admin/billing/plans/{planId}/price',
@@ -153,6 +160,7 @@ describe('dashboard OpenAPI document', () => {
     const paginated = Object.entries(ADMIN_OPERATIONS).filter(([, doc]) => doc.paginated).map(([key]) => key).sort();
     assert.deepEqual(paginated, [
       'GET /v1/admin/ai-jobs',
+      'GET /v1/admin/announcements',
       'GET /v1/admin/audit-logs',
       'GET /v1/admin/billing/fee-periods',
       'GET /v1/admin/billing/plans',

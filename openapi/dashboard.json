@@ -185,6 +185,540 @@
         ]
       }
     },
+    "/v1/admin/announcements": {
+      "get": {
+        "operationId": "adminListAnnouncements",
+        "tags": [
+          "Admin"
+        ],
+        "summary": "Announcements (service notices e-mailed to the companies), newest first",
+        "description": "`status`: `draft | sending | sent | failed`.",
+        "parameters": [
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 20
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 5
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 9
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "headers": {
+              "X-Total-Count": {
+                "$ref": "#/components/headers/XTotalCount"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AdminAnnouncement"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidInput"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        },
+        "security": [
+          {
+            "clerkBearer": []
+          }
+        ],
+        "x-required-permission": "platform_admin",
+        "x-permission-granted-to": "platform staff: Clerk users with publicMetadata.role = \"admin\" (no x-tenant-id)"
+      },
+      "post": {
+        "operationId": "adminCreateAnnouncement",
+        "tags": [
+          "Admin"
+        ],
+        "summary": "Write an announcement draft",
+        "description": "`audience`: `all_active` (every active company), `plan` (`planKeys`: companies whose effective plan is one of them) or `tenants` (`tenantIds`, at most 500). `recipientRoles`: `owners` (default) or `owners_admins`. Suspended companies are excluded unless `includeSuspended: true` (never for `all_active`). Unknown plans or companies are a 400. With the same `Idempotency-Key` a retry returns the draft it created (`Idempotent-Replayed: true`).",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "8-128 characters (letters, digits, `. _ : -`); optional",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "subject": {
+                    "type": "string",
+                    "minLength": 3,
+                    "maxLength": 150
+                  },
+                  "body": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 20000
+                  },
+                  "audience": {
+                    "type": "string",
+                    "enum": [
+                      "all_active",
+                      "plan",
+                      "tenants"
+                    ]
+                  },
+                  "planKeys": {
+                    "maxItems": 20,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "pattern": "^[a-z0-9][a-z0-9_-]{1,30}$"
+                    }
+                  },
+                  "tenantIds": {
+                    "maxItems": 500,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                    }
+                  },
+                  "recipientRoles": {
+                    "type": "string",
+                    "enum": [
+                      "owners",
+                      "owners_admins"
+                    ]
+                  },
+                  "includeSuspended": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "subject",
+                  "body",
+                  "audience"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminAnnouncement"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidInput"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        },
+        "security": [
+          {
+            "clerkBearer": []
+          }
+        ],
+        "x-required-permission": "platform_admin",
+        "x-permission-granted-to": "platform staff: Clerk users with publicMetadata.role = \"admin\" (no x-tenant-id)",
+        "x-audit-actions": [
+          "admin.announcement.created"
+        ]
+      }
+    },
+    "/v1/admin/announcements/{announcementId}": {
+      "get": {
+        "operationId": "adminGetAnnouncement",
+        "tags": [
+          "Admin"
+        ],
+        "summary": "One announcement with its delivery progress and failures",
+        "description": "For a draft, `audienceSize` says how many companies and e-mails it would reach right now (the number to confirm when sending).",
+        "parameters": [
+          {
+            "name": "announcementId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminAnnouncementDetail"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidInput"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "security": [
+          {
+            "clerkBearer": []
+          }
+        ],
+        "x-required-permission": "platform_admin",
+        "x-permission-granted-to": "platform staff: Clerk users with publicMetadata.role = \"admin\" (no x-tenant-id)"
+      },
+      "patch": {
+        "operationId": "adminUpdateAnnouncement",
+        "tags": [
+          "Admin"
+        ],
+        "summary": "Edit a draft",
+        "description": "409 once the announcement was sent (only drafts change).",
+        "parameters": [
+          {
+            "name": "announcementId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "subject": {
+                    "type": "string",
+                    "minLength": 3,
+                    "maxLength": 150
+                  },
+                  "body": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 20000
+                  },
+                  "audience": {
+                    "type": "string",
+                    "enum": [
+                      "all_active",
+                      "plan",
+                      "tenants"
+                    ]
+                  },
+                  "planKeys": {
+                    "maxItems": 20,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "pattern": "^[a-z0-9][a-z0-9_-]{1,30}$"
+                    }
+                  },
+                  "tenantIds": {
+                    "maxItems": 500,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                    }
+                  },
+                  "recipientRoles": {
+                    "type": "string",
+                    "enum": [
+                      "owners",
+                      "owners_admins"
+                    ]
+                  },
+                  "includeSuspended": {
+                    "type": "boolean"
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminAnnouncement"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidInput"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "security": [
+          {
+            "clerkBearer": []
+          }
+        ],
+        "x-required-permission": "platform_admin",
+        "x-permission-granted-to": "platform staff: Clerk users with publicMetadata.role = \"admin\" (no x-tenant-id)",
+        "x-audit-actions": [
+          "admin.announcement.updated"
+        ]
+      }
+    },
+    "/v1/admin/announcements/{announcementId}/preview": {
+      "post": {
+        "operationId": "adminPreviewAnnouncement",
+        "tags": [
+          "Admin"
+        ],
+        "summary": "Render the e-mail (subject, HTML, text) as recipients will get it",
+        "description": "Sends and saves nothing. The body is escaped, then the markdown-lite rules apply; every e-mail ends with the line \"Você recebe este aviso por ser responsável por uma loja na Ponteguai.\"",
+        "parameters": [
+          {
+            "name": "announcementId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminAnnouncementPreview"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidInput"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "security": [
+          {
+            "clerkBearer": []
+          }
+        ],
+        "x-required-permission": "platform_admin",
+        "x-permission-granted-to": "platform staff: Clerk users with publicMetadata.role = \"admin\" (no x-tenant-id)"
+      }
+    },
+    "/v1/admin/announcements/{announcementId}/send": {
+      "post": {
+        "operationId": "adminSendAnnouncement",
+        "tags": [
+          "Admin"
+        ],
+        "summary": "Send a draft to its audience (in the background)",
+        "description": "`expectedRecipients` is the number of e-mails the admin confirmed (`audienceSize.emails` of the draft): when the audience changed since, the answer is 409 and nothing is sent. The recipients are resolved once (owners, or owners and admins, with an e-mail; one e-mail per address even when it belongs to several companies) and recorded one row per address; the status becomes `sending` and a background dispatcher sends small batches with a pause in between (each address is tried up to 3 times). It survives restarts (pending deliveries are picked up at boot) and never e-mails an address twice. Calling it again once started changes nothing and returns the announcement (`Idempotent-Replayed: true`). 422 when the audience has nobody.",
+        "parameters": [
+          {
+            "name": "announcementId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "expectedRecipients": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 1000000
+                  }
+                },
+                "required": [
+                  "expectedRecipients"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminAnnouncement"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidInput"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "security": [
+          {
+            "clerkBearer": []
+          }
+        ],
+        "x-required-permission": "platform_admin",
+        "x-permission-granted-to": "platform staff: Clerk users with publicMetadata.role = \"admin\" (no x-tenant-id)",
+        "x-audit-actions": [
+          "admin.announcement.send_started"
+        ]
+      }
+    },
+    "/v1/admin/announcements/{announcementId}/test": {
+      "post": {
+        "operationId": "adminTestAnnouncement",
+        "tags": [
+          "Admin"
+        ],
+        "summary": "Send the announcement only to the calling admin's own e-mail",
+        "description": "The subject is prefixed with `[TESTE] `. No delivery is recorded and nobody else is e-mailed. 422 when the admin has no e-mail or no e-mail provider accepted the message.",
+        "parameters": [
+          {
+            "name": "announcementId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminAnnouncementTest"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidInput"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "security": [
+          {
+            "clerkBearer": []
+          }
+        ],
+        "x-required-permission": "platform_admin",
+        "x-permission-granted-to": "platform staff: Clerk users with publicMetadata.role = \"admin\" (no x-tenant-id)",
+        "x-audit-actions": [
+          "admin.announcement.test_sent"
+        ]
+      }
+    },
     "/v1/admin/audit-logs": {
       "get": {
         "operationId": "adminListAuditLogs",
@@ -11564,6 +12098,250 @@
               "manual"
             ],
             "description": "`done`: the new price was added to the Stripe Billing Portal's allowed subscription updates. `manual`: add it in the Stripe dashboard (Billing > Customer portal > Subscriptions > Customers can switch plans)"
+          }
+        }
+      },
+      "AdminAnnouncement": {
+        "type": "object",
+        "required": [
+          "id",
+          "subject",
+          "body",
+          "audience",
+          "planKeys",
+          "tenantIds",
+          "recipientRoles",
+          "includeSuspended",
+          "status",
+          "createdBy",
+          "sendRequestedAt",
+          "sentAt",
+          "createdAt",
+          "updatedAt",
+          "counts"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "subject": {
+            "type": "string"
+          },
+          "body": {
+            "type": "string",
+            "description": "Plain text with a few markdown-lite rules: blank lines separate paragraphs, `- ` lines are bullets, a `# ` line is a heading, `**bold**`, bare http(s) URLs become links. Everything else is escaped"
+          },
+          "audience": {
+            "type": "string",
+            "enum": [
+              "all_active",
+              "plan",
+              "tenants"
+            ],
+            "description": "`all_active`: every active company; `plan`: companies whose effective plan is in `planKeys`; `tenants`: the companies in `tenantIds`"
+          },
+          "planKeys": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "tenantIds": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "recipientRoles": {
+            "type": "string",
+            "enum": [
+              "owners",
+              "owners_admins"
+            ],
+            "description": "Who in each company: owners only, or owners and admins"
+          },
+          "includeSuspended": {
+            "type": "boolean",
+            "description": "Suspended companies are excluded unless this is true (`plan` and `tenants` only)"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "draft",
+              "sending",
+              "sent",
+              "failed"
+            ],
+            "description": "`failed`: nothing could be delivered; `sent` may still have some failed deliveries (`counts.failed`)"
+          },
+          "createdBy": {
+            "type": "string",
+            "description": "Clerk user id of the admin who wrote it"
+          },
+          "sendRequestedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "sentAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When the last delivery finished"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "counts": {
+            "type": "object",
+            "required": [
+              "recipients",
+              "sent",
+              "failed",
+              "pending"
+            ],
+            "properties": {
+              "recipients": {
+                "type": "integer"
+              },
+              "sent": {
+                "type": "integer"
+              },
+              "failed": {
+                "type": "integer"
+              },
+              "pending": {
+                "type": "integer"
+              }
+            }
+          }
+        }
+      },
+      "AdminAnnouncementDetail": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/AdminAnnouncement"
+          },
+          {
+            "type": "object",
+            "required": [
+              "audienceSize",
+              "failures"
+            ],
+            "properties": {
+              "audienceSize": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "required": [
+                  "companies",
+                  "emails"
+                ],
+                "properties": {
+                  "companies": {
+                    "type": "integer"
+                  },
+                  "emails": {
+                    "type": "integer"
+                  }
+                },
+                "description": "Drafts only: who would receive it right now (send it with `expectedRecipients = emails`)"
+              },
+              "failures": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "tenantId",
+                    "tenantName",
+                    "email",
+                    "status",
+                    "attempts",
+                    "error",
+                    "updatedAt"
+                  ],
+                  "properties": {
+                    "tenantId": {
+                      "type": "string",
+                      "format": "uuid"
+                    },
+                    "tenantName": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "email": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "pending",
+                        "failed"
+                      ]
+                    },
+                    "attempts": {
+                      "type": "integer"
+                    },
+                    "error": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "updatedAt": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                },
+                "description": "Up to 100 failed deliveries (and pending ones that already failed an attempt and will be retried), most recent first"
+              }
+            }
+          }
+        ]
+      },
+      "AdminAnnouncementPreview": {
+        "type": "object",
+        "required": [
+          "subject",
+          "html",
+          "text"
+        ],
+        "properties": {
+          "subject": {
+            "type": "string"
+          },
+          "html": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          }
+        }
+      },
+      "AdminAnnouncementTest": {
+        "type": "object",
+        "required": [
+          "sentTo"
+        ],
+        "properties": {
+          "sentTo": {
+            "type": "string",
+            "description": "The calling admin's own e-mail"
           }
         }
       },

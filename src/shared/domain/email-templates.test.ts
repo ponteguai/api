@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { escapeHtml, renderOrderConfirmation, renderRefundSucceeded, renderShipmentUpdate, renderStaffAlert, renderTeamInvitation, safeUrl, singleLine } from './email-templates';
+import { ANNOUNCEMENT_FOOTER, escapeHtml, markdownLiteToHtml, renderAnnouncement, renderOrderConfirmation, renderRefundSucceeded, renderShipmentUpdate, renderStaffAlert, renderTeamInvitation, safeUrl, singleLine } from './email-templates';
 import { formatBrl } from './money';
 
 describe('helpers', () => {
@@ -93,5 +93,26 @@ describe('test orders (store in test mode)', () => {
     assert.ok(!hostile.html.includes('<script>'));
     assert.ok(hostile.html.includes('&lt;script&gt;'));
     assert.ok(hostile.html.includes(NOTICE.replace(/&/g, '&amp;')), 'the fixed notice is rendered as text');
+  });
+});
+
+describe('renderAnnouncement', () => {
+  it('escapes the body before applying the markdown-lite rules', () => {
+    const html = markdownLiteToHtml('# Manutenção <b>programada</b>\n\nOlá, **lojista**!\nLinha 2 <script>alert(1)</script>\n\n- item **um**\n* item dois\n\nVeja https://status.ponteguai.com/x?a=1&b=2. Fim\njavascript:alert(1) "quoted"');
+    assert.ok(html.startsWith('<h2'));
+    assert.ok(html.includes('Manutenção &lt;b&gt;programada&lt;/b&gt;</h2>'));
+    assert.ok(html.includes('Olá, <strong>lojista</strong>!<br>Linha 2 &lt;script&gt;alert(1)&lt;/script&gt;'));
+    assert.ok(html.includes('<li>item <strong>um</strong></li><li>item dois</li>'));
+    assert.ok(html.includes('<a href="https://status.ponteguai.com/x?a=1&amp;b=2" style="color:#0b5fff">https://status.ponteguai.com/x?a=1&amp;b=2</a>. Fim'), html);
+    assert.ok(html.includes('javascript:alert(1) &quot;quoted&quot;'));
+    assert.ok(!/<script|<b>|href="javascript/i.test(html));
+  });
+
+  it('ends with the footer, keeps the subject on one line and marks tests', () => {
+    const email = renderAnnouncement({ subject: 'Novos preços\r\nBcc: x@y.com', body: 'Texto.\r\n\r\nOutro parágrafo.' });
+    assert.equal(email.subject, 'Novos preços Bcc: x@y.com');
+    assert.ok(email.html.includes(escapeHtml(ANNOUNCEMENT_FOOTER)));
+    assert.equal(email.text, `Texto.\n\nOutro parágrafo.\n\n--\n${ANNOUNCEMENT_FOOTER}`);
+    assert.equal(renderAnnouncement({ subject: 'Aviso', body: 'x', test: true }).subject, '[TESTE] Aviso');
   });
 });

@@ -18,6 +18,8 @@ import { AdminPlansController } from '../../admin/infrastructure/admin-plans.con
 import * as adminPlansHttp from '../../admin/infrastructure/admin-plans.controller';
 import { AdminPlanGrantsController } from '../../admin/infrastructure/admin-plan-grants.controller';
 import * as adminPlanGrantsHttp from '../../admin/infrastructure/admin-plan-grants.controller';
+import { AdminAnnouncementsController } from '../../admin/infrastructure/admin-announcements.controller';
+import * as adminAnnouncementsHttp from '../../admin/infrastructure/admin-announcements.controller';
 import { AuditLogsController } from '../../audit/infrastructure/audit-logs.controller';
 import * as auditHttp from '../../audit/infrastructure/audit-logs.controller';
 import { AUDITED_ROUTES } from '../../audit/domain/audit-routes';
@@ -72,6 +74,7 @@ export const ADMIN_CONTROLLERS: readonly ControllerClass[] = [
   AdminController,
   AdminPlansController,
   AdminPlanGrantsController,
+  AdminAnnouncementsController,
 ];
 
 const TAGS = ['Account', 'Team', 'Stores', 'Catalog', 'Customers', 'Orders', 'Payments', 'Domains', 'Storefront', 'Design', 'Uploads', 'WhatsApp', 'Billing', 'Dashboard', 'Audit', 'Admin'] as const;
@@ -648,6 +651,37 @@ function schemas(): Record<string, Json> {
       subscribersOnRetiredPrices: { ...int, description: 'Subscribers still paying a retired (grandfathered) price' },
       portalSync: { ...enumOf('done', 'manual'), description: '`done`: the new price was added to the Stripe Billing Portal\'s allowed subscription updates. `manual`: add it in the Stripe dashboard (Billing > Customer portal > Subscriptions > Customers can switch plans)' },
     }),
+    AdminAnnouncement: object({
+      id: uuid,
+      subject: text,
+      body: { ...text, description: 'Plain text with a few markdown-lite rules: blank lines separate paragraphs, `- ` lines are bullets, a `# ` line is a heading, `**bold**`, bare http(s) URLs become links. Everything else is escaped' },
+      audience: { ...enumOf('all_active', 'plan', 'tenants'), description: '`all_active`: every active company; `plan`: companies whose effective plan is in `planKeys`; `tenants`: the companies in `tenantIds`' },
+      planKeys: array(text),
+      tenantIds: array(uuid),
+      recipientRoles: { ...enumOf('owners', 'owners_admins'), description: 'Who in each company: owners only, or owners and admins' },
+      includeSuspended: { ...bool, description: 'Suspended companies are excluded unless this is true (`plan` and `tenants` only)' },
+      status: { ...enumOf('draft', 'sending', 'sent', 'failed'), description: '`failed`: nothing could be delivered; `sent` may still have some failed deliveries (`counts.failed`)' },
+      createdBy: { ...text, description: 'Clerk user id of the admin who wrote it' },
+      sendRequestedAt: nullable(dateTime),
+      sentAt: { ...nullable(dateTime), description: 'When the last delivery finished' },
+      createdAt: dateTime,
+      updatedAt: dateTime,
+      counts: object({ recipients: int, sent: int, failed: int, pending: int }),
+    }),
+    AdminAnnouncementDetail: {
+      allOf: [
+        ref('AdminAnnouncement'),
+        object({
+          audienceSize: { ...nullable(object({ companies: int, emails: int })), description: 'Drafts only: who would receive it right now (send it with `expectedRecipients = emails`)' },
+          failures: {
+            ...array(object({ tenantId: uuid, tenantName: nullable(text), email: text, status: enumOf('pending', 'failed'), attempts: int, error: nullable(text), updatedAt: dateTime })),
+            description: 'Up to 100 failed deliveries (and pending ones that already failed an attempt and will be retried), most recent first',
+          },
+        }),
+      ],
+    },
+    AdminAnnouncementPreview: object({ subject: text, html: text, text }),
+    AdminAnnouncementTest: object({ sentTo: { ...text, description: 'The calling admin\'s own e-mail' } }),
     ThemePreview: object({ token: text, expiresAt: dateTime, theme: ref('StoreTheme'), slug: text }),
     ThemeSuggestions: object({
       suggestions: array(object({ name: text, rationale: text, theme: ref('StoreTheme'), previewToken: text })),
@@ -955,6 +989,52 @@ export const ADMIN_OPERATIONS: Record<string, Doc> = {
   },
   'POST /v1/admin/billing/plans/{planId}/archive': { id: 'adminArchivePlan', tag: 'Admin', summary: 'Archive a plan', description: 'New subscribers can no longer choose it; existing subscribers keep it (fee, limits, price). Plans are never deleted. 422 for the default plan; 409 when already archived.', status: 200, response: ref('AdminPlan') },
   'POST /v1/admin/billing/plans/{planId}/unarchive': { id: 'adminUnarchivePlan', tag: 'Admin', summary: 'Make an archived plan available again', status: 200, response: ref('AdminPlan'), notes: '409 when the plan is not archived.' },
+  'GET /v1/admin/announcements': { id: 'adminListAnnouncements', tag: 'Admin', summary: 'Announcements (service notices e-mailed to the companies), newest first', query: adminAnnouncementsHttp.announcementsQuery, response: list('AdminAnnouncement'), paginated: true, notes: '`status`: `draft | sending | sent | failed`.' },
+  'GET /v1/admin/announcements/{announcementId}': {
+    id: 'adminGetAnnouncement',
+    tag: 'Admin',
+    summary: 'One announcement with its delivery progress and failures',
+    description: 'For a draft, `audienceSize` says how many companies and e-mails it would reach right now (the number to confirm when sending).',
+    response: ref('AdminAnnouncementDetail'),
+  },
+  'POST /v1/admin/announcements': {
+    id: 'adminCreateAnnouncement',
+    tag: 'Admin',
+    summary: 'Write an announcement draft',
+    description:
+      '`audience`: `all_active` (every active company), `plan` (`planKeys`: companies whose effective plan is one of them) or `tenants` (`tenantIds`, at most 500). `recipientRoles`: `owners` (default) or `owners_admins`. Suspended companies are excluded unless `includeSuspended: true` (never for `all_active`). Unknown plans or companies are a 400. With the same `Idempotency-Key` a retry returns the draft it created (`Idempotent-Replayed: true`).',
+    body: adminAnnouncementsHttp.createAnnouncementBody,
+    status: 201,
+    response: ref('AdminAnnouncement'),
+    headerParams: [{ name: 'Idempotency-Key', description: '8-128 characters (letters, digits, `. _ : -`); optional', optional: true }],
+  },
+  'PATCH /v1/admin/announcements/{announcementId}': { id: 'adminUpdateAnnouncement', tag: 'Admin', summary: 'Edit a draft', body: adminAnnouncementsHttp.updateAnnouncementBody, response: ref('AdminAnnouncement'), notes: '409 once the announcement was sent (only drafts change).' },
+  'POST /v1/admin/announcements/{announcementId}/preview': {
+    id: 'adminPreviewAnnouncement',
+    tag: 'Admin',
+    summary: 'Render the e-mail (subject, HTML, text) as recipients will get it',
+    description: 'Sends and saves nothing. The body is escaped, then the markdown-lite rules apply; every e-mail ends with the line "Você recebe este aviso por ser responsável por uma loja na Ponteguai."',
+    status: 200,
+    response: ref('AdminAnnouncementPreview'),
+  },
+  'POST /v1/admin/announcements/{announcementId}/test': {
+    id: 'adminTestAnnouncement',
+    tag: 'Admin',
+    summary: 'Send the announcement only to the calling admin\'s own e-mail',
+    description: 'The subject is prefixed with `[TESTE] `. No delivery is recorded and nobody else is e-mailed. 422 when the admin has no e-mail or no e-mail provider accepted the message.',
+    status: 200,
+    response: ref('AdminAnnouncementTest'),
+  },
+  'POST /v1/admin/announcements/{announcementId}/send': {
+    id: 'adminSendAnnouncement',
+    tag: 'Admin',
+    summary: 'Send a draft to its audience (in the background)',
+    description:
+      '`expectedRecipients` is the number of e-mails the admin confirmed (`audienceSize.emails` of the draft): when the audience changed since, the answer is 409 and nothing is sent. The recipients are resolved once (owners, or owners and admins, with an e-mail; one e-mail per address even when it belongs to several companies) and recorded one row per address; the status becomes `sending` and a background dispatcher sends small batches with a pause in between (each address is tried up to 3 times). It survives restarts (pending deliveries are picked up at boot) and never e-mails an address twice. Calling it again once started changes nothing and returns the announcement (`Idempotent-Replayed: true`). 422 when the audience has nobody.',
+    body: adminAnnouncementsHttp.sendAnnouncementBody,
+    status: 200,
+    response: ref('AdminAnnouncement'),
+  },
 };
 
 // ------------------------------------------------------------------ builder

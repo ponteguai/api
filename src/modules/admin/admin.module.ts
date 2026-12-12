@@ -13,6 +13,7 @@ import {
   UpdateAdminPlan,
 } from '../billing/application/plan-admin-use-cases';
 import { IdentityModule } from '../identity/identity.module';
+import { AnnouncementsModule } from '../announcements/announcements.module';
 import { PaymentsModule } from '../payments/payments.module';
 import {
   ADMIN_READER,
@@ -32,6 +33,7 @@ import {
 import { GetTenantPlanGrants, GrantPlan, RevokePlanGrant } from './application/plan-grants';
 import { AdminController } from './infrastructure/admin.controller';
 import { AdminPlanGrantsController } from './infrastructure/admin-plan-grants.controller';
+import { AdminAnnouncementsController } from './infrastructure/admin-announcements.controller';
 import { AdminPlansController } from './infrastructure/admin-plans.controller';
 import { DrizzleAdminReader } from './infrastructure/drizzle-admin.reader';
 import { PlatformAdminGuard } from './infrastructure/platform-admin.guard';
@@ -42,8 +44,8 @@ const logger = new Logger('AdminBilling');
 const log = (message: string) => logger.error(message);
 
 @Module({
-  imports: [IdentityModule, EntitlementsModule, PaymentsModule],
-  controllers: [AdminController, AdminPlansController, AdminPlanGrantsController],
+  imports: [IdentityModule, EntitlementsModule, PaymentsModule, AnnouncementsModule],
+  controllers: [AdminController, AdminPlansController, AdminPlanGrantsController, AdminAnnouncementsController],
   providers: [
     PlatformAdminGuard,
     { provide: ADMIN_READER, useClass: DrizzleAdminReader },

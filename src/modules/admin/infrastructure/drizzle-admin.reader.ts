@@ -46,13 +46,13 @@ const toPlanGrant = (row: Row): PlanGrant => ({
 const textList = (values: readonly string[]): SQL => (values.length === 0 ? sql`''` : sql.join(values.map((value) => sql`${value}`), sql`, `));
 
 /** At most one: a tenant has at most one open (not revoked) grant. Joins as `g` next to `tn` (tenants). */
-const ACTIVE_GRANT_JOIN = sql`left join plan_grants g on g.tenant_id = tn.id and g.revoked_at is null and g.starts_at <= now() and (g.expires_at is null or g.expires_at > now())`;
+export const ACTIVE_GRANT_JOIN = sql`left join plan_grants g on g.tenant_id = tn.id and g.revoked_at is null and g.starts_at <= now() and (g.expires_at is null or g.expires_at > now())`;
 
 /**
  * The plan a tenant gets (same precedence as `resolvePlan`): an active grant of a known non-default plan, else its paid plan
  * while the subscription is entitled (trialing, active, past_due), otherwise the default plan. Needs `g` and `s` joined.
  */
-const effectivePlanKey = (plans: readonly Plan[]): SQL => {
+export const effectivePlanKey = (plans: readonly Plan[]): SQL => {
   const paid = plans.filter((plan) => !plan.isDefault).map((plan) => plan.key);
   return sql`case when g.plan_key in (${textList(paid)}) then g.plan_key
     when s.status in ('trialing', 'active', 'past_due') and s.plan_key in (${textList(paid)}) then s.plan_key else ${defaultPlan(plans).key} end`;
