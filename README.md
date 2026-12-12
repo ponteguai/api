@@ -115,6 +115,7 @@ src/
 | `admin` | The platform owner's back-office API (`/v1/admin`): tenants, suspension and deletion, cross-tenant audit log, AI jobs, domains, fee periods. |
 | `admin` | The platform owner's back-office API (`/v1/admin`): tenants, suspension, cross-tenant audit log, AI jobs, domains, fee periods, platform health. |
 | `admin` | The platform owner's back-office API (`/v1/admin`): tenants, suspension, cross-tenant audit log, AI jobs, domains, fee periods, WhatsApp channels, AI usage. |
+| `admin` | The platform owner's back-office API (`/v1/admin`): tenants, global search, suspension, cross-tenant audit log, AI jobs, domains, fee periods. |
 | `mcp` | The authenticated MCP server at `/mcp`: AI clients (Claude, Cursor, VS Code) sign in with OAuth through Clerk and operate a company's shop with its role (see [Authenticated MCP](#authenticated-mcp-oauth-via-clerk)). |
 
 ### E-mail
@@ -895,6 +896,7 @@ tenant is audited (`admin.tenant.viewed`, in the tenant's own trail), and every 
 |---|---|
 | `GET /v1/admin/overview` | tenants by status and plan, MRR estimate (sum of the price each `active` paid subscription actually pays, retired/grandfathered prices included), GMV of the last 30 days (net of refunds, **live orders only**), fees invoiced in 30 days, live orders in 24 h / 7 d (+ `testLast7d`), dead and failed AI jobs, pending/failed domains, overdue fee periods |
 | `GET /v1/admin/tenants?q&status&plan` | paginated (`X-Total-Count`): plan, subscription status, stores, members, last activity |
+| `GET /v1/admin/search?q` | global search for support ("who owns the store `teste`?"): `q` (2-100 characters, case-insensitive, partial) against tenant names, store slugs (current and former), store names, custom domain hostnames, allowed origins (a pasted URL is reduced to its host) and members' e-mails and names; a pasted uuid also finds the tenant, store or order. `{ query, results: [{ kind: tenant\|store\|domain\|member\|order, label, detail, tenant: { id, name, status }, store, matched: { field, value, exact } }] }`, exact matches first, each entity once, at most 20 per kind, not paginated. Plain `ILIKE` scans (no index): fine at the platform's size |
 | `GET /v1/admin/tenants/:id` | profile, members, stores with domains, `paymentsMode` (`test`/`live`/`none`) and `testOrders` per store, subscription, usage vs plan limits, live GMV by month (6) and total `testOrders`, last activity, AI job counts, recent audit entries |
 | `POST /v1/admin/tenants/:id/suspend` / `unsuspend` | `{ "reason" }` required (3-500 characters), `409` if already in that state. The suspend reason is shown to the tenant in `403 tenant_suspended` (`error.details.reason`, scrubbed, max 300 characters): write it for the customer. `unsuspend` answers `409` once a deletion of the tenant exists |
 | `POST /v1/admin/tenants/:id/delete` | `{ "confirmName" }` (the exact company name): **irreversible** deletion of a **suspended** tenant (`422` if active), `202` with the progress; the steps run in the background. See [Tenant deletion](#tenant-deletion-lgpd-erasure-of-a-company) |

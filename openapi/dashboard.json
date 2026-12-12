@@ -1592,6 +1592,56 @@
         ]
       }
     },
+    "/v1/admin/search": {
+      "get": {
+        "operationId": "adminSearch",
+        "tags": [
+          "Admin"
+        ],
+        "summary": "Global search: who owns a store, domain, origin, e-mail or id",
+        "description": "`q` (2-100 characters, case-insensitive, partial matches) is matched against tenant names, store slugs (current and **former** ones), store names, custom domain hostnames, stores' allowed origins (a pasted URL such as `https://loja.vercel.app/x` is reduced to its host), and members' e-mails and names. A pasted uuid also finds the tenant, store or order with that id. Exact matches come first (then prefix, then partial); at most 20 results per `kind`, each entity once (with its best match). Not paginated.\n\nMembers' e-mails are personal data: the route is for platform admins only, like every `/v1/admin` route.",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 100
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminSearch"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidInput"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        },
+        "security": [
+          {
+            "clerkBearer": []
+          }
+        ],
+        "x-required-permission": "platform_admin",
+        "x-permission-granted-to": "platform staff: Clerk users with publicMetadata.role = \"admin\" (no x-tenant-id)"
+      }
+    },
     "/v1/admin/tenants": {
       "get": {
         "operationId": "adminListTenants",
@@ -11561,6 +11611,140 @@
             }
           }
         ]
+      },
+      "AdminSearchResult": {
+        "type": "object",
+        "required": [
+          "kind",
+          "label",
+          "detail",
+          "tenant",
+          "store",
+          "matched"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "tenant",
+              "store",
+              "domain",
+              "member",
+              "order"
+            ]
+          },
+          "label": {
+            "type": "string",
+            "description": "Tenant or store name, hostname or origin, `Name <e-mail>` of a member, order id"
+          },
+          "detail": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The member's role, the domain's or the order's status"
+          },
+          "tenant": {
+            "type": "object",
+            "required": [
+              "id",
+              "name",
+              "status"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "name": {
+                "type": "string"
+              },
+              "status": {
+                "type": "string",
+                "enum": [
+                  "active",
+                  "suspended"
+                ]
+              }
+            }
+          },
+          "store": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "required": [
+              "id",
+              "name",
+              "slug"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "name": {
+                "type": "string"
+              },
+              "slug": {
+                "type": "string",
+                "description": "Current slug"
+              }
+            }
+          },
+          "matched": {
+            "type": "object",
+            "required": [
+              "field",
+              "value",
+              "exact"
+            ],
+            "properties": {
+              "field": {
+                "type": "string",
+                "enum": [
+                  "tenant_id",
+                  "tenant_name",
+                  "store_id",
+                  "store_slug",
+                  "store_former_slug",
+                  "store_name",
+                  "domain_hostname",
+                  "allowed_origin",
+                  "member_email",
+                  "member_name",
+                  "order_id"
+                ]
+              },
+              "value": {
+                "type": "string"
+              },
+              "exact": {
+                "type": "boolean",
+                "description": "Case-insensitive equality (hostnames also ignoring the URL scheme and path)"
+              }
+            }
+          }
+        }
+      },
+      "AdminSearch": {
+        "type": "object",
+        "required": [
+          "query",
+          "results"
+        ],
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "The normalized query (trimmed, lower-case)"
+          },
+          "results": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AdminSearchResult"
+            }
+          }
+        }
       },
       "AdminPlanPrice": {
         "type": "object",
