@@ -161,6 +161,14 @@ describe('buildSystemPrompt', () => {
     assert.match(full, /Before creating an order/);
     assert.match(full, /custom request/);
   });
+
+  it('tells the model to search again for product ids, to write plain text and to share photo links', () => {
+    const full = buildSystemPrompt({ ...base, tools: AGENT_TOOLS });
+    assert.match(full, /call search_catalog again/);
+    assert.match(full, /no Markdown/);
+    assert.match(full, /imageUrl/);
+    assert.match(full, /do not just say it is unavailable/);
+  });
 });
 
 describe('agentMayReply', () => {

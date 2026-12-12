@@ -5,7 +5,8 @@ import type { StaffAlert } from '../../../shared/application/staff-alerts.port';
 import { PlanLimitError } from '../../../shared/domain/errors';
 import type { Agent } from '../domain/agent';
 import type { ChatMessage, Conversation, ConversationStatus } from '../domain/conversation';
-import { HANDOFF_REPLY, RunAgentTurn, type AgentToolbox } from './agent-runtime';
+import type { CatalogEntry } from '../../storefront/domain/cart';
+import { AgentToolbox, HANDOFF_REPLY, RunAgentTurn } from './agent-runtime';
 import { CreateAgent, CreateChannel } from './management-use-cases';
 import type { LlmProvider, MessagingGateway } from './ports';
 
@@ -167,5 +168,89 @@ describe('creating agents and channels against the plan', () => {
     await assert.rejects(create.execute(TENANT, { storeId: STORE, name: 'Vendas', integration: 'baileys' }), /vault down/);
     assert.equal(deleted.length, 1);
     assert.match(deleted[0]!, /^ponteguai-/);
+  });
+});
+
+describe('the agent turn output and giving up', () => {
+  let w: World;
+  beforeEach(() => {
+    w = new World();
+  });
+
+  it('sends Markdown from the model as WhatsApp text', async () => {
+    w.llm = { complete: async () => ({ text: 'Temos:\n*   **perfume 1**: R$ 10,00', toolCalls: [] }) };
+    await w.turn().execute(TENANT, CONVERSATION);
+    assert.deepEqual(w.sent, ['Temos:\n- *perfume 1*: R$ 10,00']);
+  });
+
+  it('tells the customer a person will answer and hands over when the job died with the last message unanswered', async () => {
+    await w.turn().giveUp(TENANT, CONVERSATION);
+    assert.deepEqual(w.sent, [HANDOFF_REPLY]);
+    assert.equal(w.status, 'human');
+  });
+
+  it('does nothing when a person already took the conversation over', async () => {
+    w.status = 'human';
+    await w.turn().giveUp(TENANT, CONVERSATION);
+    assert.deepEqual(w.sent, []);
+  });
+});
+
+describe('agent tools with products the model names instead of ids', () => {
+  const P1 = '66666666-6666-4666-8666-666666666661';
+  const P10 = '66666666-6666-4666-8666-666666666610';
+  const entry = (productId: string, name: string, priceCents: number): CatalogEntry => ({ productId, sku: name, name, description: null, brand: 'Dior', tags: [], imageUrls: [`https://cdn.example.com/${name}.jpg`], priceCents });
+  const catalog = [entry(P1, 'Perfume 1', 1_000), entry(P10, 'Perfume 10', 1_500)];
+  const checkouts: unknown[] = [];
+
+  const toolbox = () =>
+    new AgentToolbox(
+      {
+        runner,
+        catalog: {
+          listPublished: async (_store: string, page: { search?: string }) => catalog.filter((product) => !page.search || product.name.toLowerCase().includes(page.search.toLowerCase())),
+          findPublished: async (_store: string, ids: string[]) => catalog.filter((product) => ids.includes(product.productId)),
+        } as never,
+        checkout: {
+          execute: async (_slug: string, input: { items: unknown }) => {
+            checkouts.push(input.items);
+            return { reference: 'ABCD1234', totalCents: 2_000, items: [{ description: 'Perfume 1', quantity: 2, unitPriceCents: 1_000 }], checkoutUrl: null } as never;
+          },
+        },
+        customers: {} as never,
+        orders: {} as never,
+        orderRequests: {} as never,
+        conversations: {} as never,
+        log: () => undefined,
+      },
+      { tenantId: TENANT, storeId: STORE, storeSlug: 'loja-foz', conversationId: CONVERSATION, contactPhone: '5511999990000', contactName: 'Maria' },
+      ['search_catalog', 'quote_cart', 'create_order'],
+    );
+  const call = async (name: string, args: unknown) => JSON.parse(await toolbox().execute({ id: 'c1', name, arguments: JSON.stringify(args) }));
+
+  it('searches with brand and a photo link', async () => {
+    const result = await call('search_catalog', { query: 'perfume 1' });
+    assert.deepEqual(result.products[0], { productId: P1, name: 'Perfume 1', brand: 'Dior', price: result.products[0].price, description: null, imageUrl: 'https://cdn.example.com/Perfume 1.jpg' });
+    assert.match(result.products[0].price, /^R\$\s10,00$/);
+  });
+
+  it('quotes and orders by exact product name when the id was lost between messages', async () => {
+    const quote = await call('quote_cart', { items: [{ productId: 'perfume  1', quantity: 2 }] });
+    assert.match(quote.total, /^R\$\s20,00$/);
+    assert.equal(quote.lines[0].productId, P1);
+
+    checkouts.length = 0;
+    const order = await call('create_order', { items: [{ productId: 'Perfume 1', quantity: 2 }] });
+    assert.equal(order.orderReference, 'ABCD1234');
+    assert.deepEqual(checkouts, [[{ productId: P1, quantity: 2 }]], 'the checkout receives the real id');
+  });
+
+  it('returns the candidates instead of failing when a name is ambiguous or unknown', async () => {
+    const ambiguous = await call('quote_cart', { items: [{ productId: 'perfume', quantity: 1 }] });
+    assert.match(ambiguous.error, /not available in this store or were not identified/);
+    assert.deepEqual(ambiguous.unresolved[0].candidates.map((candidate: { productId: string }) => candidate.productId), [P1, P10]);
+
+    const unknown = await call('create_order', { items: [{ productId: 'iPhone', quantity: 10 }] });
+    assert.deepEqual(unknown.unresolved, [{ reference: 'iPhone', candidates: [] }]);
   });
 });

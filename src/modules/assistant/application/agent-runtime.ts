@@ -23,6 +23,7 @@ import {
 } from '../domain/conversation';
 import { buildSystemPrompt } from '../domain/prompt';
 import { isAgentTool, toolArguments, toolSpecs } from '../domain/tools';
+import { toWhatsAppText } from '../domain/whatsapp-text';
 import { MEDIA_PLACEHOLDER } from './inbound-use-cases';
 import type { InstanceTokens } from './instance-tokens';
 import type {
@@ -77,6 +78,15 @@ type Args<K extends AgentTool> = z.infer<(typeof toolArguments)[K]>;
 
 const contactLabel = (ctx: Pick<ToolContext, 'contactName' | 'contactPhone'>) =>
   `${ctx.contactName ?? 'Cliente'} (+${ctx.contactPhone})`;
+
+interface ResolvedItems {
+  resolved: { productId: string; quantity: number }[];
+  unresolved: { reference: string; candidates: { productId: string; name: string; price: string }[] }[];
+}
+
+/** Case, accent and spacing insensitive name comparison ("Perfume 1" = "perfume  1"). */
+const nameKey = (value: string) => value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
+const sameName = (a: string, b: string) => nameKey(a) === nameKey(b);
 
 /**
  * The agent's hands. It is bound to one tenant, store and contact: the model only supplies the values in the tool
@@ -144,32 +154,74 @@ export class AgentToolbox {
       products: products.map((product) => ({
         productId: product.productId,
         name: product.name,
+        brand: product.brand,
         price: money(product.priceCents),
         description: product.description?.slice(0, 200) ?? null,
+        imageUrl: product.imageUrls[0] ?? null,
       })),
       note: products.length === 0 ? 'no matching products' : undefined,
     };
   }
 
-  private async quoteCart(args: Args<'quote_cart'>) {
-    const entries = await this.deps.runner.run(this.ctx.tenantId, () =>
-      this.deps.catalog.findPublished(this.ctx.storeId, [...new Set(args.items.map((item) => item.productId).filter(isUuid))]),
-    );
-    const cart = priceCart(args.items, new Map(entries.map((entry) => [entry.productId, entry])));
+  /**
+   * Maps what the model sent as productId to published products. Models lose the ids between messages and often send
+   * the product name instead: a name is accepted when it identifies exactly one product (exact name, or the only match).
+   */
+  private async resolveItems(items: readonly { productId: string; quantity: number }[]): Promise<ResolvedItems> {
+    return this.deps.runner.run(this.ctx.tenantId, async () => {
+      const references = items.map((item) => item.productId.trim());
+      const found = await this.deps.catalog.findPublished(this.ctx.storeId, [...new Set(references.filter(isUuid))]);
+      const byId = new Map(found.map((entry) => [entry.productId, entry]));
+      const resolved: { productId: string; quantity: number }[] = [];
+      const unresolved: ResolvedItems['unresolved'] = [];
+      for (const [index, item] of items.entries()) {
+        const reference = references[index]!;
+        if (byId.has(reference)) {
+          resolved.push({ productId: reference, quantity: item.quantity });
+          continue;
+        }
+        const search = reference.replace(/\s+/g, ' ');
+        const matches = isUuid(reference) ? [] : await this.deps.catalog.listPublished(this.ctx.storeId, { limit: 5, offset: 0, search });
+        const exact = matches.filter((entry) => sameName(entry.name, reference));
+        const pick = exact.length === 1 ? exact[0] : matches.length === 1 ? matches[0] : undefined;
+        if (pick) resolved.push({ productId: pick.productId, quantity: item.quantity });
+        else unresolved.push({ reference, candidates: matches.map((entry) => ({ productId: entry.productId, name: entry.name, price: money(entry.priceCents) })) });
+      }
+      return { resolved, unresolved };
+    });
+  }
+
+  private unresolvedResult(unresolved: ResolvedItems['unresolved']) {
     return {
-      lines: cart.lines.map((line) => ({ name: line.name, quantity: line.quantity, unitPrice: money(line.unitPriceCents), total: money(line.lineTotalCents) })),
+      error: 'some products are not available in this store or were not identified',
+      unresolved,
+      hint: 'Call again with the productId of one of the candidates, or call search_catalog. If none fits, ask the customer which product they mean.',
+    };
+  }
+
+  private async quoteCart(args: Args<'quote_cart'>) {
+    const { resolved, unresolved } = await this.resolveItems(args.items);
+    if (unresolved.length > 0) return this.unresolvedResult(unresolved);
+    const entries = await this.deps.runner.run(this.ctx.tenantId, () =>
+      this.deps.catalog.findPublished(this.ctx.storeId, [...new Set(resolved.map((item) => item.productId))]),
+    );
+    const cart = priceCart(resolved, new Map(entries.map((entry) => [entry.productId, entry])));
+    return {
+      lines: cart.lines.map((line) => ({ productId: line.productId, name: line.name, quantity: line.quantity, unitPrice: money(line.unitPriceCents), total: money(line.lineTotalCents) })),
       total: money(cart.totalCents),
     };
   }
 
   private async createOrder(args: Args<'create_order'>) {
+    const { resolved, unresolved } = await this.resolveItems(args.items);
+    if (unresolved.length > 0) return this.unresolvedResult(unresolved);
     // Repeating the same call within a short window returns the same order instead of creating another
     const bucket = Math.floor(this.clock.now().getTime() / (10 * 60_000));
-    const signature = JSON.stringify([...args.items].sort((a, b) => a.productId.localeCompare(b.productId)));
+    const signature = JSON.stringify([...resolved].sort((a, b) => a.productId.localeCompare(b.productId)));
     const idempotencyKey = createHash('sha256').update(`${this.ctx.conversationId}:${bucket}:${signature}`).digest('hex').slice(0, 40);
 
     const result = await this.deps.checkout.execute(this.ctx.storeSlug, {
-      items: args.items,
+      items: resolved,
       customer: { name: args.customerName ?? this.ctx.contactName ?? 'Cliente WhatsApp', phone: this.ctx.contactPhone },
       idempotencyKey,
     });
@@ -357,7 +409,23 @@ export class RunAgentTurn {
       await this.reply(tenantId, conversationId, HANDOFF_REPLY, { handoff: 'O agente não conseguiu concluir a resposta.' });
       return;
     }
-    await this.reply(tenantId, conversationId, finalText, { allowHandedOff: toolbox.handedOff });
+    await this.reply(tenantId, conversationId, toWhatsAppText(finalText), { allowHandedOff: toolbox.handedOff });
+  }
+
+  /**
+   * The turn failed for good (e.g. the language model kept rejecting it): tell the customer a person will answer and
+   * hand the conversation to the team, instead of leaving the last message unanswered. The worker already alerts the staff.
+   */
+  async giveUp(tenantId: string, conversationId: string): Promise<void> {
+    const pending = await this.deps.runner.run(tenantId, async () => {
+      const conversation = await this.deps.conversations.findById(conversationId);
+      if (!conversation || conversation.status !== 'ai') return false;
+      const [last] = (await this.deps.conversations.listMessages(conversationId, 1)).slice(-1);
+      return last?.direction === 'in';
+    });
+    if (!pending) return;
+    await this.reply(tenantId, conversationId, HANDOFF_REPLY);
+    await this.deps.runner.run(tenantId, () => this.deps.conversations.setStatus(conversationId, 'human'));
   }
 
   private async load(tenantId: string, conversationId: string): Promise<TurnContext | 'rate_limited' | null> {

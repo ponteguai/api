@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { describeJobError, retryDelayMs } from './ai-job';
+import { describeJobError, isRateLimitError, retryDelayMs } from './ai-job';
 
 describe('retryDelayMs', () => {
   it('doubles per attempt, lands between half and the full delay, and respects the cap', () => {
@@ -35,5 +35,15 @@ describe('describeJobError', () => {
     const text = describeJobError(new Error('send to +5545999990001 failed, account 123456789012, code 502'));
     assert.ok(!/\d{8,}/.test(text));
     assert.match(text, /code 502/);
+  });
+});
+
+describe('isRateLimitError', () => {
+  it('recognises provider rate limits, not other failures', () => {
+    assert.equal(isRateLimitError(new Error('The language model rejected the request: Rate limit exceeded for google/gemini-2.5-flash on vertex')), true);
+    assert.equal(isRateLimitError(new Error('status 429')), true);
+    assert.equal(isRateLimitError(new Error('Too Many Requests')), true);
+    assert.equal(isRateLimitError(new Error('To use free AI Gateway credit, add a credit card')), false);
+    assert.equal(isRateLimitError('rate limit'), false);
   });
 });

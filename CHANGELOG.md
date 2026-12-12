@@ -3,6 +3,32 @@
 All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [SemVer](https://semver.org/).
 
+## [0.4.0] - 2026-12-11
+
+No migration and no new environment variable.
+
+### Fixed
+
+- **WhatsApp agent could not quote or create orders after the first message**: tool results (and so the product ids) are not
+  kept between customer messages, and models then sent the product **name** as `productId`, which `quote_cart` and
+  `create_order` rejected ("não consegui adicionar ao carrinho", "houve um problema ao processar seu pedido"). Both tools now
+  accept a name that identifies exactly one published product (case, accents and spacing ignored, or the only search match) and
+  otherwise answer with the candidates (`productId`, name, price) so the model can pick; unpublished or foreign products are
+  still refused. The prompt and the tool descriptions tell the model to search again in each message.
+- **Customers left without an answer**: when an AI job gives up (`dead`) and the customer's last message is still unanswered,
+  the customer now gets "Vou chamar um atendente para continuar com você…" and the conversation is handed to a person (the staff
+  e-mail alert is unchanged). A rate-limit refusal from the model ("Rate limit exceeded", 429) is retried after at least about a
+  minute instead of the short backoff, so per-minute limits (e.g. 5 requests/minute on a free AI Gateway tier) do not burn all
+  the attempts.
+- **Markdown in WhatsApp**: replies are converted to WhatsApp formatting (`*   item` → `- item`, `**bold**` → `*bold*`,
+  headings → bold line, `[label](url)` → `label: url`), and the prompt asks for plain text.
+
+### Added
+
+- `search_catalog` returns each product's `brand` and first photo (`imageUrl`); asked for a photo, the agent sends the link.
+  When the catalog has no match, the agent offers a custom order request (wholesale included) instead of only saying the
+  product is unavailable.
+
 ## [0.3.0] - 2026-12-11
 
 No migration and no new environment variable.

@@ -174,6 +174,7 @@ const log = (message: string, error?: unknown) => logger.error(error === undefin
           runner,
           jobs,
           runTurn: (tenantId, conversationId) => turn.execute(tenantId, conversationId),
+          onDead: (tenantId, conversationId) => turn.giveUp(tenantId, conversationId),
           alerts,
           log,
           workerId: `${hostname()}-${process.pid}-${randomBytes(3).toString('hex')}`,

@@ -2,14 +2,18 @@ import { z } from 'zod';
 import type { AgentTool } from './agent';
 
 const cartItem = z.object({
-  productId: z.string().describe('Product id exactly as returned by search_catalog'),
+  productId: z
+    .string()
+    .min(1)
+    .max(200)
+    .describe('The productId returned by search_catalog. A product name is accepted only when it matches exactly one published product.'),
   quantity: z.number().int().min(1).max(1000),
 });
 
 /** Arguments the model may pass. Everything else (store, customer, tenant) is bound by the platform, never by the model. */
 export const toolArguments = {
   search_catalog: z.object({
-    query: z.string().max(100).optional().describe('Words to look for in product names'),
+    query: z.string().max(100).optional().describe('Words to look for in product names and brands'),
     limit: z.number().int().min(1).max(10).optional(),
   }),
   quote_cart: z.object({ items: z.array(cartItem).min(1).max(50) }),
@@ -35,7 +39,8 @@ export const toolArguments = {
 } satisfies Record<AgentTool, z.ZodType>;
 
 const DESCRIPTIONS: Record<AgentTool, string> = {
-  search_catalog: 'Search the store catalog. Returns products with their current prices. Use it before quoting or creating an order.',
+  search_catalog:
+    'Search the store catalog by product name or brand. Returns products with their productId, current price, brand and a photo link (imageUrl). Call it in every message before quoting or creating an order: product ids are not kept between messages.',
   quote_cart: 'Compute the total of a list of catalog products and quantities without creating anything.',
   create_order:
     'Create an order for the current customer from catalog products and return the payment link. Call it only after the customer confirmed the items and quantities.',
