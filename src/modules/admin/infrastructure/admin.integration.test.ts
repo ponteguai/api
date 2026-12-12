@@ -6,6 +6,7 @@ import { ConflictError, NotFoundError, PlanLimitError, ValidationError } from '.
 import { requestContext } from '../../../shared/infrastructure/observability/request-context';
 import * as schema from '../../../shared/infrastructure/persistence/schema';
 import { causedBy, createSeedKit } from '../../../shared/infrastructure/persistence/testing/seed';
+import { AUDIT_ACTIONS } from '../../audit/domain/audit';
 import { CreateChannel } from '../../assistant/application/management-use-cases';
 import type { MessagingGateway } from '../../assistant/application/ports';
 import { DrizzleAiJobQueue, DrizzleAiJobRepository } from '../../assistant/infrastructure/drizzle-ai-job.repository';
@@ -490,6 +491,9 @@ describe('platform admin against a migrated database', { skip: url ? false : 'TE
       await db.run(tenant.id, () => db.tx.execute(sql`insert into payment_credentials (tenant_id, store_id, provider, secret_ciphertext, webhook_username, webhook_password_hash) values (${tenant.id}::uuid, ${store.id}::uuid, 'pagarme', 'sealed', 'hook', 'hash')`));
       const removed: string[] = [];
       const { request, drain } = deletionUseCases(removed);
+
+      // The seed kit creates tenants without an audit logger, so write the creation entry the trail would have
+      await db.run(tenant.id, () => audit.record({ tenantId: tenant.id, action: AUDIT_ACTIONS.tenantCreated, entityType: 'tenant', entityId: tenant.id, summary: 'Tenant created' }));
 
       // Preconditions: suspended first, exact name
       await assert.rejects(asAdmin(() => request.execute(tenant.id, adminActor.id, { confirmName: victim.name })), /suspend the tenant/);

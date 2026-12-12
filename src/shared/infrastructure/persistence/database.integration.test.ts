@@ -99,6 +99,8 @@ import type {
   MessagingGateway,
 } from '../../../modules/assistant/application/ports';
 import { AiJobWorker } from '../../../modules/assistant/application/ai-job-worker';
+import { AGENT_TOOLS } from '../../../modules/assistant/domain/agent';
+import { toolSpecs } from '../../../modules/assistant/domain/tools';
 import { DrizzleAiJobQueue, DrizzleAiJobRepository } from '../../../modules/assistant/infrastructure/drizzle-ai-job.repository';
 import {
   DrizzleAgentRepository,
@@ -1337,7 +1339,7 @@ describe('database: RLS and repositories', { skip: url ? false : 'TEST_DATABASE_
       assert.match(request.messages[0]!.content, /Seja simpática e objetiva/);
       assert.match(request.messages[0]!.content, /Agent Co|Loja/);
       assert.deepEqual(request.messages.slice(1), [{ role: 'user', content: 'Oi, boa tarde' }]);
-      assert.equal(request.tools.length, 6);
+      assert.equal(request.tools.length, toolSpecs(AGENT_TOOLS).length, 'every tool of the agent (and the ones bundled with it) is offered to the model');
     });
 
     it('is idempotent against redelivered webhooks', async () => {
