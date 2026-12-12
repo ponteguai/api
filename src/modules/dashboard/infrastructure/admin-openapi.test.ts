@@ -116,6 +116,7 @@ describe('dashboard OpenAPI document', () => {
       'GET /v1/admin/domains',
       'GET /v1/admin/overview',
       'GET /v1/admin/refunds',
+      'GET /v1/admin/search',
       'GET /v1/admin/tenants',
       'GET /v1/admin/tenants/{tenantId}',
       'PATCH /v1/admin/billing/plans/{planId}',

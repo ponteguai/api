@@ -31,7 +31,10 @@ import {
 } from './application/admin';
 import { AdminController } from './infrastructure/admin.controller';
 import { AdminPlansController } from './infrastructure/admin-plans.controller';
+import { AdminSearchController } from './infrastructure/admin-search.controller';
 import { DrizzleAdminReader } from './infrastructure/drizzle-admin.reader';
+import { DrizzleAdminSearchReader } from './infrastructure/drizzle-admin-search.reader';
+import { ADMIN_SEARCH_READER, SearchAdmin, type AdminSearchReader } from './application/admin-search';
 import { PlatformAdminGuard } from './infrastructure/platform-admin.guard';
 
 type Runner = TenantTransactionRunner;
@@ -41,10 +44,12 @@ const log = (message: string) => logger.error(message);
 
 @Module({
   imports: [IdentityModule, EntitlementsModule, PaymentsModule],
-  controllers: [AdminController, AdminPlansController],
+  controllers: [AdminController, AdminPlansController, AdminSearchController],
   providers: [
     PlatformAdminGuard,
     { provide: ADMIN_READER, useClass: DrizzleAdminReader },
+    { provide: ADMIN_SEARCH_READER, useClass: DrizzleAdminSearchReader },
+    { provide: SearchAdmin, inject: [TENANT_TRANSACTION_RUNNER, ADMIN_SEARCH_READER], useFactory: (r: Runner, reader: AdminSearchReader) => new SearchAdmin(r, reader) },
     { provide: GetAdminOverview, inject: [TENANT_TRANSACTION_RUNNER, ADMIN_READER, PLAN_CATALOG], useFactory: (r: Runner, reader: AdminReader, catalog: PlanCatalog) => new GetAdminOverview(r, reader, catalog) },
     { provide: ListAdminTenants, inject: [TENANT_TRANSACTION_RUNNER, ADMIN_READER, PLAN_CATALOG], useFactory: (r: Runner, reader: AdminReader, catalog: PlanCatalog) => new ListAdminTenants(r, reader, catalog) },
     {

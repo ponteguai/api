@@ -16,6 +16,9 @@ import { AdminController } from '../../admin/infrastructure/admin.controller';
 import * as adminHttp from '../../admin/infrastructure/admin.controller';
 import { AdminPlansController } from '../../admin/infrastructure/admin-plans.controller';
 import * as adminPlansHttp from '../../admin/infrastructure/admin-plans.controller';
+import { AdminSearchController } from '../../admin/infrastructure/admin-search.controller';
+import * as adminSearchHttp from '../../admin/infrastructure/admin-search.controller';
+import { ADMIN_SEARCH_FIELDS, ADMIN_SEARCH_KINDS } from '../../admin/application/admin-search';
 import { AuditLogsController } from '../../audit/infrastructure/audit-logs.controller';
 import * as auditHttp from '../../audit/infrastructure/audit-logs.controller';
 import { AUDITED_ROUTES } from '../../audit/domain/audit-routes';
@@ -69,6 +72,7 @@ export const ADMIN_CONTROLLERS: readonly ControllerClass[] = [
   AuditLogsController,
   AdminController,
   AdminPlansController,
+  AdminSearchController,
 ];
 
 const TAGS = ['Account', 'Team', 'Stores', 'Catalog', 'Customers', 'Orders', 'Payments', 'Domains', 'Storefront', 'Design', 'Uploads', 'WhatsApp', 'Billing', 'Dashboard', 'Audit', 'Admin'] as const;
@@ -598,6 +602,15 @@ function schemas(): Record<string, Json> {
       resolvable: { ...bool, description: '`pending` and requested more than 15 minutes ago: `POST /v1/admin/refunds/{refundId}/resolve` accepts it' },
     }),
     AdminResolvedRefund: { allOf: [ref('Refund'), object({ tenantId: uuid })] },
+    AdminSearchResult: object({
+      kind: enumOf(...ADMIN_SEARCH_KINDS),
+      label: { ...text, description: 'Tenant or store name, hostname or origin, `Name <e-mail>` of a member, order id' },
+      detail: { ...nullable(text), description: 'The member\'s role, the domain\'s or the order\'s status' },
+      tenant: object({ id: uuid, name: text, status: enumOf('active', 'suspended') }),
+      store: nullable(object({ id: uuid, name: text, slug: { ...text, description: 'Current slug' } })),
+      matched: object({ field: enumOf(...ADMIN_SEARCH_FIELDS), value: text, exact: { ...bool, description: 'Case-insensitive equality (hostnames also ignoring the URL scheme and path)' } }),
+    }),
+    AdminSearch: object({ query: { ...text, description: 'The normalized query (trimmed, lower-case)' }, results: array(ref('AdminSearchResult')) }),
     AdminPlanPrice: object({
       id: uuid,
       stripePriceId: text,
@@ -852,6 +865,16 @@ export const ADMIN_OPERATIONS: Record<string, Doc> = {
 
   'GET /v1/admin/overview': { id: 'adminOverview', tag: 'Admin', summary: 'Platform health: tenants, MRR estimate, GMV, orders, dead jobs, domains', response: ref('AdminOverview'), notes: 'Platform admins only (Clerk `publicMetadata.role = "admin"`). Anyone else who is signed in gets 404, so the admin API\'s existence is not revealed; 503 `service_unavailable` when Clerk cannot be asked (fails closed).' },
   'GET /v1/admin/tenants': { id: 'adminListTenants', tag: 'Admin', summary: 'Tenants with plan, usage and last activity', query: adminHttp.adminTenantsQuery, response: list('AdminTenantRow'), paginated: true },
+  'GET /v1/admin/search': {
+    id: 'adminSearch',
+    tag: 'Admin',
+    summary: 'Global search: who owns a store, domain, origin, e-mail or id',
+    description:
+      '`q` (2-100 characters, case-insensitive, partial matches) is matched against tenant names, store slugs (current and **former** ones), store names, custom domain hostnames, stores\' allowed origins (a pasted URL such as `https://loja.vercel.app/x` is reduced to its host), and members\' e-mails and names. A pasted uuid also finds the tenant, store or order with that id. Exact matches come first (then prefix, then partial); at most 20 results per `kind`, each entity once (with its best match). Not paginated.',
+    query: adminSearchHttp.adminSearchQuery,
+    response: ref('AdminSearch'),
+    notes: 'Members\' e-mails are personal data: the route is for platform admins only, like every `/v1/admin` route.',
+  },
   'GET /v1/admin/tenants/{tenantId}': { id: 'adminGetTenant', tag: 'Admin', summary: 'One tenant: profile, members, stores and domains, subscription, usage vs plan limits, GMV by month, recent audit', response: ref('AdminTenantDetail'), notes: 'Reading it is audited (`admin.tenant.viewed`). There is no impersonation: admins never act inside a tenant.' },
   'POST /v1/admin/tenants/{tenantId}/suspend': {
     id: 'adminSuspendTenant',

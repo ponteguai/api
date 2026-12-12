@@ -33,7 +33,9 @@ import {
   SuspendTenant,
   UnsuspendTenant,
 } from '../application/admin';
+import { SearchAdmin } from '../application/admin-search';
 import { DrizzleAdminReader } from './drizzle-admin.reader';
+import { DrizzleAdminSearchReader } from './drizzle-admin-search.reader';
 
 const url = process.env.TEST_DATABASE_URL;
 
@@ -304,6 +306,41 @@ describe('platform admin against a migrated database', { skip: url ? false : 'TE
       await assert.rejects(new RetryAdminAiJob(db, reader, audit).execute(job.id), NotFoundError);
       const trail = await db.run(tenant.id, () => logs.list({ actionPrefix: 'admin.ai_job' }, { limit: 5, offset: 0 }));
       assert.equal(trail[0]?.actorType, 'platform_admin');
+    });
+
+    it('global search: finds the owner by slug (current or former), store name, domain, allowed origin, member e-mail and ids', async () => {
+      const ctx = await seed();
+      const other = await seed();
+      const { tenant, store, order, user } = ctx;
+      const tag = randomUUID().slice(0, 8);
+      const former = `antiga-${tag}`;
+      const hostname = `loja-${tag}.example.com`;
+      await db.run(tenant.id, async () => {
+        await db.tx.insert(schema.storeSlugs).values({ slug: former, tenantId: tenant.id, storeId: store.id, isCurrent: false });
+        await db.tx.update(schema.stores).set({ allowedOrigins: [`https://vitrine-${tag}.vercel.app`] }).where(eq(schema.stores.id, store.id));
+      });
+      await db.run(tenant.id, () => new DrizzleStoreDomainRepository(db).insert({
+        id: randomUUID(), tenantId: tenant.id, storeId: store.id, hostname, status: 'active', provider: 'vercel', providerId: null,
+        dnsInstructions: [], statusReason: null, verifiedAt: new Date(), createdAt: new Date(), updatedAt: new Date(),
+      }));
+      const search = new SearchAdmin(db, new DrizzleAdminSearchReader(db));
+      const first = async (q: string) => (await search.execute({ q })).results[0]!;
+
+      const bySlug = await first(store.slug.toUpperCase());
+      assert.deepEqual([bySlug.kind, bySlug.tenant.id, bySlug.store?.slug, bySlug.matched], ['store', tenant.id, store.slug, { field: 'store_slug', value: store.slug, exact: true }]);
+      assert.deepEqual([(await first(former)).matched.field, (await first(former)).tenant.id], ['store_former_slug', tenant.id]);
+      const byOrigin = await first(`https://vitrine-${tag}.vercel.app/produtos`);
+      assert.deepEqual([byOrigin.kind, byOrigin.matched.field, byOrigin.matched.exact, byOrigin.tenant.id], ['domain', 'allowed_origin', true, tenant.id]);
+      assert.deepEqual([(await first(hostname)).matched.field, (await first(hostname)).detail], ['domain_hostname', 'active']);
+      const byEmail = await first(user.email!);
+      assert.deepEqual([byEmail.kind, byEmail.detail, byEmail.tenant.id, byEmail.matched.exact], ['member', 'owner', tenant.id, true]);
+      assert.deepEqual([(await first(order.id)).kind, (await first(order.id)).store?.id], ['order', store.id]);
+      assert.deepEqual([(await first(tenant.id)).kind, (await first(ctx.name)).kind], ['tenant', 'tenant']);
+      const partial = await search.execute({ q: tag });
+      assert.ok(partial.results.every((result) => result.tenant.id === tenant.id), 'another tenant never matches');
+      assert.ok(!partial.results.some((result) => result.tenant.id === other.tenant.id));
+      assert.equal((await search.execute({ q: `nada-${randomUUID()}` })).results.length, 0);
+      await assert.rejects(search.execute({ q: 'x' }), ValidationError);
     });
   });
 });
