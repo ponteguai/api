@@ -20,7 +20,6 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: read
-      security-events: write
       actions: read
     steps:
       - uses: actions/checkout@v4
@@ -31,6 +30,39 @@ jobs:
           languages: javascript-typescript
           build-mode: none
           queries: security-extended
+      # Uploading to the Security tab (code scanning) needs GitHub Code Security on a private repository and fails without it.
+      # The results stay in the job summary and in the `codeql-results` artifact instead.
       - uses: github/codeql-action/analyze@v3
         with:
           category: "/language:javascript-typescript"
+          upload: never
+          output: sarif-results
+      - name: Summarize the findings
+        if: always()
+        run: |
+          node - <<'EOF'
+          const fs = require("fs");
+          const dir = "sarif-results";
+          const files = fs.existsSync(dir) ? fs.readdirSync(dir).filter((file) => file.endsWith(".sarif")) : [];
+          const rows = [];
+          for (const file of files) {
+            const sarif = JSON.parse(fs.readFileSync(dir + "/" + file, "utf8"));
+            for (const run of sarif.runs) {
+              for (const result of run.results ?? []) {
+                const place = result.locations?.[0]?.physicalLocation;
+                const text = String(result.message?.text ?? "").replace(/\|/g, "\\|").replace(/\s+/g, " ").slice(0, 160);
+                rows.push("| " + (result.level ?? "warning") + " | " + result.ruleId + " | " + (place?.artifactLocation?.uri ?? "?") + ":" + (place?.region?.startLine ?? 0) + " | " + text + " |");
+              }
+            }
+          }
+          const lines = ["## CodeQL: " + rows.length + " finding(s)", ""];
+          if (rows.length > 0) lines.push("| Level | Rule | Location | Message |", "| --- | --- | --- | --- |", ...rows);
+          fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join("\n") + "\n");
+          console.log(lines.join("\n"));
+          EOF
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: codeql-results
+          path: sarif-results
+          retention-days: 14
