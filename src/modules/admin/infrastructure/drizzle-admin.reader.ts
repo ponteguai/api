@@ -31,7 +31,7 @@ const asStatus = (value: unknown): TenantStatus => (value === 'suspended' ? 'sus
 const textList = (values: readonly string[]): SQL => (values.length === 0 ? sql`''` : sql.join(values.map((value) => sql`${value}`), sql`, `));
 
 /** The plan a tenant gets: its paid plan while the subscription is entitled (trialing, active, past_due), otherwise the default plan. */
-const effectivePlanKey = (plans: readonly Plan[]): SQL => {
+export const effectivePlanKey = (plans: readonly Plan[]): SQL => {
   const paid = plans.filter((plan) => !plan.isDefault).map((plan) => plan.key);
   return sql`case when s.status in ('trialing', 'active', 'past_due') and s.plan_key in (${textList(paid)}) then s.plan_key else ${defaultPlan(plans).key} end`;
 };

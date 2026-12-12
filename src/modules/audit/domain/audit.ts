@@ -64,6 +64,10 @@ export const AUDIT_ACTIONS = {
   adminBillingPlanPriceChanged: 'admin.billing.plan.price_changed',
   adminBillingPlanArchived: 'admin.billing.plan.archived',
   adminBillingPlanUnarchived: 'admin.billing.plan.unarchived',
+  adminAnnouncementCreated: 'admin.announcement.created',
+  adminAnnouncementUpdated: 'admin.announcement.updated',
+  adminAnnouncementTestSent: 'admin.announcement.test_sent',
+  adminAnnouncementSendStarted: 'admin.announcement.send_started',
 } as const;
 
 export type AuditAction = (typeof AUDIT_ACTIONS)[keyof typeof AUDIT_ACTIONS];
@@ -141,6 +145,7 @@ export const AUDIT_FIELD_ALLOWLIST: Record<string, readonly string[]> = {
   audit_export: ['rows', 'truncated', 'filters'],
   ai_job: ['status', 'attempts'],
   admin_view: ['section'],
+  announcement: ['subject', 'audience', 'planKeys', 'tenantCount', 'recipientRoles', 'includeSuspended', 'status', 'recipients', 'companies'],
 };
 
 /** Free-text fields that can be long: when a value does not fit the cap its text is not kept at all, only `truncated: true`. */

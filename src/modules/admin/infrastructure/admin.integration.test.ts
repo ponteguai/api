@@ -33,6 +33,9 @@ import {
   SuspendTenant,
   UnsuspendTenant,
 } from '../application/admin';
+import { AnnouncementDispatcher } from '../../announcements/application/announcement-dispatcher';
+import { CreateAnnouncement, GetAnnouncement, SendAnnouncement, UpdateAnnouncement } from '../../announcements/application/announcement-use-cases';
+import { DrizzleAnnouncementRepository } from '../../announcements/infrastructure/drizzle-announcement.repository';
 import { DrizzleAdminReader } from './drizzle-admin.reader';
 
 const url = process.env.TEST_DATABASE_URL;
@@ -304,6 +307,41 @@ describe('platform admin against a migrated database', { skip: url ? false : 'TE
       await assert.rejects(new RetryAdminAiJob(db, reader, audit).execute(job.id), NotFoundError);
       const trail = await db.run(tenant.id, () => logs.list({ actionPrefix: 'admin.ai_job' }, { limit: 5, offset: 0 }));
       assert.equal(trail[0]?.actorType, 'platform_admin');
+    });
+  });
+
+  describe('announcements', () => {
+    it('resolves owners per company (suspended excluded unless asked), sends each address once and stays invisible to tenants', async () => {
+      const repository = new DrizzleAnnouncementRepository(db);
+      const a = await seed();
+      const b = await seed();
+      await asAdmin(() => suspend().execute(b.tenant.id, 'user_platform_admin', { reason: 'Inadimplência' }));
+      const created = await asAdmin(() => new CreateAnnouncement(db, repository, CATALOG, audit).execute({ subject: 'Manutenção', body: 'Domingo, 2h.', audience: 'tenants', tenantIds: [a.tenant.id, b.tenant.id] }, 'user_platform_admin'));
+      const id = created.announcement.id;
+      const get = new GetAnnouncement(db, repository, CATALOG);
+      assert.deepEqual((await get.execute(id)).audienceSize, { companies: 1, emails: 1 });
+      await asAdmin(() => new UpdateAnnouncement(db, repository, CATALOG, audit).execute(id, { includeSuspended: true }));
+      assert.deepEqual((await get.execute(id)).audienceSize, { companies: 2, emails: 2 });
+
+      // Platform-level rows: no tenant scope (and no scope at all) sees them, and nothing can delete them
+      const count = (table: string) => sql.raw(`select count(*)::int as n from ${table}`);
+      assert.equal(Number(((await db.run(a.tenant.id, () => db.tx.execute(count('announcements')))).rows[0] as { n: number }).n), 0);
+      await assert.rejects(db.runAsSystem(() => db.tx.execute(sql`delete from announcements where id = ${id}::uuid`)), causedBy(/permission denied/));
+
+      const send = new SendAnnouncement(db, repository, CATALOG, audit);
+      await assert.rejects(asAdmin(() => send.execute(id, 'user_platform_admin', { expectedRecipients: 5 })), ConflictError);
+      assert.equal((await asAdmin(() => send.execute(id, 'user_platform_admin', { expectedRecipients: 2 }))).announcement.status, 'sending');
+      assert.equal((await asAdmin(() => send.execute(id, 'user_platform_admin', { expectedRecipients: 2 }))).replayed, true);
+
+      const sent: string[] = [];
+      const sender = { send: async (message: { to: string | string[] }) => (sent.push(String(message.to)), { success: true, provider: 'fake' }) };
+      const dispatcher = new AnnouncementDispatcher({ runner: db, repository, sender, log: () => undefined, batchSize: 1, batchPauseMs: 0, claimMs: 60_000, pollMs: 0, retryDelayMs: 1_000 });
+      await dispatcher.runOnce();
+      await dispatcher.runOnce();
+      assert.deepEqual(sent.sort(), [a.user.email, b.user.email].map((email) => email!.toLowerCase()).sort());
+      const detail = await get.execute(id);
+      assert.deepEqual([detail.status, detail.counts, detail.failures], ['sent', { recipients: 2, sent: 2, failed: 0, pending: 0 }, []]);
+      await assert.rejects(db.runAsSystem(() => db.tx.execute(sql`insert into announcement_deliveries (announcement_id, tenant_id, email) values (${id}::uuid, ${a.tenant.id}::uuid, ${a.user.email!.toLowerCase()})`)), causedBy(/announcement_deliveries_once/));
     });
   });
 });

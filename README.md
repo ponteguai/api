@@ -109,7 +109,8 @@ src/
 | `billing` | Stripe subscriptions, plan limits and the revenue fee added to each renewal invoice. |
 | `storage` | Signed image uploads (Supabase Storage, or a local folder in development) and the rules for which image URLs a tenant may save. |
 | `audit` | The append-only audit log: who did what, when (written in the same transaction as the change), the tenant's `GET /audit-logs` and CSV export. |
-| `admin` | The platform owner's back-office API (`/v1/admin`): tenants, suspension, cross-tenant audit log, AI jobs, domains, fee periods. |
+| `admin` | The platform owner's back-office API (`/v1/admin`): tenants, suspension, cross-tenant audit log, AI jobs, domains, fee periods, plans, announcements. |
+| `announcements` | Service notices (maintenance, new prices) e-mailed by platform admins to the companies' owners, and the background dispatcher that sends them in batches. |
 | `mcp` | The authenticated MCP server at `/mcp`: AI clients (Claude, Cursor, VS Code) sign in with OAuth through Clerk and operate a company's shop with its role (see [Authenticated MCP](#authenticated-mcp-oauth-via-clerk)). |
 
 ### E-mail
@@ -125,6 +126,7 @@ notifications are fire and forget, and failures are only logged (without address
 | Team invitation | `POST /team/invitations` (needs `APP_URL`; the token is also returned to the inviter) |
 | Order confirmation | Online checkout, to the buyer when they gave an e-mail (once per order, not on idempotent retries). Test orders get `[TESTE] ` in the subject and a first line saying so (also on shipment and refund e-mails), see [Store test mode](#store-test-mode) |
 | Staff alert | New online order, agent hand-over to a person, new off-catalog order request. Sent individually to each owner and admin |
+| Announcement | A platform admin sends a service notice (`/v1/admin/announcements`) to the owners (or owners and admins) of the chosen companies, one e-mail per address, in the background (see [Platform admin](#platform-admin-back-office-api)) |
 
 Subjects, names and headers are single-line sanitized, forbidden headers (`Bcc`, `To`, ...) are dropped, links are
 limited to http(s), and all dynamic text is HTML-escaped.
@@ -893,9 +895,23 @@ tenant is audited (`admin.tenant.viewed`, in the tenant's own trail), and every 
 | `PATCH /v1/admin/billing/plans/:id` | `{ name?, description?, feeBps?, limits?, trialDays?, sortOrder? }` (`limits`, when sent, replaces all six: send every key; the `key` is immutable; the default plan has no trial). Audited `admin.billing.plan.updated` |
 | `POST /v1/admin/billing/plans/:id/price` | `{ monthlyPriceCents }`: new Stripe price, the old one retired but kept by its subscribers; answers `{ plan, subscribersOnRetiredPrices, portalSync: "done" \| "manual" }`. Audited `admin.billing.plan.price_changed` |
 | `POST /v1/admin/billing/plans/:id/archive` / `unarchive` | archived plans cannot be chosen by new subscribers but keep serving theirs; the default plan cannot be archived (`422`). Audited `admin.billing.plan.archived` / `unarchived`. There is no delete |
+| `GET /v1/admin/announcements?status`, `GET .../announcements/:id` | service notices to the companies (`draft \| sending \| sent \| failed`) with `counts: { recipients, sent, failed, pending }`; the detail adds `audienceSize: { companies, emails }` for a draft and up to 100 `failures` (company, e-mail, attempts, provider error) |
+| `POST /v1/admin/announcements`, `PATCH .../:id` | `{ subject, body, audience: "all_active" \| "plan" \| "tenants", planKeys?, tenantIds?, recipientRoles?: "owners" \| "owners_admins", includeSuspended? }` (optional `Idempotency-Key` on create); only drafts change (`409` after sending). Audited `admin.announcement.created` / `updated` (the body is never audited) |
+| `POST /v1/admin/announcements/:id/preview` | `{ subject, html, text }` exactly as sent; sends nothing |
+| `POST /v1/admin/announcements/:id/test` | sends it (subject `[TESTE] `) only to the calling admin's own e-mail; no delivery is recorded. Audited `admin.announcement.test_sent` |
+| `POST /v1/admin/announcements/:id/send` | `{ expectedRecipients }` (the e-mails the admin confirmed; `409` when the audience changed since): records one pending delivery per address and answers at once with status `sending`; a second call changes nothing (`Idempotent-Replayed: true`). Audited `admin.announcement.send_started` |
 
 Plan writes call Stripe first (idempotent), then write the plan, its prices and the audit entry in **one transaction**; if the insert fails after Stripe succeeded, the Stripe ids are logged loudly
 (the orphaned product/price is harmless and can be adopted with `stripePriceId`). See [Billing](#billing-stripe-plans-in-the-database-subscription--revenue-fee) for what each edit means for subscribers.
+
+**Announcements** (tables `announcements` and `announcement_deliveries`, platform-level: only the system scope reads or writes them, nothing is ever deleted). The audience
+is resolved once, when sending: owners (or owners and admins) with an e-mail of every active company, of the companies whose effective plan is in `planKeys`, or of the
+companies in `tenantIds`; suspended companies are excluded unless `includeSuspended` (never for "all active"); an address shared by several companies gets **one** e-mail
+(`unique (announcement_id, email)`). A background dispatcher in every API process (started at boot, so a send interrupted by a restart resumes; replicas share the work
+with `FOR UPDATE SKIP LOCKED` and a 5-minute claim) sends 10 e-mails, pauses 2 s, and so on; a failed address is retried after 10 minutes, up to 3 attempts, then listed
+as failed. The announcement ends `sent` (some deliveries may have failed) or `failed` (none went out). Delivery is at-least-once only across a crash between the
+provider accepting a message and the row being updated. The body is plain text with a few markdown-lite rules (paragraphs, `- ` bullets, `# ` headings, `**bold**`,
+bare http(s) links), escaped first; every e-mail ends with "Você recebe este aviso por ser responsável por uma loja na Ponteguai." (service notices: no unsubscribe link).
 
 Gaps, on purpose: **Stripe webhook failures are not listed**, because the platform only records the events it processed (`webhook_events`), not the ones that failed. Fee periods have no
 `failed` status either, hence `overdue`.

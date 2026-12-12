@@ -455,3 +455,41 @@ export const auditLogs = pgTable('audit_logs', {
   ip: text('ip'),
   userAgent: text('user_agent'),
 });
+
+// Platform-level service notices e-mailed by platform admins (system scope only). Constraints and RLS live in the migration.
+export const announcements = pgTable('announcements', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  subject: text('subject').notNull(),
+  body: text('body').notNull(),
+  audience: text('audience').notNull(),
+  planKeys: text('plan_keys').array().notNull().default([]),
+  tenantIds: uuid('tenant_ids').array().notNull().default([]),
+  recipientRoles: text('recipient_roles').notNull().default('owners'),
+  includeSuspended: boolean('include_suspended').notNull().default(false),
+  status: text('status').notNull().default('draft'),
+  createdBy: text('created_by').notNull(),
+  sendRequestedBy: text('send_requested_by'),
+  sendRequestedAt: timestamp('send_requested_at', { withTimezone: true, mode: 'date' }),
+  sentAt: timestamp('sent_at', { withTimezone: true, mode: 'date' }),
+  recipientsCount: integer('recipients_count').notNull().default(0),
+  sentCount: integer('sent_count').notNull().default(0),
+  failedCount: integer('failed_count').notNull().default(0),
+  createdAt: createdAt(),
+  updatedAt: updatedAt(),
+});
+
+// One row per (announcement, e-mail): what makes a send resumable and never repeated.
+export const announcementDeliveries = pgTable('announcement_deliveries', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  announcementId: uuid('announcement_id').notNull(),
+  tenantId: uuid('tenant_id').notNull(),
+  userId: uuid('user_id'),
+  email: text('email').notNull(),
+  status: text('status').notNull().default('pending'),
+  attempts: integer('attempts').notNull().default(0),
+  lockedUntil: timestamp('locked_until', { withTimezone: true, mode: 'date' }),
+  error: text('error'),
+  sentAt: timestamp('sent_at', { withTimezone: true, mode: 'date' }),
+  createdAt: createdAt(),
+  updatedAt: updatedAt(),
+});

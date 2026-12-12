@@ -149,6 +149,58 @@ export function renderStaffAlert(input: {
   };
 }
 
+/** Last line of every announcement: why a store owner gets a service notice (no unsubscribe: it is not marketing). */
+export const ANNOUNCEMENT_FOOTER = 'Você recebe este aviso por ser responsável por uma loja na Ponteguai.';
+
+const URL_IN_TEXT = /https?:\/\/[^\s<>"']+/g;
+
+/** Escapes a line, then turns `**bold**` into <strong> and bare http(s) URLs into links. */
+function inlineMarkdown(line: string): string {
+  const emphasis = (part: string) => escapeHtml(part).replace(/\*\*([^*\n]+?)\*\*/g, '<strong>$1</strong>');
+  let html = '';
+  let last = 0;
+  for (const match of line.matchAll(URL_IN_TEXT)) {
+    // Sentence punctuation right after a URL is not part of it
+    const raw = match[0].replace(/[.,;:!?)]+$/, '');
+    const start = match.index;
+    html += emphasis(line.slice(last, start));
+    const url = safeUrl(raw);
+    html += url ? `<a href="${escapeHtml(url)}" style="color:#0b5fff">${escapeHtml(raw)}</a>` : escapeHtml(raw);
+    last = start + raw.length;
+  }
+  return html + emphasis(line.slice(last));
+}
+
+/**
+ * "Markdown-lite" to e-mail HTML: blank lines separate paragraphs, a block whose lines all start with `- ` or `* ` is a
+ * bullet list, a one-line block starting with `#` is a heading, `**text**` is bold and bare http(s) URLs become links.
+ * Everything else is plain text: the input is escaped first, so no HTML written by the author ever reaches the e-mail.
+ */
+export function markdownLiteToHtml(body: string): string {
+  const blocks = body.replace(/\r\n?/g, '\n').split(/\n\s*\n/).map((block) => block.trim()).filter(Boolean);
+  return blocks
+    .map((block) => {
+      const lines = block.split('\n').map((line) => line.trim());
+      if (lines.every((line) => /^[-*]\s+/.test(line))) {
+        return `<ul style="padding-left:20px;margin:0 0 16px">${lines.map((line) => `<li>${inlineMarkdown(line.replace(/^[-*]\s+/, ''))}</li>`).join('')}</ul>`;
+      }
+      if (lines.length === 1 && /^#{1,3}\s+/.test(lines[0]!)) return `<h2 style="margin:0 0 12px;font-size:17px">${inlineMarkdown(lines[0]!.replace(/^#{1,3}\s+/, ''))}</h2>`;
+      return `<p style="margin:0 0 16px">${lines.map(inlineMarkdown).join('<br>')}</p>`;
+    })
+    .join('');
+}
+
+/** A platform announcement (maintenance, new prices) to a store's owners. `test` prefixes the subject with `[TESTE] `. */
+export function renderAnnouncement(input: { subject: string; body: string; test?: boolean }): RenderedEmail {
+  const subject = subjectFor(input.subject, input.test);
+  const text = input.body.replace(/\r\n?/g, '\n').trim();
+  return {
+    subject,
+    html: layout(singleLine(input.subject), `${markdownLiteToHtml(text)}<p style="margin:24px 0 0;padding-top:12px;border-top:1px solid #e4e7eb;color:#52606d;font-size:13px">${escapeHtml(ANNOUNCEMENT_FOOTER)}</p>`),
+    text: `${text}\n\n--\n${ANNOUNCEMENT_FOOTER}`,
+  };
+}
+
 export type ShipmentEmailEvent = 'shipped' | 'delivered' | 'problem';
 
 export interface ShipmentEmailInput {
