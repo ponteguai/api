@@ -38,7 +38,7 @@ export default tseslint.config(
   {
     // Tests build partial fakes and parse untyped JSON on purpose; node:test registers top-level test()/describe() calls
     // itself, so their returned promises are never meant to be awaited.
-    files: ['**/*.test.ts', '**/testing/**'],
+    files: ['**/*.test.ts', '**/testing/**', 'evals/**/*.ts'],
     rules: {
       '@typescript-eslint/no-floating-promises': 'off',
       '@typescript-eslint/no-explicit-any': 'off',

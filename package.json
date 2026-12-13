@@ -18,6 +18,8 @@
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",
     "test:coverage": "node scripts/coverage.mjs",
+    "test:evals": "node --env-file-if-exists=.env --import tsx --test --test-concurrency=1 --test-timeout=900000 \"evals/**/*.eval.ts\"",
+    "evals:typecheck": "tsc --noEmit -p evals",
     "db:migrate": "tsx src/shared/infrastructure/persistence/migrate.ts",
     "kek:rewrap": "tsx src/cli/kek-rewrap.ts",
     "credentials:backfill-mode": "tsx src/cli/credentials-backfill-mode.ts",

@@ -53,10 +53,11 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck
       - run: pnpm lint
-      - name: The e2e project type-checks and lints
+      - name: The e2e and evals projects type-check, and the e2e project lints
         run: |
           pnpm e2e:typecheck
           pnpm e2e:lint
+          pnpm evals:typecheck
       - name: The committed OpenAPI files match the code
         run: pnpm openapi:check
       - name: Unit tests with coverage
