@@ -1,10 +1,11 @@
-import { Body, Controller, Get, Inject, Param, Patch, Post, Query, Res, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, Inject, Param, Patch, Post, Query, Res, UseGuards } from '@nestjs/common';
 import type { Response } from 'express';
 import { z } from 'zod';
 import { sendPage } from '../../../shared/infrastructure/http/paginated';
 import { parseInput } from '../../../shared/infrastructure/http/parse-input';
 import { Permission, TenantId } from '../../identity/infrastructure/auth-context';
 import { TenantAccessGuard } from '../../identity/infrastructure/auth.guards';
+import { ExportCustomerData, EraseCustomerData } from '../application/privacy-use-cases';
 import { CreateCustomer, GetCustomer, ListCustomers, UpdateCustomer } from '../application/use-cases';
 
 export const createCustomerBody = z
@@ -25,6 +26,8 @@ export const updateCustomerBody = z
   })
   .strict();
 
+export const eraseCustomerBody = z.object({ confirmName: z.string() }).strict();
+
 export const listQuery = z.object({
   limit: z.coerce.number().int().optional(),
   offset: z.coerce.number().int().optional(),
@@ -39,6 +42,8 @@ export class CustomersController {
     @Inject(ListCustomers) private readonly listCustomers: ListCustomers,
     @Inject(GetCustomer) private readonly getCustomer: GetCustomer,
     @Inject(UpdateCustomer) private readonly updateCustomer: UpdateCustomer,
+    @Inject(ExportCustomerData) private readonly exportData: ExportCustomerData,
+    @Inject(EraseCustomerData) private readonly eraseData: EraseCustomerData,
   ) {}
 
   @Post()
@@ -61,5 +66,23 @@ export class CustomersController {
   @Permission('customers:write')
   update(@TenantId() tenantId: string, @Param('customerId') customerId: string, @Body() body: unknown) {
     return this.updateCustomer.execute(tenantId, customerId, parseInput(updateCustomerBody, body));
+  }
+
+  /** LGPD: everything held about the customer, as a downloadable JSON file. */
+  @Get(':customerId/export')
+  @Permission('privacy:manage')
+  async export(@TenantId() tenantId: string, @Param('customerId') customerId: string, @Res({ passthrough: true }) response: Response) {
+    const data = await this.exportData.execute(tenantId, customerId);
+    response.setHeader('Cache-Control', 'no-store');
+    response.setHeader('Content-Disposition', `attachment; filename="dados-cliente-${customerId.slice(0, 8)}.json"`);
+    return data;
+  }
+
+  /** LGPD: erases the customer's personal data (irreversible). The orders stay, anonymized. */
+  @Post(':customerId/erase')
+  @HttpCode(200)
+  @Permission('privacy:manage')
+  erase(@TenantId() tenantId: string, @Param('customerId') customerId: string, @Body() body: unknown) {
+    return this.eraseData.execute(tenantId, customerId, parseInput(eraseCustomerBody, body).confirmName);
   }
 }

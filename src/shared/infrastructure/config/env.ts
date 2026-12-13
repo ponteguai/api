@@ -113,6 +113,24 @@ const schema = z
     // Retry delay: base * 2^(attempt-1), capped, with jitter.
     AI_JOB_BACKOFF_BASE_MS: z.coerce.number().int().min(100).max(600_000).default(5_000),
     AI_JOB_BACKOFF_MAX_MS: z.coerce.number().int().min(1_000).max(3_600_000).default(600_000),
+    // Platform alerts by e-mail (comma separated; empty = no alerts): the health monitor checks the platform every
+    // HEALTH_MONITOR_INTERVAL_SECONDS and writes when something stays wrong (AI queue backed up, AI jobs dead, an
+    // integration failing, the MCP server unreachable) and again when it recovers. ALERT_QUEUE_BACKLOG_SECONDS is how long
+    // a due AI job may wait before the queue counts as backed up; a problem that lasts is repeated every ALERT_REMINDER_HOURS.
+    PLATFORM_ALERT_EMAILS: z
+      .string()
+      .optional()
+      .transform((value, ctx) => {
+        const emails = (value ?? '').split(',').map((entry) => entry.trim()).filter(Boolean);
+        if (emails.some((email) => !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))) {
+          ctx.addIssue({ code: 'custom', message: 'PLATFORM_ALERT_EMAILS must be a comma separated list of e-mail addresses' });
+          return z.NEVER;
+        }
+        return emails;
+      }),
+    HEALTH_MONITOR_INTERVAL_SECONDS: z.coerce.number().int().min(30).max(3_600).default(300),
+    ALERT_QUEUE_BACKLOG_SECONDS: z.coerce.number().int().min(60).max(3_600).default(300),
+    ALERT_REMINDER_HOURS: z.coerce.number().int().min(1).max(168).default(6),
     // Transactional e-mail. Providers are tried in EMAIL_PROVIDERS order (default: brevo, mailjet, resend, sendpulse, smtp);
     // those without credentials are skipped.
     EMAIL_FROM: z.string().email().optional(),

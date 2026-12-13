@@ -1,4 +1,6 @@
-import { Logger, Module } from '@nestjs/common';
+import { Inject, Logger, Module, type BeforeApplicationShutdown, type OnApplicationBootstrap } from '@nestjs/common';
+import { EMAIL_SENDER, type EmailSender } from '../../shared/application/email-sender.port';
+import { renderStaffAlert } from '../../shared/domain/email-templates';
 import { INTEGRATION_STATUS, type IntegrationStatusRecorder } from '../../shared/application/integration-status.port';
 import { TENANT_TRANSACTION_RUNNER, type TenantTransactionRunner } from '../../shared/application/tenant-transaction-runner.port';
 import { ENV, type Env } from '../../shared/infrastructure/config/env';
@@ -59,6 +61,7 @@ import {
   type PlatformHealthSources,
 } from './application/admin-health';
 import { AdminHealthController } from './infrastructure/admin-health.controller';
+import { HealthMonitor } from './application/health-monitor';
 import { ADMIN_INSIGHTS_READER, GetAdminAiUsage, ListAdminChannels, type AdminInsightsReader } from './application/admin-insights';
 import { AdminInsightsController } from './infrastructure/admin-insights.controller';
 import { AdminPlansController } from './infrastructure/admin-plans.controller';
@@ -76,6 +79,9 @@ type Runner = TenantTransactionRunner;
 const logger = new Logger('AdminBilling');
 const log = (message: string) => logger.error(message);
 const deletionLogger = new Logger('TenantDeletion');
+const monitorLogger = new Logger('HealthMonitor');
+
+const HEALTH_MONITOR = Symbol('HealthMonitor');
 
 @Module({
   imports: [IdentityModule, EntitlementsModule, PaymentsModule, AnnouncementsModule, BillingModule, AssistantModule, DomainsModule],
@@ -182,10 +188,44 @@ const deletionLogger = new Logger('TenantDeletion');
     { provide: INTEGRATION_PROBES, inject: [ENV], useFactory: (env: Env): IntegrationProbes => createIntegrationProbes(env, fetch) },
     {
       provide: GetPlatformHealth,
-      inject: [TENANT_TRANSACTION_RUNNER, HEALTH_SIGNALS_READER, PLATFORM_HEALTH_SOURCES, INTEGRATION_STATUS],
-      useFactory: (r: Runner, reader: HealthSignalsReader, sources: PlatformHealthSources, status: IntegrationStatusRecorder) => new GetPlatformHealth(r, reader, sources, status),
+      inject: [TENANT_TRANSACTION_RUNNER, HEALTH_SIGNALS_READER, PLATFORM_HEALTH_SOURCES, INTEGRATION_STATUS, ENV],
+      useFactory: (r: Runner, reader: HealthSignalsReader, sources: PlatformHealthSources, status: IntegrationStatusRecorder, env: Env) =>
+        new GetPlatformHealth(r, reader, sources, status, undefined, env.ALERT_QUEUE_BACKLOG_SECONDS),
+    },
+    // Only runs when someone is listed to receive the alerts
+    {
+      provide: HEALTH_MONITOR,
+      inject: [GetPlatformHealth, EMAIL_SENDER, ENV],
+      useFactory: (health: GetPlatformHealth, sender: EmailSender, env: Env): HealthMonitor | null => {
+        const recipients = env.PLATFORM_ALERT_EMAILS;
+        if (recipients.length === 0) return null;
+        const actionUrl = env.APP_URL ? `${env.APP_URL}/admin/health` : null;
+        return new HealthMonitor({
+          health,
+          reminderMs: env.ALERT_REMINDER_HOURS * 60 * 60_000,
+          log: (message, error) => monitorLogger.error(error instanceof Error ? `${message}: ${error.message}` : message),
+          send: async (alert) => {
+            const email = renderStaffAlert({ title: alert.title, lines: alert.lines, actionUrl, actionLabel: 'Abrir a saúde da plataforma' });
+            const result = await sender.send({ to: recipients, ...email });
+            if (!result.success) monitorLogger.error(`platform alert not delivered: ${result.error ?? 'unknown error'}`);
+          },
+        });
+      },
     },
     { provide: CheckIntegration, inject: [INTEGRATION_PROBES, INTEGRATION_STATUS], useFactory: (probes: IntegrationProbes, status: IntegrationStatusRecorder) => new CheckIntegration(probes, status) },
   ],
 })
-export class AdminModule {}
+export class AdminModule implements OnApplicationBootstrap, BeforeApplicationShutdown {
+  constructor(
+    @Inject(HEALTH_MONITOR) private readonly monitor: HealthMonitor | null,
+    @Inject(ENV) private readonly env: Env,
+  ) {}
+
+  onApplicationBootstrap(): void {
+    this.monitor?.start(this.env.HEALTH_MONITOR_INTERVAL_SECONDS * 1000);
+  }
+
+  beforeApplicationShutdown(): void {
+    this.monitor?.stop();
+  }
+}

@@ -8,6 +8,8 @@ import { CreateProduct, GetCatalogFacets, GetProduct, ListProducts, UpdateProduc
 import { DrizzleProductRepository } from '../../../modules/catalog/infrastructure/drizzle-product.repository';
 import { CreateCustomer, GetCustomer, ListCustomers, UpdateCustomer } from '../../../modules/customers/application/use-cases';
 import { DrizzleCustomerRepository } from '../../../modules/customers/infrastructure/drizzle-customer.repository';
+import { DrizzleCustomerPrivacyRepository } from '../../../modules/customers/infrastructure/drizzle-customer-privacy.repository';
+import { EraseCustomerData, ExportCustomerData } from '../../../modules/customers/application/privacy-use-cases';
 import { ResolvePublicCors } from '../../../modules/domains/application/cors-use-cases';
 import { DrizzleSummaryReader } from '../../../modules/dashboard/infrastructure/drizzle-summary.reader';
 import { GetPublicStore } from '../../../modules/storefront/application/use-cases';
@@ -1590,6 +1592,69 @@ describe('database: RLS and repositories', { skip: url ? false : 'TEST_DATABASE_
       await new UpdateAgent(db, inactive.agents).execute(inactive.tenant.id, inactive.agent!.id, { active: false });
       await inactive.deliver(inactive.inbound(PHONE, 'oi'));
       assert.equal(inactive.llm.requests.length, 0);
+    });
+
+    it('exports and erases the personal data of a customer (LGPD), keeping the orders anonymized', async () => {
+      const ctx = await setup({ withAgent: false });
+      const store = ctx.store;
+      const customerRepo = new DrizzleCustomerRepository(db);
+      const customer = await createCustomer(ctx.tenant.id);
+      await new UpdateCustomer(db, customerRepo).execute(ctx.tenant.id, customer.id, { name: 'Maria Souza', phone: '+55 (45) 99999-0001', email: 'maria@example.com' });
+      const other = await createCustomer(ctx.tenant.id);
+
+      // Conversations with the customer's number (other formatting) and with somebody else
+      await ctx.deliver(ctx.inbound(PHONE, 'Oi, sou a Maria'));
+      await ctx.deliver(ctx.inbound('5545999990002', 'Outra pessoa'));
+      await db.run(ctx.tenant.id, () =>
+        db.tx.insert(schema.orderRequests).values({ tenantId: ctx.tenant.id, storeId: store.id, contactPhone: PHONE, contactName: 'Maria', items: [{ description: 'Capinha', quantity: 2 }], notes: 'urgente' }),
+      );
+
+      const address = { recipientName: 'Maria Souza', postalCode: '01310-100', street: 'Av. Paulista', number: '1000', complement: null, neighborhood: 'Bela Vista', city: 'São Paulo', state: 'sp' };
+      const item = [{ description: 'Lote', quantity: 1, unitPriceCents: 1_000 }];
+      const paid = await new CreateOrder(db, orders(), new DrizzleOrderingCatalog(db)).execute(ctx.tenant.id, { storeId: store.id, customerId: customer.id, items: item, shippingAddress: address, notes: 'Portão azul' });
+      await new MarkOrderPaid(db, orders()).execute(ctx.tenant.id, paid.id);
+      const detail = await new GetOrder(db, orders()).execute(ctx.tenant.id, paid.id);
+      await new AddShipment(db, orders()).execute(ctx.tenant.id, paid.id, { items: [{ orderItemId: detail.items[0]!.id, quantity: 1 }], contactName: 'Maria Souza', contactPhone: '+55 45 99999-0001', notes: 'Deixar com o porteiro' });
+      const othersOrder = await createOrder.run(ctx.tenant.id, { storeId: store.id, customerId: other.id, items: item, shippingAddress: address });
+
+      const privacy = new DrizzleCustomerPrivacyRepository(db);
+      const exporter = new ExportCustomerData(db, customerRepo, privacy);
+      const eraser = new EraseCustomerData(db, customerRepo, privacy);
+
+      const data = await exporter.execute(ctx.tenant.id, customer.id);
+      assert.deepEqual([data.customer.name, data.customer.email], ['Maria Souza', 'maria@example.com']);
+      assert.deepEqual(data.orders.map((order) => [order.id, order.notes, (order.shippingAddress as { city: string }).city]), [[paid.id, 'Portão azul', 'São Paulo']]);
+      assert.equal(data.orders[0]!.shipments[0]!.contactPhone, '+55 45 99999-0001');
+      assert.deepEqual(data.conversations.map((conversation) => conversation.messages.map((message) => message.text)), [['Oi, sou a Maria']], 'only the conversation with this number');
+      assert.deepEqual(data.orderRequests.map((request) => request.notes), ['urgente']);
+
+      await assert.rejects(eraser.execute(ctx.tenant.id, customer.id, 'Maria Souza'), BusinessRuleError, 'an order is still in progress');
+      // Delivering the only shipment completes the order
+      const shipment = (await new GetOrder(db, orders()).execute(ctx.tenant.id, paid.id)).shipments[0]!;
+      const updateShipment = new UpdateShipment(db, orders());
+      await updateShipment.execute(ctx.tenant.id, paid.id, shipment.id, { status: 'posted', carrier: 'Correios', trackingCode: 'BR123456789BR', force: true });
+      await updateShipment.execute(ctx.tenant.id, paid.id, shipment.id, { status: 'delivered' });
+      assert.equal((await new GetOrder(db, orders()).execute(ctx.tenant.id, paid.id)).status, 'completed');
+      await assert.rejects(eraser.execute(ctx.tenant.id, customer.id, 'Maria'), ValidationError, 'the exact name is required');
+
+      const result = await eraser.execute(ctx.tenant.id, customer.id, 'Maria Souza');
+      assert.deepEqual(result.erased, { orders: 1, shipments: 1, orderRequests: 1, conversations: 1, messages: 1 });
+
+      const after = await new GetCustomer(db, customerRepo).execute(ctx.tenant.id, customer.id);
+      assert.deepEqual([after.name, after.phone, after.email, after.erasedAt !== null], ['Cliente removido', null, null, true]);
+      const kept = await new GetOrder(db, orders()).execute(ctx.tenant.id, paid.id);
+      assert.deepEqual([kept.totalCents, kept.shippingAddress, kept.notes], [1_000, null, null], 'the sale stays, the person goes');
+      assert.deepEqual([kept.shipments[0]!.contactName, kept.shipments[0]!.contactPhone, kept.shipments[0]!.notes], [null, null, null]);
+      assert.equal(await ctx.conversationOf(PHONE), undefined);
+      assert.ok(await ctx.conversationOf('5545999990002'), "somebody else's conversation is untouched");
+      const [request] = await db.run(ctx.tenant.id, () => db.tx.select().from(schema.orderRequests));
+      assert.deepEqual([request!.contactName, request!.notes], [null, null]);
+      assert.equal((await new GetOrder(db, orders()).execute(ctx.tenant.id, othersOrder.id)).shippingAddress?.city, 'São Paulo', "another customer's order is untouched");
+
+      await assert.rejects(eraser.execute(ctx.tenant.id, customer.id, 'Cliente removido'), BusinessRuleError, 'only once');
+      await assert.rejects(exporter.execute(ctx.tenant.id, customer.id), BusinessRuleError, 'nothing left to export');
+      await assert.rejects(new UpdateCustomer(db, customerRepo).execute(ctx.tenant.id, customer.id, { name: 'Outra' }), BusinessRuleError, 'read-only');
+      assert.equal(await db.run(ctx.tenant.id, () => customerRepo.findByContact({ email: 'maria@example.com', phone: '+55 45 99999-0001' })), null, 'not found by the old contact data');
     });
 
     it('turns custom requests into real orders only after staff price and approve them', async () => {

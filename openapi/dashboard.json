@@ -4446,6 +4446,131 @@
         ]
       }
     },
+    "/v1/customers/{customerId}/erase": {
+      "post": {
+        "operationId": "eraseCustomerData",
+        "tags": [
+          "Customers"
+        ],
+        "summary": "Erase the personal data of a customer (LGPD, irreversible)",
+        "description": "The customer's buyer asked to be forgotten (LGPD art. 18, VI). `confirmName` must be the customer's exact name (400 otherwise). Refused with `422` while the customer has orders in progress (waiting for payment or being fulfilled) or when the data was already erased. Orders and payments are **kept**, anonymized, for the company's fiscal and legal obligations: the customer becomes \"Cliente removido\" (no phone, no e-mail, `erasedAt` set, read-only), and the delivery address, order notes, shipment contact and notes, manual shipment timeline notes and the order tracking link are cleared; the WhatsApp conversations with the number (all messages and queued AI turns) are deleted and the custom order requests lose the name, phone and notes. One transaction, audited (`customer.erased`, counts only). Data held by third parties (the payment gateway, WhatsApp itself, e-mail providers) is not touched.\n\nNeeds `privacy:manage` (owner, admin).",
+        "parameters": [
+          {
+            "name": "customerId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "confirmName": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "confirmName"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomerErasure"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidInput"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "security": [
+          {
+            "clerkBearer": [],
+            "tenantHeader": []
+          }
+        ],
+        "x-required-permission": "privacy:manage",
+        "x-permission-granted-to": "owner, admin"
+      }
+    },
+    "/v1/customers/{customerId}/export": {
+      "get": {
+        "operationId": "exportCustomerData",
+        "tags": [
+          "Customers"
+        ],
+        "summary": "Export everything held about a customer (LGPD)",
+        "description": "A JSON file (`Content-Disposition: attachment`, never cached) with the customer, every order (items, delivery address, notes, shipments with their buyer-visible events, payments, refunds), the custom order requests and the WhatsApp conversations with the customer's number (matched by the last 10 digits of the phone) with every message. Meant to be handed to the data subject on request (LGPD art. 18, II). Audited (`customer.exported`, counts only, never the data). `422` for a customer whose data was already erased.\n\nNeeds `privacy:manage` (owner, admin).",
+        "parameters": [
+          {
+            "name": "customerId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomerDataExport"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidInput"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "security": [
+          {
+            "clerkBearer": [],
+            "tenantHeader": []
+          }
+        ],
+        "x-required-permission": "privacy:manage",
+        "x-permission-granted-to": "owner, admin"
+      }
+    },
     "/v1/dashboard/summary": {
       "get": {
         "operationId": "getDashboardSummary",
@@ -8956,6 +9081,7 @@
           "phone",
           "email",
           "kind",
+          "erasedAt",
           "createdAt"
         ],
         "properties": {
@@ -8989,9 +9115,443 @@
               "wholesale"
             ]
           },
+          "erasedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "Set once the personal data was erased (LGPD): the customer is then \"Cliente removido\" and read-only"
+          },
           "createdAt": {
             "type": "string",
             "format": "date-time"
+          }
+        }
+      },
+      "CustomerDataExport": {
+        "type": "object",
+        "required": [
+          "generatedAt",
+          "customer",
+          "orders",
+          "orderRequests",
+          "conversations"
+        ],
+        "properties": {
+          "generatedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "customer": {
+            "type": "object",
+            "required": [
+              "id",
+              "name",
+              "phone",
+              "email",
+              "kind",
+              "createdAt"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "name": {
+                "type": "string"
+              },
+              "phone": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "email": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "kind": {
+                "type": "string"
+              },
+              "createdAt": {
+                "type": "string",
+                "format": "date-time"
+              }
+            }
+          },
+          "orders": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "storeId",
+                "status",
+                "isTest",
+                "totalCents",
+                "refundedCents",
+                "notes",
+                "shippingAddress",
+                "createdAt",
+                "paidAt",
+                "items",
+                "shipments",
+                "payments",
+                "refunds"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "storeId": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "status": {
+                  "type": "string"
+                },
+                "isTest": {
+                  "type": "boolean"
+                },
+                "totalCents": {
+                  "type": "integer"
+                },
+                "refundedCents": {
+                  "type": "integer"
+                },
+                "notes": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "shippingAddress": {
+                  "description": "The delivery address as stored, or null"
+                },
+                "createdAt": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "paidAt": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "date-time"
+                },
+                "items": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "description",
+                      "quantity",
+                      "unitPriceCents"
+                    ],
+                    "properties": {
+                      "description": {
+                        "type": "string"
+                      },
+                      "quantity": {
+                        "type": "integer"
+                      },
+                      "unitPriceCents": {
+                        "type": "integer"
+                      }
+                    }
+                  }
+                },
+                "shipments": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "carrier",
+                      "trackingCode",
+                      "status",
+                      "estimatedDeliveryDate",
+                      "contactName",
+                      "contactPhone",
+                      "notes",
+                      "events"
+                    ],
+                    "properties": {
+                      "carrier": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "trackingCode": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "status": {
+                        "type": "string"
+                      },
+                      "estimatedDeliveryDate": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "contactName": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "contactPhone": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "notes": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "events": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "required": [
+                            "occurredAt",
+                            "status",
+                            "description",
+                            "location"
+                          ],
+                          "properties": {
+                            "occurredAt": {
+                              "type": "string",
+                              "format": "date-time"
+                            },
+                            "status": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "description": {
+                              "type": "string"
+                            },
+                            "location": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                },
+                "payments": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "provider",
+                      "status",
+                      "amountCents",
+                      "createdAt"
+                    ],
+                    "properties": {
+                      "provider": {
+                        "type": "string"
+                      },
+                      "status": {
+                        "type": "string"
+                      },
+                      "amountCents": {
+                        "type": "integer"
+                      },
+                      "createdAt": {
+                        "type": "string",
+                        "format": "date-time"
+                      }
+                    }
+                  }
+                },
+                "refunds": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "status",
+                      "amountCents",
+                      "reason",
+                      "createdAt"
+                    ],
+                    "properties": {
+                      "status": {
+                        "type": "string"
+                      },
+                      "amountCents": {
+                        "type": "integer"
+                      },
+                      "reason": {
+                        "type": "string"
+                      },
+                      "createdAt": {
+                        "type": "string",
+                        "format": "date-time"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "orderRequests": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "createdAt",
+                "status",
+                "contactName",
+                "items",
+                "notes"
+              ],
+              "properties": {
+                "createdAt": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "status": {
+                  "type": "string"
+                },
+                "contactName": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "items": {
+                  "description": "The requested items as typed"
+                },
+                "notes": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              }
+            }
+          },
+          "conversations": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "startedAt",
+                "contactName",
+                "messages"
+              ],
+              "properties": {
+                "startedAt": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "contactName": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "messages": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "at",
+                      "direction",
+                      "sender",
+                      "text"
+                    ],
+                    "properties": {
+                      "at": {
+                        "type": "string",
+                        "format": "date-time"
+                      },
+                      "direction": {
+                        "type": "string",
+                        "enum": [
+                          "in",
+                          "out"
+                        ]
+                      },
+                      "sender": {
+                        "type": "string",
+                        "enum": [
+                          "contact",
+                          "agent",
+                          "staff"
+                        ]
+                      },
+                      "text": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "CustomerErasure": {
+        "type": "object",
+        "required": [
+          "customerId",
+          "erasedAt",
+          "erased"
+        ],
+        "properties": {
+          "customerId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "erasedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "erased": {
+            "type": "object",
+            "required": [
+              "orders",
+              "shipments",
+              "orderRequests",
+              "conversations",
+              "messages"
+            ],
+            "properties": {
+              "orders": {
+                "type": "integer"
+              },
+              "shipments": {
+                "type": "integer"
+              },
+              "orderRequests": {
+                "type": "integer"
+              },
+              "conversations": {
+                "type": "integer"
+              },
+              "messages": {
+                "type": "integer"
+              }
+            }
           }
         }
       },

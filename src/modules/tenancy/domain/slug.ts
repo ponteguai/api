@@ -4,8 +4,8 @@ import { ValidationError } from '../../../shared/domain/errors';
 export const RESERVED_SLUGS: ReadonlySet<string> = new Set([
   'about', 'account', 'admin', 'api', 'app', 'assets', 'auth', 'billing', 'blog', 'cart', 'cdn',
   'checkout', 'dashboard', 'docs', 'health', 'help', 'internal', 'login', 'logout', 'mail', 'manual', 'mcp',
-  'metrics', 'oauth', 'openapi', 'pricing', 'privacy', 'public', 'reference', 'register', 'settings', 'signup', 'static',
-  'status', 'support', 'terms', 'webhook', 'webhooks', 'www', '_next',
+  'metrics', 'oauth', 'openapi', 'pricing', 'privacidade', 'privacy', 'public', 'reference', 'register', 'settings', 'signup', 'static',
+  'status', 'support', 'termos', 'terms', 'webhook', 'webhooks', 'www', '_next',
 ]);
 
 const SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{1,38})[a-z0-9]$/;

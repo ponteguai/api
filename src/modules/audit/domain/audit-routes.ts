@@ -25,6 +25,7 @@ export const AUDITED_ROUTES: Record<string, readonly AuditAction[]> = {
   'PATCH /v1/products/{productId}': [A.productUpdated],
   'POST /v1/customers': [A.customerCreated],
   'PATCH /v1/customers/{customerId}': [A.customerUpdated],
+  'POST /v1/customers/{customerId}/erase': [A.customerErased],
 
   'POST /v1/orders': [A.orderCreated],
   'PATCH /v1/orders/{orderId}': [A.orderUpdated],

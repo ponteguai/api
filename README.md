@@ -152,6 +152,7 @@ limited to http(s), and all dynamic text is HTML-escaped.
 | `stores:manage`, `payments:manage`, `billing:manage`, `team:manage`, `channels:manage` | yes | yes | no | no |
 | **`orders:refund`** (`POST /orders/:id/refunds`) | yes | yes | no | no |
 | **`audit:read`** (`GET /audit-logs`, `/audit-logs/export`) | yes | yes | no | no |
+| **`privacy:manage`** (`GET /customers/:id/export`, `POST /customers/:id/erase`: LGPD per customer) | yes | yes | no | no |
 | **`ai_access:manage`** (`GET/PATCH /tenants/:id/ai-access`: lets AI clients act for the company) | yes | no | no | no |
 | `platform_admin` (`/v1/admin/*`) | not a role: a Clerk user with `publicMetadata.role = "admin"` ([Platform admin](#platform-admin-back-office-api)), outside any tenant | | | |
 
@@ -948,8 +949,19 @@ Gaps, on purpose: **Stripe webhook failures are not listed**, because the platfo
 - Database and Redis come from the readiness probes on every call, migrations are compared with the files of this build, and the public MCP server is asked at
   `MCP_HEALTH_URL` (default `http://mcp:3100/health`, the compose service; `off` to skip) at most every 30 s; its `version` is shown when its `/health` reports one.
 - `status`: `down` when the database is unreachable or migrations are pending; `degraded` when Redis or the MCP server is unreachable, an integration is `failing`, the health
-  queries failed or AI jobs died in the last 24 h; otherwise `ok`. Configuration is reported as hosts, model ids, provider names and switches, **never secrets**. No paid call
+  queries failed, AI jobs died in the last 24 h or the AI queue is backed up (`ai_queue_backlog`: a queued job was due more than `ALERT_QUEUE_BACKLOG_SECONDS`, default 300, ago and
+  nobody picked it up: the worker is stopped or cannot keep up); otherwise `ok`. Configuration is reported as hosts, model ids, provider names and switches, **never secrets**. No paid call
   is made by this route: the live checks are explicit (`POST .../check/:integration`). Pagar.me is per store (tenant credentials) and is not listed.
+
+**Alerts.** Nobody should have to open that page to learn something is wrong:
+- **Platform alerts (e-mail)**: with `PLATFORM_ALERT_EMAILS` set (comma separated), a **health monitor** in the API process reads the same report every `HEALTH_MONITOR_INTERVAL_SECONDS`
+  (default 300; the first check 30 s after start) and writes to those addresses when a reason **lasts for two checks in a row** (blips are ignored), repeats it every `ALERT_REMINDER_HOURS`
+  (default 6) while it lasts, and writes once more when it is **recovered**. One message groups what is new. State is per process (one API replica is enough; with several each would
+  write). Without `PLATFORM_ALERT_EMAILS` the monitor does not run. It cannot tell you the API itself is down: pair it with an external uptime check (see the infra repository's `docs/monitoring.md`).
+- **WhatsApp channel dropped (e-mail to the store's owners and admins)**: when Evolution reports `close` for a channel that was `connected`, the staff is told which channel lost its
+  connection, what stops working (the agent, and the WhatsApp notices to buyers) and that they must read the QR code again under *Canais*. The pairing steps of a new channel and repeated
+  `close` events are silent.
+- A **dead AI job** already alerts the store's staff (and tells the customer a person will answer); `ai_jobs_dead` and `ai_queue_backlog` are the platform-side view of the same problem.
 
 **Suspension** (`tenants.status`): the dashboard API answers `403 tenant_suspended` (except `GET /billing`), the storefront, the order pages and the custom domains of its stores
 answer 404 (resolution joins the tenant), checkout is blocked, the AI worker does not claim its jobs (they wait and run again when reinstated), buyer e-mails are skipped and nothing about
@@ -989,7 +1001,26 @@ the tenant is suspended. A trigger refuses to delete a `tenants` row in any othe
 row) and the runtime role cannot delete from it. A unit test fails when a table of `schema.ts` has a `tenant_id` and is not in the delete order.
 
 Not built (follow-up): a JSON **export** of a tenant's data before deletion (`GET /v1/admin/tenants/:id/export`); export what the company needs from the dashboard
-(order and audit CSVs) before deleting. **Per-customer** erasure inside a store (a buyer's own LGPD request) is still a manual platform request.
+(order and audit CSVs) before deleting. A buyer's own request is served by the company itself, see [Customer data (LGPD)](#customer-data-lgpd-export-and-erasure).
+
+### Customer data (LGPD): export and erasure
+
+A buyer (a company's customer) can ask the company for a copy of their data or to be forgotten (LGPD art. 18). The company serves it from the dashboard (customer page) with two
+routes, both needing `privacy:manage` (owner, admin) and both audited **without the data** (`customer.exported`, `customer.erased`, counts only):
+
+- `GET /v1/customers/:id/export`: one JSON file (`Content-Disposition: attachment`, `Cache-Control: no-store`) with the customer, every **order** (items, delivery address, notes,
+  shipments with contact and buyer-visible timeline, payments, refunds), the custom **order requests** and the **WhatsApp conversations** with the customer's number with every message.
+  Conversations and requests are matched by the **last 10 digits** of the phone (the rule `findByContact` already uses), so `+55 (45) 99999-0001` finds `5545999990001`; a customer
+  without a phone matches none.
+- `POST /v1/customers/:id/erase` with `{ "confirmName": "<exact customer name>" }`: irreversible, one transaction in the tenant's scope. **Orders and payments stay**, because the
+  company must keep fiscal records, but are anonymized: the customer row becomes `Cliente removido` (no phone, no e-mail, `erasedAt` set, read-only, never matched by contact again);
+  every order of the customer loses its delivery address, notes and **tracking token** (`public_token_hash`, and the sealed copy in `checkout_requests` is deleted, so the order page can
+  no longer be opened); its shipments lose contact name, phone and notes, their manual timeline notes become `Removido (LGPD)` and raw carrier payloads are dropped; the **conversations**
+  with the number are deleted with all their messages and queued AI jobs; the custom requests keep their items but lose name, phone (`removido`) and notes. Refused with `422` while the
+  customer has an order in progress (`pending_payment`, `paid`, `in_fulfillment`: they still need the contact) or when the data was already erased; `400` when `confirmName` does not
+  match. Migration `0010_customer_erasure.sql` adds `customers.erased_at`.
+- **Not touched**: data held by third parties (the payment gateway's records, WhatsApp/Meta, e-mail providers), the audit log (it holds no buyer data: names, phones and e-mails are never
+  stored there) and the company's own backups. Say so to the buyer.
 
 ## Observability
 
@@ -1088,7 +1119,7 @@ registration, with the exact Clerk Dashboard steps printed as hints, no secrets)
   against a real project: run `pnpm run doctor` and one upload from the dashboard against your bucket before go-live. There is no per-plan storage quota;
   images uploaded but never saved are removed by `pnpm storage:sweep` (run it from a cron, see "Supabase Storage setup").
 - Buyer shipment e-mails are at most once (no retry) and have no "out for delivery" step; the order page link is not included (the token is not recoverable).
-- LGPD data export and deletion endpoints for customers (buyers of a store) do not exist yet; a whole company is deleted by the platform admin (see [Tenant deletion](#tenant-deletion-lgpd-erasure-of-a-company)).
+- A buyer's LGPD export and erasure are self-service for the company ([Customer data (LGPD)](#customer-data-lgpd-export-and-erasure)); data the platform's subprocessors hold (gateway, WhatsApp, e-mail providers) and the company's backups are outside it. A whole company is deleted by the platform admin (see [Tenant deletion](#tenant-deletion-lgpd-erasure-of-a-company)).
 - Delivery of AI turns is at-least-once (see the queue notes above): a crash between sending a WhatsApp reply and recording it
   can repeat that reply. Dead jobs need a person (the staff alert says so); there is no dashboard view of the queue yet.
 - Redis (rate limiting) was verified against a fake (the Lua script runs on an in-process Redis implementation), not against a live service: run `pnpm run doctor` against a real one before go-live.

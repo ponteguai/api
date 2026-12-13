@@ -18,10 +18,13 @@ export class DrizzleHealthSignalsReader implements HealthSignalsReader {
   }
 
   // One after the other: the transaction owns a single connection
-  async signals(since: Date): Promise<HealthSignals> {
+  async signals(since: Date, overdueAfterSeconds: number): Promise<HealthSignals> {
     const migrations = await this.rows(sql`select name from migrations.applied`);
     const jobs = await this.rows(sql`select status, count(*)::int as n from ai_jobs where status in ('dead', 'failed') and updated_at >= ${since.toISOString()}::timestamptz group by status`);
     const [retrying] = await this.rows(sql`select count(*)::int as n from ai_jobs where status = 'queued' and last_error is not null`);
+    const [overdue] = await this.rows(sql`
+      select count(*)::int as n, extract(epoch from now() - min(run_after))::int as oldest from ai_jobs
+      where status = 'queued' and run_after < now() - make_interval(secs => ${overdueAfterSeconds}::int)`);
     const [latest] = await this.rows(sql`
       select last_error, updated_at from ai_jobs
       where last_error is not null and status in ('queued', 'failed', 'dead') and updated_at >= ${since.toISOString()}::timestamptz
@@ -37,6 +40,8 @@ export class DrizzleHealthSignalsReader implements HealthSignalsReader {
         dead24h: count('dead'),
         failed24h: count('failed'),
         retrying: num(retrying?.n),
+        overdue: num(overdue?.n),
+        oldestOverdueSeconds: num(overdue?.n) > 0 ? num(overdue?.oldest) : null,
         latestError: message ? { message, at: new Date(latest!.updated_at as string | Date) } : null,
       },
       domainsFailed: num(domains?.n),

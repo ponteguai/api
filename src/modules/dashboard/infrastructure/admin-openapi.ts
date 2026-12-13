@@ -236,7 +236,53 @@ function schemas(): Record<string, Json> {
       effectivePriceCents: int,
       position: int,
     }),
-    Customer: object({ id: uuid, tenantId: uuid, name: text, phone: nullable(text), email: nullable(text), kind: enumOf('retail', 'wholesale'), createdAt: dateTime }),
+    Customer: object({ id: uuid, tenantId: uuid, name: text, phone: nullable(text), email: nullable(text), kind: enumOf('retail', 'wholesale'), erasedAt: { ...nullable(dateTime), description: 'Set once the personal data was erased (LGPD): the customer is then "Cliente removido" and read-only' }, createdAt: dateTime }),
+    CustomerDataExport: object({
+      generatedAt: dateTime,
+      customer: object({ id: uuid, name: text, phone: nullable(text), email: nullable(text), kind: text, createdAt: dateTime }),
+      orders: array(
+        object({
+          id: uuid,
+          storeId: uuid,
+          status: text,
+          isTest: bool,
+          totalCents: int,
+          refundedCents: int,
+          notes: nullable(text),
+          shippingAddress: { description: 'The delivery address as stored, or null' },
+          createdAt: dateTime,
+          paidAt: nullable(dateTime),
+          items: array(object({ description: text, quantity: int, unitPriceCents: int })),
+          shipments: array(
+            object({
+              carrier: nullable(text),
+              trackingCode: nullable(text),
+              status: text,
+              estimatedDeliveryDate: nullable(text),
+              contactName: nullable(text),
+              contactPhone: nullable(text),
+              notes: nullable(text),
+              events: array(object({ occurredAt: dateTime, status: nullable(text), description: text, location: nullable(text) })),
+            }),
+          ),
+          payments: array(object({ provider: text, status: text, amountCents: int, createdAt: dateTime })),
+          refunds: array(object({ status: text, amountCents: int, reason: text, createdAt: dateTime })),
+        }),
+      ),
+      orderRequests: array(object({ createdAt: dateTime, status: text, contactName: nullable(text), items: { description: 'The requested items as typed' }, notes: nullable(text) })),
+      conversations: array(
+        object({
+          startedAt: dateTime,
+          contactName: nullable(text),
+          messages: array(object({ at: dateTime, direction: enumOf('in', 'out'), sender: enumOf('contact', 'agent', 'staff'), text })),
+        }),
+      ),
+    }),
+    CustomerErasure: object({
+      customerId: uuid,
+      erasedAt: dateTime,
+      erased: object({ orders: int, shipments: int, orderRequests: int, conversations: int, messages: int }),
+    }),
     OrderItem: object({ id: uuid, productId: nullable(uuid), description: text, quantity: int, unitPriceCents: int }),
     Shipment: object({
       id: uuid,
@@ -886,6 +932,25 @@ export const ADMIN_OPERATIONS: Record<string, Doc> = {
   'GET /v1/customers': { id: 'listCustomers', tag: 'Customers', summary: 'List customers', query: customersHttp.listQuery, response: list('Customer'), paginated: true },
   'GET /v1/customers/{customerId}': { id: 'getCustomer', tag: 'Customers', summary: 'One customer', response: ref('Customer') },
   'PATCH /v1/customers/{customerId}': { id: 'updateCustomer', tag: 'Customers', summary: 'Update a customer', body: customersHttp.updateCustomerBody, response: ref('Customer') },
+  'GET /v1/customers/{customerId}/export': {
+    id: 'exportCustomerData',
+    tag: 'Customers',
+    summary: 'Export everything held about a customer (LGPD)',
+    description:
+      'A JSON file (`Content-Disposition: attachment`, never cached) with the customer, every order (items, delivery address, notes, shipments with their buyer-visible events, payments, refunds), the custom order requests and the WhatsApp conversations with the customer\'s number (matched by the last 10 digits of the phone) with every message. Meant to be handed to the data subject on request (LGPD art. 18, II). Audited (`customer.exported`, counts only, never the data). `422` for a customer whose data was already erased.',
+    response: ref('CustomerDataExport'),
+    notes: 'Needs `privacy:manage` (owner, admin).',
+  },
+  'POST /v1/customers/{customerId}/erase': {
+    id: 'eraseCustomerData',
+    tag: 'Customers',
+    summary: 'Erase the personal data of a customer (LGPD, irreversible)',
+    description:
+      'The customer\'s buyer asked to be forgotten (LGPD art. 18, VI). `confirmName` must be the customer\'s exact name (400 otherwise). Refused with `422` while the customer has orders in progress (waiting for payment or being fulfilled) or when the data was already erased. Orders and payments are **kept**, anonymized, for the company\'s fiscal and legal obligations: the customer becomes "Cliente removido" (no phone, no e-mail, `erasedAt` set, read-only), and the delivery address, order notes, shipment contact and notes, manual shipment timeline notes and the order tracking link are cleared; the WhatsApp conversations with the number (all messages and queued AI turns) are deleted and the custom order requests lose the name, phone and notes. One transaction, audited (`customer.erased`, counts only). Data held by third parties (the payment gateway, WhatsApp itself, e-mail providers) is not touched.',
+    body: customersHttp.eraseCustomerBody,
+    response: ref('CustomerErasure'),
+    notes: 'Needs `privacy:manage` (owner, admin).',
+  },
 
   'POST /v1/orders': { id: 'createOrder', tag: 'Orders', summary: 'Create an order', body: ordersHttp.createOrderBody, status: 201, response: ref('Order') },
   'GET /v1/orders': { id: 'listOrders', tag: 'Orders', summary: 'List orders, newest first', description: 'Query `test` filters test orders: `all` (default, nothing disappears), `exclude` or `only`; `X-Total-Count` follows the filter.', query: ordersHttp.listQuery, response: list('OrderSummary'), paginated: true },
@@ -1236,6 +1301,7 @@ const PERMISSION_DESCRIPTION: Record<Permission, string> = {
   'team:manage': 'owner, admin',
   'channels:manage': 'owner, admin',
   'audit:read': 'owner, admin',
+  'privacy:manage': 'owner, admin',
   'ai_access:manage': 'owner only',
 };
 

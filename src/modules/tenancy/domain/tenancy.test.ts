@@ -16,7 +16,7 @@ describe('normalizeSlug', () => {
   });
 
   it('rejects reserved slugs', () => {
-    for (const reserved of ['api', 'app', 'admin', 'WEBHOOKS', '_next', 'mcp', 'metrics', 'internal']) {
+    for (const reserved of ['api', 'app', 'admin', 'WEBHOOKS', '_next', 'mcp', 'metrics', 'internal', 'privacidade', 'Termos']) {
       assert.throws(() => normalizeSlug(reserved), ValidationError);
     }
   });

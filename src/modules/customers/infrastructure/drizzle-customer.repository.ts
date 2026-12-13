@@ -35,7 +35,7 @@ export class DrizzleCustomerRepository implements CustomerRepository {
   async update(customer: Customer): Promise<void> {
     await this.db.tx
       .update(schema.customers)
-      .set({ name: customer.name, phone: customer.phone, email: customer.email, kind: customer.kind })
+      .set({ name: customer.name, phone: customer.phone, email: customer.email, kind: customer.kind, erasedAt: customer.erasedAt })
       .where(eq(schema.customers.id, customer.id));
   }
 

@@ -50,6 +50,8 @@ export const customers = pgTable('customers', {
   phone: text('phone'),
   email: text('email'),
   kind: text('kind').notNull().default('retail'),
+  /** Set when the customer's personal data was erased (LGPD): the row stays, anonymized, for the orders that point to it. */
+  erasedAt: timestamp('erased_at', { withTimezone: true, mode: 'date' }),
   createdAt: createdAt(),
 });
 

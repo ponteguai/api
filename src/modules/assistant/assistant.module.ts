@@ -177,9 +177,9 @@ const log = (message: string, error?: unknown) => logger.error(error === undefin
     },
     {
       provide: HandleEvolutionWebhook,
-      inject: [TENANT_TRANSACTION_RUNNER, CHANNEL_REPOSITORY, AGENT_REPOSITORY, CONVERSATION_REPOSITORY, AI_JOB_QUEUE],
-      useFactory: (runner: Runner, channels: ChannelRepository, agents: AgentRepository, conversations: ConversationRepository, queue: AiJobQueue) =>
-        new HandleEvolutionWebhook(runner, channels, agents, conversations, queue),
+      inject: [TENANT_TRANSACTION_RUNNER, CHANNEL_REPOSITORY, AGENT_REPOSITORY, CONVERSATION_REPOSITORY, AI_JOB_QUEUE, STAFF_ALERTS],
+      useFactory: (runner: Runner, channels: ChannelRepository, agents: AgentRepository, conversations: ConversationRepository, queue: AiJobQueue, alerts: StaffAlerts) =>
+        new HandleEvolutionWebhook(runner, channels, agents, conversations, queue, undefined, alerts),
     },
     { provide: CreateAgent, inject: [TENANT_TRANSACTION_RUNNER, AGENT_REPOSITORY, AUDIT_LOGGER, ENTITLEMENT_CHECKER], useFactory: (r: Runner, a: AgentRepository, audit: AuditLogger, entitlements: EntitlementChecker) => new CreateAgent(r, a, undefined, audit, entitlements) },
     { provide: UpdateAgent, inject: [TENANT_TRANSACTION_RUNNER, AGENT_REPOSITORY, AUDIT_LOGGER], useFactory: (r: Runner, a: AgentRepository, audit: AuditLogger) => new UpdateAgent(r, a, undefined, audit) },

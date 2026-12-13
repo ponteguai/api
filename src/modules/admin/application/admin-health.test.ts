@@ -28,7 +28,7 @@ const configs: IntegrationConfig[] = [
 
 const signals = (overrides: Partial<HealthSignals> = {}): HealthSignals => ({
   migrationsApplied: ['0001_init.sql', '0002_product_brand_tags.sql'],
-  aiJobs: { dead24h: 0, failed24h: 0, retrying: 0, latestError: null },
+  aiJobs: { dead24h: 0, failed24h: 0, retrying: 0, overdue: 0, oldestOverdueSeconds: null, latestError: null },
   domainsFailed: 0,
   feePeriodsOverdue: 0,
   ...overrides,
@@ -98,12 +98,19 @@ describe('assessHealth', () => {
       input({
         dependencies: { database: { ok: true, detail: null, latencyMs: 1 }, redis: { ok: false, detail: 'timeout', latencyMs: 2000 } },
         mcp: { reachable: false, version: null, error: 'ENOTFOUND', latencyMs: 4, checkedAt: NOW },
-        signals: signals({ aiJobs: { dead24h: 2, failed24h: 1, retrying: 0, latestError: { message: 'add a credit card', at: NOW } } }),
+        signals: signals({ aiJobs: { dead24h: 2, failed24h: 1, retrying: 0, overdue: 0, oldestOverdueSeconds: null, latestError: { message: 'add a credit card', at: NOW } } }),
       }),
     );
     assert.equal(health.status, 'degraded');
     assert.deepEqual(health.reasons.map((reason) => reason.code).sort(), ['ai_jobs_dead', 'mcp_unreachable', 'redis_unreachable']);
     assert.deepEqual(health.mcpServer, { configured: true, reachable: false, version: null });
+  });
+
+  it('is degraded when due AI jobs are not being picked up (the queue is backed up)', () => {
+    const health = assessHealth(input({ signals: signals({ aiJobs: { dead24h: 0, failed24h: 0, retrying: 0, overdue: 3, oldestOverdueSeconds: 780, latestError: null } }) }));
+    assert.equal(health.status, 'degraded');
+    assert.deepEqual(health.reasons.map((reason) => reason.code), ['ai_queue_backlog']);
+    assert.match(health.reasons[0]!.message, /3 AI job\(s\) are waiting.*oldest for 13 min/);
   });
 });
 

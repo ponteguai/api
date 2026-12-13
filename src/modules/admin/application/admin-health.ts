@@ -57,7 +57,15 @@ export interface RuntimeInfo {
 
 export interface HealthSignals {
   migrationsApplied: string[];
-  aiJobs: { dead24h: number; failed24h: number; retrying: number; latestError: { message: string; at: Date } | null };
+  aiJobs: {
+    dead24h: number;
+    failed24h: number;
+    retrying: number;
+    /** Jobs that were due more than the configured backlog threshold ago and were not picked up. */
+    overdue: number;
+    oldestOverdueSeconds: number | null;
+    latestError: { message: string; at: Date } | null;
+  };
   domainsFailed: number;
   feePeriodsOverdue: number;
 }
@@ -69,7 +77,8 @@ export type HealthReasonCode =
   | 'redis_unreachable'
   | 'integration_failing'
   | 'mcp_unreachable'
-  | 'ai_jobs_dead';
+  | 'ai_jobs_dead'
+  | 'ai_queue_backlog';
 
 export interface HealthReason {
   code: HealthReasonCode;
@@ -106,8 +115,8 @@ export interface PlatformHealthSources {
 }
 
 export interface HealthSignalsReader {
-  /** System scope. `since` bounds the AI job counts (last 24 h). */
-  signals(since: Date): Promise<HealthSignals>;
+  /** System scope. `since` bounds the AI job counts (last 24 h); a queued job due for more than `overdueAfterSeconds` is overdue. */
+  signals(since: Date, overdueAfterSeconds: number): Promise<HealthSignals>;
 }
 
 export const HEALTH_SIGNALS_READER = Symbol('HealthSignalsReader');
@@ -188,6 +197,10 @@ export function assessHealth(input: HealthInput): PlatformHealth {
   if (input.signals && input.signals.aiJobs.dead24h > 0) {
     reasons.push({ code: 'ai_jobs_dead', severity: 'degraded', integration: 'llm', message: `${input.signals.aiJobs.dead24h} AI job(s) died in the last 24 h: customers got no answer` });
   }
+  if (input.signals && input.signals.aiJobs.overdue > 0) {
+    const minutes = Math.max(1, Math.round((input.signals.aiJobs.oldestOverdueSeconds ?? 0) / 60));
+    reasons.push({ code: 'ai_queue_backlog', severity: 'degraded', integration: 'llm', message: `${input.signals.aiJobs.overdue} AI job(s) are waiting to be processed, the oldest for ${minutes} min: the worker is stopped or cannot keep up` });
+  }
 
   const status: HealthStatus = reasons.some((reason) => reason.severity === 'down') ? 'down' : reasons.length > 0 ? 'degraded' : 'ok';
   return {
@@ -212,6 +225,7 @@ export class GetPlatformHealth {
     private readonly sources: PlatformHealthSources,
     private readonly recorder: IntegrationStatusRecorder,
     private readonly now: () => Date = () => new Date(),
+    private readonly overdueAfterSeconds = 300,
   ) {}
 
   async execute(): Promise<PlatformHealth> {
@@ -220,7 +234,7 @@ export class GetPlatformHealth {
     let signals: HealthSignals | null = null;
     if (dependencies.database.ok) {
       try {
-        signals = await this.runner.runAsSystem(() => this.reader.signals(new Date(now.getTime() - DAY_MS)));
+        signals = await this.runner.runAsSystem(() => this.reader.signals(new Date(now.getTime() - DAY_MS), this.overdueAfterSeconds));
       } catch {
         signals = null;
       }
