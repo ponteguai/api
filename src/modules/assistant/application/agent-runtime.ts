@@ -236,6 +236,7 @@ export class AgentToolbox {
       items: resolved,
       customer: { name: args.customerName ?? this.ctx.contactName ?? 'Cliente WhatsApp', phone: this.ctx.contactPhone },
       idempotencyKey,
+      origin: { source: 'agent', conversationId: this.ctx.conversationId },
     });
     return {
       orderReference: result.reference,

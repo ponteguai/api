@@ -15,7 +15,7 @@ import type { StoreRepository } from './ports';
 /** A store as the dashboard sees it: its settings plus the mode of its payment gateway credentials. */
 export type StoreView = Store & { paymentsMode: PaymentsMode };
 
-const STORE_FIELDS = ['name', 'slug', 'status', 'description', 'logoUrl', 'primaryColor', 'contactEmail', 'contactPhone', 'externalFrontendUrl', 'allowedOrigins', 'notifyBuyersOnShipment', 'notifyBuyersOnRefund', 'notifyBuyersWhatsappOnOrder', 'notifyBuyersWhatsappOnShipment', 'notifyBuyersWhatsappOnRefund'] as const;
+const STORE_FIELDS = ['name', 'slug', 'status', 'description', 'logoUrl', 'primaryColor', 'contactEmail', 'contactPhone', 'externalFrontendUrl', 'allowedOrigins', 'notifyBuyersOnShipment', 'notifyBuyersOnRefund', 'notifyBuyersWhatsappOnOrder', 'notifyBuyersWhatsappOnShipment', 'notifyBuyersWhatsappOnRefund', 'notifyBuyersWhatsappOnUnpaid', 'handoffAlertPhone'] as const;
 
 export class CreateStore {
   constructor(

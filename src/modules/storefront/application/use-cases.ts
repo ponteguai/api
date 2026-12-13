@@ -9,7 +9,7 @@ import { parseCatalogFilter, type CatalogFacets } from '../../catalog/domain/pro
 import type { CustomerRepository } from '../../customers/application/ports';
 import type { StorefrontDirectory } from '../../domains/application/ports';
 import { Order, type OrderSnapshot } from '../../orders/domain/order';
-import type { OrderRepository } from '../../orders/application/ports';
+import type { OrderOrigin, OrderRepository } from '../../orders/application/ports';
 import type { CreatePaymentLink } from '../../payments/application/payment-use-cases';
 import type { GatewayCredentialRepository, PaymentRepository } from '../../payments/application/ports';
 import type { ShipmentEventRepository } from '../../orders/application/shipment-events';
@@ -340,6 +340,8 @@ export interface CheckoutInput {
   /** Optional delivery address (the recipient is often not the buyer). */
   shippingAddress?: unknown;
   idempotencyKey?: string | null;
+  /** Where the order comes from; a storefront checkout when omitted. The WhatsApp agent passes its conversation. */
+  origin?: OrderOrigin;
 }
 
 export interface CheckoutResult {
@@ -428,7 +430,7 @@ export class StorefrontCheckout {
         this.clock.newId,
         now,
       );
-      await this.orders.insert(order);
+      await this.orders.insert(order, input.origin ?? { source: 'storefront' });
 
       const { token, tokenHash } = newOrderAccessToken();
       await this.access.setTokenHash(order.id, tokenHash);

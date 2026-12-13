@@ -27,7 +27,20 @@ describe('applyStoreSettings', () => {
       notifyBuyersWhatsappOnOrder: false,
       notifyBuyersWhatsappOnShipment: false,
       notifyBuyersWhatsappOnRefund: false,
+      notifyBuyersWhatsappOnUnpaid: false,
+      handoffAlertPhone: null,
     });
+  });
+
+  it('keeps the staff handoff alert number private-format only: digits with an optional +, null clears it', () => {
+    const set = applyStoreSettings(EMPTY_STORE_SETTINGS, { handoffAlertPhone: ' +55 (45) 99999-0002 ' });
+    assert.equal(set.handoffAlertPhone, '+55 (45) 99999-0002');
+    assert.equal(applyStoreSettings(set, { description: 'x' }).handoffAlertPhone, '+55 (45) 99999-0002', 'kept when not sent');
+    assert.equal(applyStoreSettings(set, { handoffAlertPhone: null }).handoffAlertPhone, null);
+    assert.throws(() => applyStoreSettings(EMPTY_STORE_SETTINGS, { handoffAlertPhone: 'call me' }), ValidationError);
+    const unpaid = applyStoreSettings(EMPTY_STORE_SETTINGS, { notifyBuyersWhatsappOnUnpaid: true });
+    assert.equal(unpaid.notifyBuyersWhatsappOnUnpaid, true);
+    assert.throws(() => applyStoreSettings(EMPTY_STORE_SETTINGS, { notifyBuyersWhatsappOnUnpaid: 'yes' }), ValidationError);
   });
 
   it('turns the buyer WhatsApp messages on and off one by one (off by default), and only takes booleans', () => {

@@ -61,7 +61,7 @@ class ScriptedProvisioner implements DomainProvisioner {
 }
 
 describe('ResolveStorefront with an external frontend', () => {
-  const settings = (externalFrontendUrl: string | null) => ({ description: null, logoUrl: null, primaryColor: null, contactEmail: null, contactPhone: null, externalFrontendUrl, allowedOrigins: [] as string[], notifyBuyersOnShipment: true, notifyBuyersOnRefund: true, notifyBuyersWhatsappOnOrder: false, notifyBuyersWhatsappOnShipment: false, notifyBuyersWhatsappOnRefund: false });
+  const settings = (externalFrontendUrl: string | null) => ({ description: null, logoUrl: null, primaryColor: null, contactEmail: null, contactPhone: null, externalFrontendUrl, allowedOrigins: [] as string[], notifyBuyersOnShipment: true, notifyBuyersOnRefund: true, notifyBuyersWhatsappOnOrder: false, notifyBuyersWhatsappOnShipment: false, notifyBuyersWhatsappOnRefund: false, notifyBuyersWhatsappOnUnpaid: false, handoffAlertPhone: null });
   const resolverFor = (externalFrontendUrl: string | null, customHostname: string | null) => {
     const store = { tenantId: 't', storeId: 's', slug: 'loja-x', name: 'Loja X', status: 'active' as const, customHostname, settings: settings(externalFrontendUrl) };
     const directory: StorefrontDirectory = {

@@ -39,6 +39,8 @@ export const stores = pgTable('stores', {
   notifyBuyersWhatsappOnOrder: boolean('notify_buyers_whatsapp_on_order').notNull().default(false),
   notifyBuyersWhatsappOnShipment: boolean('notify_buyers_whatsapp_on_shipment').notNull().default(false),
   notifyBuyersWhatsappOnRefund: boolean('notify_buyers_whatsapp_on_refund').notNull().default(false),
+  notifyBuyersWhatsappOnUnpaid: boolean('notify_buyers_whatsapp_on_unpaid').notNull().default(false),
+  handoffAlertPhone: text('handoff_alert_phone'),
   theme: jsonb('theme').$type<unknown>(),
   createdAt: createdAt(),
 });
@@ -84,6 +86,10 @@ export const orders = pgTable('orders', {
   refundedCents: cents('refunded_cents').notNull().default(0),
   /** Placed while the store's gateway credentials were a sandbox key: excluded from revenue and the fee base. Never changes. */
   isTest: boolean('is_test').notNull().default(false),
+  /** Where the order came from (storefront, agent, quote, manual); null for orders that predate the field. */
+  source: text('source'),
+  /** The WhatsApp conversation the order came out of (agent orders and approved quotes). */
+  conversationId: uuid('conversation_id'),
   createdAt: createdAt(),
   updatedAt: updatedAt(),
 });

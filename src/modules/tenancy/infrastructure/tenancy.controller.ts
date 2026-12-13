@@ -18,6 +18,8 @@ const settingsFields = {
   notifyBuyersWhatsappOnOrder: z.boolean().optional(),
   notifyBuyersWhatsappOnShipment: z.boolean().optional(),
   notifyBuyersWhatsappOnRefund: z.boolean().optional(),
+  notifyBuyersWhatsappOnUnpaid: z.boolean().optional(),
+  handoffAlertPhone: z.string().nullable().optional(),
 };
 export const createStoreBody = z.object({ name: z.string(), slug: z.string() }).strict();
 export const updateStoreBody = z

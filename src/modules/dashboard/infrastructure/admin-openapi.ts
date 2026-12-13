@@ -204,6 +204,8 @@ function schemas(): Record<string, Json> {
       notifyBuyersWhatsappOnOrder: { ...bool, description: 'WhatsApp the buyer when their order is received, with the payment link when there is one (default false). Needs a phone on the order and a connected channel of the store' },
       notifyBuyersWhatsappOnShipment: { ...bool, description: 'WhatsApp the buyer when a shipment is shipped, delivered or has a problem (default false)' },
       notifyBuyersWhatsappOnRefund: { ...bool, description: 'WhatsApp the buyer when a refund of their order succeeded (default false)' },
+      notifyBuyersWhatsappOnUnpaid: { ...bool, description: 'WhatsApp the buyer a reminder (after about 2 hours and again after a day) while an order with a valid payment link stays unpaid (default false). Needs a phone on the order and a connected channel of the store' },
+      handoffAlertPhone: { ...nullable(text), description: 'A staff number that gets a WhatsApp message, from the store\'s connected channel, when the agent hands a conversation over to a person. Private: never shown to buyers' },
       paymentsMode: { ...enumOf('test', 'live', 'none'), description: 'Mode of the store\'s payment gateway credentials: `test` = a sandbox key (`sk_test_...`), so new orders are test orders (not revenue, not in the platform fee) and the public store says so; `live` = any other key; `none` = no gateway credentials' },
       theme: { description: 'The saved design (see `StoreTheme`), null for the default look' },
       createdAt: dateTime,

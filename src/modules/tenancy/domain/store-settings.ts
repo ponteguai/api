@@ -26,6 +26,10 @@ export interface StoreSettings {
   notifyBuyersWhatsappOnShipment: boolean;
   /** WhatsApp the buyer when a refund of their order succeeded. */
   notifyBuyersWhatsappOnRefund: boolean;
+  /** WhatsApp the buyer a reminder when an order with a payment link stays unpaid (only when the order has a phone and the store has a connected channel). */
+  notifyBuyersWhatsappOnUnpaid: boolean;
+  /** A staff number that gets a WhatsApp message (from the store's channel) when the agent hands a conversation over to a person. Private. */
+  handoffAlertPhone: string | null;
 }
 
 export const EMPTY_STORE_SETTINGS: StoreSettings = {
@@ -42,6 +46,8 @@ export const EMPTY_STORE_SETTINGS: StoreSettings = {
   notifyBuyersWhatsappOnOrder: false,
   notifyBuyersWhatsappOnShipment: false,
   notifyBuyersWhatsappOnRefund: false,
+  notifyBuyersWhatsappOnUnpaid: false,
+  handoffAlertPhone: null,
 };
 
 export const MAX_ALLOWED_ORIGINS = 3;
@@ -115,6 +121,12 @@ export function applyStoreSettings(current: StoreSettings, input: StoreSettingsI
     next.contactPhone = phone;
   }
 
+  if (input.handoffAlertPhone !== undefined) {
+    const phone = optionalText(input.handoffAlertPhone, 'handoffAlertPhone', 30);
+    if (phone !== null && !PHONE_RE.test(phone)) throw new ValidationError('handoffAlertPhone must have 8-30 digits, with an optional + and separators');
+    next.handoffAlertPhone = phone;
+  }
+
   if (input.externalFrontendUrl !== undefined) next.externalFrontendUrl = parseExternalFrontendUrl(input.externalFrontendUrl);
   if (input.allowedOrigins !== undefined) next.allowedOrigins = parseAllowedOrigins(input.allowedOrigins);
   // The main address is never repeated among the extra ones, and extras need a main address
@@ -133,7 +145,7 @@ export function applyStoreSettings(current: StoreSettings, input: StoreSettingsI
     if (typeof input.notifyBuyersOnRefund !== 'boolean') throw new ValidationError('notifyBuyersOnRefund must be true or false');
     next.notifyBuyersOnRefund = input.notifyBuyersOnRefund;
   }
-  for (const key of ['notifyBuyersWhatsappOnOrder', 'notifyBuyersWhatsappOnShipment', 'notifyBuyersWhatsappOnRefund'] as const) {
+  for (const key of ['notifyBuyersWhatsappOnOrder', 'notifyBuyersWhatsappOnShipment', 'notifyBuyersWhatsappOnRefund', 'notifyBuyersWhatsappOnUnpaid'] as const) {
     if (input[key] === undefined) continue;
     if (typeof input[key] !== 'boolean') throw new ValidationError(`${key} must be true or false`);
     next[key] = input[key];
