@@ -3,6 +3,16 @@
 All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [SemVer](https://semver.org/).
 
+## [0.6.0] - 2026-12-14
+
+Deploy: one additive migration runs before this version starts (automatically through `deploy.yml`): `0013_store_banners.sql` (a `banners` column on `stores`, default `[]`). Nothing else changes for existing stores. Dashboard 0.5.0 has the editor; storefront 0.3.0 and the public MCP 0.5.0 read the new field.
+
+### Added
+
+- **Home banners per store.** A store keeps an ordered list of at most 6 banners for its home page: `banners` on the store (`GET`/`PATCH /v1/stores/{id}`; send the complete list to change it, `[]` removes them all). Each banner has a wide picture (`imageUrl`) and an optional phone picture (`mobileImageUrl`), a required description (`alt`), optional `title`, `text` and button label (`ctaLabel`), an optional `link`, a `tone` (`dark`/`light`) and a text `position` (`left`/`right`), an `active` switch and an optional schedule (`startsAt`, inclusive, and `endsAt`, exclusive). The link is optional and is either an https address or an **internal page of the store** (a path such as `/perfumes`); `javascript:`, `//host`, `http:` and credentials are refused, and a button label needs a link. Pictures are https URLs or images uploaded with the existing `banner` purpose (tenant ownership and the upload are checked, like the logo). There is no per-plan limit.
+- **The public profile shows the visible ones.** `GET /v1/public/stores/{slug}` has `banners`: only the banners that are switched on and inside their schedule right now, in the owner's order, without the switch and the schedule. The profile is cached for a short time, so a schedule change shows up within that time.
+- The storage sweep keeps pictures that banners use. The audit log records that `banners` changed (the content is redacted, like other non-scalar fields). The MCP tool `update_store_settings` takes `banners`, and `get_store` returns them.
+
 ## [0.5.1] - 2026-12-14
 
 ### Fixed

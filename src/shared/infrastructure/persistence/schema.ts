@@ -2,6 +2,7 @@
 import { bigint, boolean, date, integer, jsonb, numeric, pgTable, text, timestamp, uuid } from 'drizzle-orm/pg-core';
 import type { PlanLimits } from '../../../modules/billing/domain/plans';
 import type { ShippingAddress } from '../../../modules/orders/domain/shipping-address';
+import type { StoreBanner } from '../../../modules/tenancy/domain/store-banners';
 
 const cents = (name: string) => bigint(name, { mode: 'number' });
 const createdAt = () => timestamp('created_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow();
@@ -41,6 +42,7 @@ export const stores = pgTable('stores', {
   notifyBuyersWhatsappOnRefund: boolean('notify_buyers_whatsapp_on_refund').notNull().default(false),
   notifyBuyersWhatsappOnUnpaid: boolean('notify_buyers_whatsapp_on_unpaid').notNull().default(false),
   handoffAlertPhone: text('handoff_alert_phone'),
+  banners: jsonb('banners').$type<StoreBanner[]>().notNull().default([]),
   theme: jsonb('theme').$type<unknown>(),
   createdAt: createdAt(),
 });

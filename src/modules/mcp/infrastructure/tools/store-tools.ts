@@ -43,7 +43,7 @@ export function storeTools(uc: McpUseCases, config: McpToolsConfig): ToolDefinit
       name: 'update_store_settings',
       title: 'Update store settings',
       description:
-        'Updates a store\'s public profile and settings: name, description, logo, brand color, public contact e-mail/phone, the buyer-notification switches, `externalFrontendUrl` (the store\'s own frontend) and `allowedOrigins`. Send only what changes; `null` clears optional text fields. It cannot change the store status, slug or domains. Contact e-mail and phone are shown to buyers (the e-mail is the Reply-To of the e-mails they receive); `externalFrontendUrl` and `allowedOrigins` let pages hosted on those https origins call the store\'s public API from a browser.',
+        'Updates a store\'s public profile and settings: name, description, logo, brand color, public contact e-mail/phone, the home-page banners, the buyer-notification switches, `externalFrontendUrl` (the store\'s own frontend) and `allowedOrigins`. Send only what changes; `null` clears optional text fields. It cannot change the store status, slug or domains. Contact e-mail and phone are shown to buyers (the e-mail is the Reply-To of the e-mails they receive); `externalFrontendUrl` and `allowedOrigins` let pages hosted on those https origins call the store\'s public API from a browser.',
       mode: 'write',
       permission: 'stores:manage',
       annotations: { idempotentHint: true },
@@ -65,6 +65,27 @@ export function storeTools(uc: McpUseCases, config: McpToolsConfig): ToolDefinit
         handoffAlertPhone: z.string().max(30).nullable().optional().describe('Staff number that gets a WhatsApp message when the agent hands a conversation over to a person, or null to clear it.'),
         externalFrontendUrl: z.string().max(200).nullable().optional().describe('Address of the store\'s own frontend (https origin, e.g. https://shop.example.com), or null to let the platform serve the store. A store with one cannot have custom domains (it is refused while domains exist). It may call the public API from a browser, and buyer e-mails link to it.'),
         allowedOrigins: z.array(z.string().max(200)).max(3).optional().describe('The complete list (replaces the old one, max 3) of extra https origins that are also allowed to call the public API. Needs an `externalFrontendUrl`. localhost is always allowed.'),
+        banners: z
+          .array(
+            z.strictObject({
+              id: z.string().max(64).nullable().optional().describe('Keep the id of an existing banner (from get_store); omit it for a new one.'),
+              imageUrl: z.string().max(500).describe('Picture for wide screens (about 1920 px wide): https, or an image uploaded to the platform storage by this company with purpose "banner".'),
+              mobileImageUrl: z.string().max(500).nullable().optional().describe('Picture for phones (about 4:5); null reuses imageUrl.'),
+              alt: z.string().max(200).describe('Describes the picture (required). When the picture carries its own text, it must say what the picture says.'),
+              title: z.string().max(80).nullable().optional().describe('Headline drawn over the picture; omit when the picture already has its text.'),
+              text: z.string().max(200).nullable().optional().describe('Supporting text drawn over the picture.'),
+              ctaLabel: z.string().max(40).nullable().optional().describe('Button label; needs a link. Without it, a banner with a link is clickable as a whole.'),
+              link: z.string().max(500).nullable().optional().describe('An https address, or an internal page of the store such as /perfumes. Null: not clickable.'),
+              tone: z.enum(['dark', 'light']).optional().describe('dark: light text over a dark picture (default); light: dark text over a light picture.'),
+              position: z.enum(['left', 'right']).optional().describe('Side of the text on wide screens (default right).'),
+              active: z.boolean().optional().describe('Switch: false keeps the banner but hides it (default true).'),
+              startsAt: z.string().max(40).nullable().optional().describe('ISO date and time it starts showing; null: right away.'),
+              endsAt: z.string().max(40).nullable().optional().describe('ISO date and time it stops showing; null: never.'),
+            }),
+          )
+          .max(6)
+          .optional()
+          .describe('The complete list of home-page banners in display order (replaces the old one, max 6; [] removes them all). Storefronts show only the ones that are active and inside their schedule.'),
       }),
       run: async ({ company }, { storeId: id, ...changes }) => ({ store: presentStore(await uc.updateStore.execute(company.id, id, defined(changes))) }),
     }),

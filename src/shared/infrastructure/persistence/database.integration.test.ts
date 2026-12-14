@@ -2119,6 +2119,7 @@ describe('database: RLS and repositories', { skip: url ? false : 'TEST_DATABASE_
         redirectToSlug: null,
         externalFrontendUrl: 'https://vitrine.example.com',
         theme: null,
+        banners: [],
         testMode: false,
         onlinePayments: false,
       });
@@ -2238,6 +2239,37 @@ describe('database: RLS and repositories', { skip: url ? false : 'TEST_DATABASE_
       const secret = Buffer.alloc(32, 3);
       const preview = await new CreateThemePreview(db, themes(), secret).execute(a.id, store.id, theme);
       assert.equal((await new GetThemePreview(db, new DrizzleStorefrontDirectory(db), secret).execute(store.slug, preview.token)).theme.hero.ctaLabel, 'Comprar');
+    });
+
+    it('saves home banners, publishes only the visible ones on the public profile, and isolates tenants', async () => {
+      const [a, b] = await Promise.all([createTenant('Banner A'), createTenant('Banner B')]);
+      const store = await createStore(a.id);
+      const update = (tenantId: string, banners: unknown[]) => new UpdateStore(db, new DrizzleStoreRepository(db)).execute(tenantId, store.id, { banners });
+      const profile = (now: Date) => new GetPublicStore(db, new DrizzleStorefrontDirectory(db), () => now).execute(store.slug);
+      const picture = (name: string) => `https://cdn.example.com/${name}.jpg`;
+
+      assert.deepEqual((await profile(new Date())).banners, [], 'a store starts with no banners');
+      const saved = await update(a.id, [
+        { imageUrl: picture('always'), alt: 'Sempre', title: 'Sempre', ctaLabel: 'Ver', link: '/perfumes' },
+        { imageUrl: picture('natal'), mobileImageUrl: picture('natal-m'), alt: 'Natal', link: 'https://wa.me/5545999990000', startsAt: '2026-12-20T00:00:00Z', endsAt: '2026-12-26T00:00:00Z' },
+        { imageUrl: picture('off'), alt: 'Desligado', active: false },
+      ]);
+      assert.equal(saved.banners.length, 3);
+
+      const before = await profile(new Date('2026-12-19T23:59:59Z'));
+      assert.deepEqual(before.banners.map((banner) => banner.alt), ['Sempre']);
+      const during = await profile(new Date('2026-12-20T00:00:00Z'));
+      assert.deepEqual(during.banners.map((banner) => banner.alt), ['Sempre', 'Natal'], 'the owner\'s order is kept');
+      assert.equal(during.banners[1]!.mobileImageUrl, picture('natal-m'));
+      assert.equal('active' in during.banners[0]!, false, 'the switch and the schedule stay private');
+      assert.deepEqual((await profile(new Date('2026-12-26T00:00:00Z'))).banners.map((banner) => banner.alt), ['Sempre'], 'the end is exclusive');
+
+      const read = await new GetStore(db, new DrizzleStoreRepository(db)).execute(a.id, store.id);
+      assert.equal(read.banners.length, 3, 'the owner still sees every banner, with its schedule');
+      assert.equal(read.banners[1]!.startsAt, '2026-12-20T00:00:00.000Z');
+      await assert.rejects(update(b.id, []), NotFoundError);
+
+      assert.deepEqual((await update(a.id, [])).banners, []);
     });
 
     it('gets a single store', async () => {

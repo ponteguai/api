@@ -41,6 +41,7 @@ export function presentStore(store: StoreView) {
     notifyBuyersWhatsappOnRefund: store.notifyBuyersWhatsappOnRefund,
     notifyBuyersWhatsappOnUnpaid: store.notifyBuyersWhatsappOnUnpaid,
     handoffAlertPhone: store.handoffAlertPhone,
+    banners: store.banners,
   };
 }
 

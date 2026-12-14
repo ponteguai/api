@@ -29,6 +29,7 @@ describe('applyStoreSettings', () => {
       notifyBuyersWhatsappOnRefund: false,
       notifyBuyersWhatsappOnUnpaid: false,
       handoffAlertPhone: null,
+      banners: [],
     });
   });
 

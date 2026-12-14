@@ -7023,6 +7023,83 @@
                       "null"
                     ]
                   },
+                  "banners": {
+                    "maxItems": 6,
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "imageUrl": {
+                          "type": "string"
+                        },
+                        "mobileImageUrl": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "alt": {
+                          "type": "string"
+                        },
+                        "title": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "text": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "ctaLabel": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "link": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "tone": {
+                          "type": "string"
+                        },
+                        "position": {
+                          "type": "string"
+                        },
+                        "active": {
+                          "type": "boolean"
+                        },
+                        "startsAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "endsAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "imageUrl",
+                        "alt"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
                   "primaryColor": {
                     "type": [
                       "string",
@@ -8880,6 +8957,102 @@
           }
         }
       },
+      "StoreBanner": {
+        "type": "object",
+        "required": [
+          "id",
+          "imageUrl",
+          "mobileImageUrl",
+          "alt",
+          "title",
+          "text",
+          "ctaLabel",
+          "link",
+          "tone",
+          "position",
+          "active",
+          "startsAt",
+          "endsAt"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "imageUrl": {
+            "type": "string",
+            "format": "uri"
+          },
+          "mobileImageUrl": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uri"
+          },
+          "alt": {
+            "type": "string"
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "text": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ctaLabel": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "link": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "An https address, or an internal page of the store (a path such as `/perfumes`); null: not clickable"
+          },
+          "tone": {
+            "type": "string",
+            "enum": [
+              "dark",
+              "light"
+            ]
+          },
+          "position": {
+            "type": "string",
+            "enum": [
+              "left",
+              "right"
+            ]
+          },
+          "active": {
+            "type": "boolean",
+            "description": "The owner's switch: an inactive banner is kept but never shown"
+          },
+          "startsAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "Shown from this instant (inclusive); null: right away"
+          },
+          "endsAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "Hidden from this instant (exclusive); null: never"
+          }
+        }
+      },
       "Store": {
         "type": "object",
         "required": [
@@ -8890,6 +9063,7 @@
           "status",
           "description",
           "logoUrl",
+          "banners",
           "primaryColor",
           "contactEmail",
           "contactPhone",
@@ -8940,6 +9114,13 @@
               "null"
             ],
             "format": "uri"
+          },
+          "banners": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StoreBanner"
+            },
+            "description": "Banners of the home page in display order (at most 6), with their schedule. Send the complete list to change it. The public profile shows only the active ones inside their schedule"
           },
           "primaryColor": {
             "type": [

@@ -1,6 +1,7 @@
 import { ValidationError } from '../../../shared/domain/errors';
 import { optionalText } from '../../../shared/domain/validation';
 import { parseOrigin } from '../../domains/domain/cors';
+import { parseBanners, type StoreBanner } from './store-banners';
 
 /** What a store shows publicly (storefronts read it) plus where its own frontends may call the API from. */
 export interface StoreSettings {
@@ -30,6 +31,8 @@ export interface StoreSettings {
   notifyBuyersWhatsappOnUnpaid: boolean;
   /** A staff number that gets a WhatsApp message (from the store's channel) when the agent hands a conversation over to a person. Private. */
   handoffAlertPhone: string | null;
+  /** Banners of the home page, in display order (at most 6). The public profile shows only the visible ones. */
+  banners: StoreBanner[];
 }
 
 export const EMPTY_STORE_SETTINGS: StoreSettings = {
@@ -48,6 +51,7 @@ export const EMPTY_STORE_SETTINGS: StoreSettings = {
   notifyBuyersWhatsappOnRefund: false,
   notifyBuyersWhatsappOnUnpaid: false,
   handoffAlertPhone: null,
+  banners: [],
 };
 
 export const MAX_ALLOWED_ORIGINS = 3;
@@ -97,11 +101,12 @@ function parseAllowedOrigins(value: unknown): string[] {
  * Applies a partial update: a missing field keeps its value, `null` (or an empty string) clears it.
  * Everything is validated here, so repositories only store what is already safe to render.
  */
-export function applyStoreSettings(current: StoreSettings, input: StoreSettingsInput, options: { isOwnUrl?: (url: string) => boolean } = {}): StoreSettings {
+export function applyStoreSettings(current: StoreSettings, input: StoreSettingsInput, options: { isOwnUrl?: (url: string) => boolean; newId?: () => string } = {}): StoreSettings {
   const next = { ...current };
 
   if (input.description !== undefined) next.description = optionalText(input.description, 'description', 500);
   if (input.logoUrl !== undefined) next.logoUrl = parseLogoUrl(input.logoUrl, options.isOwnUrl ?? (() => false));
+  if (input.banners !== undefined) next.banners = parseBanners(input.banners, options);
 
   if (input.primaryColor !== undefined) {
     const color = optionalText(input.primaryColor, 'primaryColor', 7)?.toLowerCase() ?? null;

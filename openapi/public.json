@@ -885,6 +885,85 @@
           }
         }
       },
+      "PublicBanner": {
+        "type": "object",
+        "description": "A home-page banner. Draw `imageUrl` (wide screens) or `mobileImageUrl` (phones, when not null) as a cover image. With a `title`, draw the text and the button over it (`tone` says whether the picture is dark or light, `position` the side for the text); without text the picture already carries it and the whole banner is the link, named by `alt`. A banner with a `link` and no `ctaLabel` is a link as a whole.",
+        "required": [
+          "id",
+          "imageUrl",
+          "mobileImageUrl",
+          "alt",
+          "title",
+          "text",
+          "ctaLabel",
+          "link",
+          "tone",
+          "position"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "imageUrl": {
+            "type": "string",
+            "format": "uri",
+            "description": "About 1920 px wide"
+          },
+          "mobileImageUrl": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uri",
+            "description": "About 4:5; null: use imageUrl"
+          },
+          "alt": {
+            "type": "string"
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "text": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ctaLabel": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Button label; only with a link"
+          },
+          "link": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "An https address (open in a new tab) or an internal page of the store, a path such as `/perfumes`. Null: not clickable"
+          },
+          "tone": {
+            "type": "string",
+            "enum": [
+              "dark",
+              "light"
+            ],
+            "description": "dark: light text over a dark picture; light: dark text over a light picture"
+          },
+          "position": {
+            "type": "string",
+            "enum": [
+              "left",
+              "right"
+            ],
+            "description": "The side the text sits on, on wide screens"
+          }
+        }
+      },
       "StoreProfile": {
         "type": "object",
         "required": [
@@ -899,6 +978,7 @@
           "redirectToSlug",
           "externalFrontendUrl",
           "theme",
+          "banners",
           "testMode",
           "onlinePayments"
         ],
@@ -973,6 +1053,13 @@
               }
             ],
             "description": "The design chosen by the owner; null means use the default look"
+          },
+          "banners": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PublicBanner"
+            },
+            "description": "Banners of the home page, in display order: only those switched on and inside their schedule right now (usually zero to six). Show them before the products, e.g. as a carousel. Cached answers can lag a schedule change by the cache lifetime."
           },
           "testMode": {
             "type": "boolean",
