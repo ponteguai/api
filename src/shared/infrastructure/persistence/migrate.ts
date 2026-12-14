@@ -34,7 +34,7 @@ async function main(): Promise<void> {
         console.log(`applied ${file}`);
       } catch (error) {
         await client.query('rollback');
-        throw new Error(`Migration ${file} failed: ${error instanceof Error ? error.message : String(error)}`);
+        throw new Error(`Migration ${file} failed: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
       }
     }
     console.log('migrations up to date');

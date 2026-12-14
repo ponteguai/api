@@ -255,7 +255,7 @@ const schema = z
   })
   .superRefine((env, ctx) => {
     // The Gateway routes by `provider/model`: a bare `gpt-4o-mini` would only fail later, at the first customer message
-    let host = '';
+    let host: string;
     try {
       host = new URL(env.LLM_API_URL).hostname;
     } catch {

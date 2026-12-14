@@ -16,7 +16,7 @@ const hostOf = (url: string | undefined): string | null => {
 
 /** What is configured, read from the environment. Only hosts, model ids, provider names and switches: never a secret. */
 export function describeIntegrations(env: Env): IntegrationConfig[] {
-  let emailProviders: string[] = [];
+  let emailProviders: string[];
   try {
     emailProviders = buildSmtpConfigs(env).map((config) => config.name);
   } catch {
