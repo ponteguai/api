@@ -3,6 +3,8 @@ import type { Channel } from '../domain/conversation';
 
 export const instanceTokenPurpose = (channelId: string): string => `evolution-instance-token:${channelId}`;
 
+export const INSTANCE_TOKENS = Symbol('InstanceTokens');
+
 /** Seals and opens the per-instance credential a gatekeeper hands out (see EVOLUTION_INSTANCE_PREFIX). */
 export interface InstanceTokens {
   seal(tenantId: string, channelId: string, token: string | null): Promise<string | null>;

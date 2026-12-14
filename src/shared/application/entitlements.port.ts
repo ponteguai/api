@@ -12,10 +12,6 @@ export interface EntitlementChecker {
    * to a person instead of answering.
    */
   aiRepliesAvailable(tenantId: string): Promise<boolean>;
-  /** Throws PlanLimitError when this month's AI design runs are used up. */
-  assertCanRunDesign(tenantId: string): Promise<void>;
-  /** Counts one successful AI design run towards the month. */
-  recordDesignRun(tenantId: string, storeId: string): Promise<void>;
 }
 
 export const ENTITLEMENT_CHECKER = Symbol('EntitlementChecker');

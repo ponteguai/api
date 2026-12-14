@@ -30,6 +30,7 @@ import type {
   OrderRequestRepository,
 } from './ports';
 import { NO_INSTANCE_TOKENS, type InstanceTokens } from './instance-tokens';
+import type { QuoteNotice, QuoteNotifier } from './quote-notifier';
 
 interface Clock {
   newId: () => string;
@@ -494,6 +495,11 @@ export class GetOrderRequest {
   }
 }
 
+export type ApprovedOrderRequest = OrderSnapshot & {
+  /** What happened to the message that carries the quote to the customer (`skipped` when it was not asked for or there is nobody to tell). */
+  customerNotification: QuoteNotice;
+};
+
 export class ApproveOrderRequest {
   constructor(
     private readonly runner: TenantTransactionRunner,
@@ -502,12 +508,19 @@ export class ApproveOrderRequest {
     private readonly orders: OrderRepository,
     private readonly clock: Clock = defaultClock,
     private readonly audit: AuditLogger = NO_AUDIT,
+    private readonly quotes: QuoteNotifier | null = null,
   ) {}
 
-  /** Staff price every requested item; approving creates the real order (pending payment). */
-  async execute(tenantId: string, requestId: string, input: { unitPricesCents: unknown }): Promise<OrderSnapshot> {
+  /**
+   * Staff price every requested item; approving creates the real order (pending payment). The customer who asked for it on
+   * WhatsApp is then sent the quote, with the payment link when the store has a gateway, unless `notifyCustomer` is false.
+   */
+  async execute(tenantId: string, requestId: string, input: { unitPricesCents: unknown; notifyCustomer?: unknown }): Promise<ApprovedOrderRequest> {
     assertUuid(requestId, 'requestId');
-    return this.runner.run(tenantId, async () => {
+    if (input.notifyCustomer !== undefined && typeof input.notifyCustomer !== 'boolean') throw new ValidationError('notifyCustomer must be true or false');
+    const notify = input.notifyCustomer !== false;
+
+    const approved = await this.runner.run(tenantId, async () => {
       const request = await this.requests.findById(requestId, { forUpdate: true });
       if (!request) throw new NotFoundError('Order request', requestId);
       if (request.status !== 'pending') throw new BusinessRuleError(`request is already ${request.status}`);
@@ -543,7 +556,7 @@ export class ApproveOrderRequest {
         this.clock.newId,
         now,
       );
-      await this.orders.insert(order);
+      await this.orders.insert(order, { source: 'quote', conversationId: request.conversationId });
       await this.requests.resolve(request.id, 'approved', order.id, now);
       await this.audit.record({
         tenantId,
@@ -554,8 +567,12 @@ export class ApproveOrderRequest {
         summary: 'Order request approved and turned into an order',
         changes: { status: { before: 'pending', after: 'approved' }, orderId: { after: order.id } },
       });
-      return order.toSnapshot();
+      return { request, snapshot: order.toSnapshot() };
     });
+
+    // After the commit: a messaging or payment provider problem must never undo the approval
+    const customerNotification: QuoteNotice = notify && this.quotes ? await this.quotes.quoteReady({ tenantId, request: approved.request, order: approved.snapshot }) : 'skipped';
+    return { ...approved.snapshot, customerNotification };
   }
 }
 

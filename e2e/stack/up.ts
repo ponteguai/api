@@ -18,13 +18,13 @@ const API_BLANKS = [
   'VERCEL_API_TOKEN', 'VERCEL_PROJECT_ID', 'VERCEL_TEAM_ID', 'FRONTEND_TRUST_TOKEN', 'FRONTEND_RATE_LIMIT_PER_MINUTE',
   'PLATFORM_DOMAIN', 'EMAIL_FROM',
   'BREVO_SMTP_USER', 'BREVO_SMTP_PASS', 'MAILJET_API_KEY', 'MAILJET_SECRET_KEY', 'RESEND_API_KEY', 'SENDPULSE_SMTP_USER',
-  'SENDPULSE_SMTP_PASS', 'SMTP_HOST', 'SMTP_USER', 'SMTP_PASS', 'REDIS_URL', 'DESIGN_LLM_MODEL',
+  'SENDPULSE_SMTP_PASS', 'SMTP_HOST', 'SMTP_USER', 'SMTP_PASS', 'REDIS_URL', 'LLM_API_KEY',
 ];
 
 const WITH_CLERK = process.env.E2E_WITH_CLERK === '1';
 
 async function main(): Promise<void> {
-  const ports = [PORTS.api, PORTS.apiPlatform, PORTS.llm, PORTS.pagarme, PORTS.vercel, PORTS.edge, PORTS.smtp, PORTS.smtpInbox, PORTS.clerk, ...(DB_MODE === 'embedded' ? [PORTS.database] : [])];
+  const ports = [PORTS.api, PORTS.apiPlatform, PORTS.pagarme, PORTS.vercel, PORTS.edge, PORTS.smtp, PORTS.smtpInbox, PORTS.clerk, ...(DB_MODE === 'embedded' ? [PORTS.database] : [])];
   if (WITH_CLERK) ports.push(PORTS.apiClerk);
   await freePorts(ports);
   if (!existsSync(join(REPOS.api, 'node_modules'))) throw new Error(`Dependencies of ${REPOS.api} are not installed (run "pnpm install" there).`);
@@ -55,13 +55,11 @@ async function main(): Promise<void> {
     // The same secret on both API instances and the dev storefront, so the storefront's server-side calls take the trusted-frontend path
     const frontendTrustToken = randomBytes(30).toString('hex');
 
-    console.log('> fakes (LLM, Pagar.me, Vercel, SMTP sink, Clerk Backend API)');
-    track('llm', startDetached('llm', process.execPath, tsxArgs('fake-llm.ts', String(PORTS.llm)), { cwd: ROOT }));
+    console.log('> fakes (Pagar.me, Vercel, SMTP sink, Clerk Backend API)');
     track('pagarme', startDetached('pagarme', process.execPath, tsxArgs('fake-pagarme.ts', String(PORTS.pagarme)), { cwd: ROOT }));
     track('vercel', startDetached('vercel', process.execPath, tsxArgs('fake-vercel.ts', String(PORTS.vercel), VERCEL.token, VERCEL.projectId), { cwd: ROOT }));
     track('smtp', startDetached('smtp', process.execPath, tsxArgs('fake-smtp.ts', String(PORTS.smtp), String(PORTS.smtpInbox), SMTP.user, SMTP.pass), { cwd: ROOT }));
     track('clerk', startDetached('clerk', process.execPath, tsxArgs('fake-clerk.ts', String(PORTS.clerk), ADMIN_CLERK_USER_ID), { cwd: ROOT }));
-    await waitForHttp(`${urls.llm}/health`, 60_000);
     await waitForHttp(`${urls.pagarme}/health`, 60_000);
     await waitForHttp(`${urls.vercel}/health`, 60_000);
     await waitForHttp(`${urls.smtpInbox}/health`, 60_000);
@@ -86,10 +84,6 @@ async function main(): Promise<void> {
       APP_URL: urls.dashboard,
       // One proxy hop (stack/edge-proxy.ts) sets the client address, as Caddy would in production
       TRUST_PROXY_HOPS: '1',
-      LLM_API_KEY: 'e2e-fake-key',
-      LLM_API_URL: `${urls.llm}/v1`,
-      LLM_MODEL: 'fake-design',
-      DESIGN_AI_PER_HOUR: '1000',
       E2E_PAGARME_FAKE_URL: urls.pagarme,
       FRONTEND_TRUST_TOKEN: frontendTrustToken,
       // Platform admin = `publicMetadata.role === "admin"` of the Clerk user, read from the Backend API: the fake serves it

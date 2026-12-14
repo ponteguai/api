@@ -12,12 +12,24 @@ export interface StoreSettings {
   contactEmail: string | null;
   /** Public (shown to buyers, e.g. as a WhatsApp link). */
   contactPhone: string | null;
-  /** Extra https origins whose pages may call the public API for this store (a frontend hosted elsewhere). */
+  /** The address of the store's own frontend (an https origin), or null when the platform serves the store. Buyer e-mails and the storefront's notice point there; it can also call the public API. */
+  externalFrontendUrl: string | null;
+  /** Extra https origins that are "also allowed" to call the public API for this store (at most 3; only with an `externalFrontendUrl`). */
   allowedOrigins: string[];
   /** E-mail the buyer when a shipment is shipped, delivered or has a problem (only when the order has a buyer e-mail). */
   notifyBuyersOnShipment: boolean;
   /** E-mail the buyer when a refund of their order succeeded (only when the order has a buyer e-mail). */
   notifyBuyersOnRefund: boolean;
+  /** WhatsApp the buyer when their order is received (only when the order has a phone and the store has a connected channel). */
+  notifyBuyersWhatsappOnOrder: boolean;
+  /** WhatsApp the buyer when a shipment is shipped, delivered or has a problem. */
+  notifyBuyersWhatsappOnShipment: boolean;
+  /** WhatsApp the buyer when a refund of their order succeeded. */
+  notifyBuyersWhatsappOnRefund: boolean;
+  /** WhatsApp the buyer a reminder when an order with a payment link stays unpaid (only when the order has a phone and the store has a connected channel). */
+  notifyBuyersWhatsappOnUnpaid: boolean;
+  /** A staff number that gets a WhatsApp message (from the store's channel) when the agent hands a conversation over to a person. Private. */
+  handoffAlertPhone: string | null;
 }
 
 export const EMPTY_STORE_SETTINGS: StoreSettings = {
@@ -26,12 +38,19 @@ export const EMPTY_STORE_SETTINGS: StoreSettings = {
   primaryColor: null,
   contactEmail: null,
   contactPhone: null,
+  externalFrontendUrl: null,
   allowedOrigins: [],
   notifyBuyersOnShipment: true,
   notifyBuyersOnRefund: true,
+  // Off until the owner opts in: a WhatsApp message to a buyer comes from the store's own number
+  notifyBuyersWhatsappOnOrder: false,
+  notifyBuyersWhatsappOnShipment: false,
+  notifyBuyersWhatsappOnRefund: false,
+  notifyBuyersWhatsappOnUnpaid: false,
+  handoffAlertPhone: null,
 };
 
-export const MAX_ALLOWED_ORIGINS = 10;
+export const MAX_ALLOWED_ORIGINS = 3;
 
 export type StoreSettingsInput = { [K in keyof StoreSettings]?: unknown };
 
@@ -54,18 +73,25 @@ function parseLogoUrl(value: unknown, isOwnUrl: (url: string) => boolean): strin
   return url.href;
 }
 
+function parseOneOrigin(raw: unknown, field: string): string {
+  const parsed = typeof raw === 'string' ? parseOrigin(raw.trim()) : null;
+  if (!parsed) throw new ValidationError(`${field} must look like https://shop.example.com (no path, query or credentials)`);
+  if (parsed.loopback) throw new ValidationError('localhost is always allowed: do not list it');
+  if (!parsed.origin.startsWith('https://')) throw new ValidationError(`${field} must use https`);
+  return parsed.origin;
+}
+
+function parseExternalFrontendUrl(value: unknown): string | null {
+  const text = optionalText(value, 'externalFrontendUrl', 200);
+  return text === null ? null : parseOneOrigin(text, 'externalFrontendUrl');
+}
+
 function parseAllowedOrigins(value: unknown): string[] {
   if (!Array.isArray(value)) throw new ValidationError('allowedOrigins must be a list');
   if (value.length > MAX_ALLOWED_ORIGINS) throw new ValidationError(`allowedOrigins accepts at most ${MAX_ALLOWED_ORIGINS} origins`);
-  const origins = value.map((raw) => {
-    const parsed = typeof raw === 'string' ? parseOrigin(raw.trim()) : null;
-    if (!parsed) throw new ValidationError('each allowed origin must look like https://shop.example.com (no path, query or credentials)');
-    if (parsed.loopback) throw new ValidationError('localhost is always allowed: do not list it');
-    if (!parsed.origin.startsWith('https://')) throw new ValidationError('allowed origins must use https');
-    return parsed.origin;
-  });
-  return [...new Set(origins)];
+  return [...new Set(value.map((raw) => parseOneOrigin(raw, 'each allowed origin')))];
 }
+
 
 /**
  * Applies a partial update: a missing field keeps its value, `null` (or an empty string) clears it.
@@ -95,7 +121,22 @@ export function applyStoreSettings(current: StoreSettings, input: StoreSettingsI
     next.contactPhone = phone;
   }
 
+  if (input.handoffAlertPhone !== undefined) {
+    const phone = optionalText(input.handoffAlertPhone, 'handoffAlertPhone', 30);
+    if (phone !== null && !PHONE_RE.test(phone)) throw new ValidationError('handoffAlertPhone must have 8-30 digits, with an optional + and separators');
+    next.handoffAlertPhone = phone;
+  }
+
+  if (input.externalFrontendUrl !== undefined) next.externalFrontendUrl = parseExternalFrontendUrl(input.externalFrontendUrl);
   if (input.allowedOrigins !== undefined) next.allowedOrigins = parseAllowedOrigins(input.allowedOrigins);
+  // The main address is never repeated among the extra ones, and extras need a main address
+  next.allowedOrigins = next.allowedOrigins.filter((origin) => origin !== next.externalFrontendUrl);
+  if (next.externalFrontendUrl === null) {
+    if (next.allowedOrigins.length > 0 && input.allowedOrigins !== undefined) {
+      throw new ValidationError('allowedOrigins needs an externalFrontendUrl: set the main address first');
+    }
+    next.allowedOrigins = [];
+  }
   if (input.notifyBuyersOnShipment !== undefined) {
     if (typeof input.notifyBuyersOnShipment !== 'boolean') throw new ValidationError('notifyBuyersOnShipment must be true or false');
     next.notifyBuyersOnShipment = input.notifyBuyersOnShipment;
@@ -103,6 +144,11 @@ export function applyStoreSettings(current: StoreSettings, input: StoreSettingsI
   if (input.notifyBuyersOnRefund !== undefined) {
     if (typeof input.notifyBuyersOnRefund !== 'boolean') throw new ValidationError('notifyBuyersOnRefund must be true or false');
     next.notifyBuyersOnRefund = input.notifyBuyersOnRefund;
+  }
+  for (const key of ['notifyBuyersWhatsappOnOrder', 'notifyBuyersWhatsappOnShipment', 'notifyBuyersWhatsappOnRefund', 'notifyBuyersWhatsappOnUnpaid'] as const) {
+    if (input[key] === undefined) continue;
+    if (typeof input[key] !== 'boolean') throw new ValidationError(`${key} must be true or false`);
+    next[key] = input[key];
   }
   return next;
 }

@@ -16,7 +16,6 @@ export const TENANT_TABLES_IN_DELETE_ORDER = [
   'conversations',
   'channels',
   'agents',
-  'design_runs',
   'notification_ledger',
   'shipment_events',
   'shipment_items',

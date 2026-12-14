@@ -107,7 +107,7 @@ export class ResolvePublicCors {
     const found = await this.runner.runAsSystem(() => this.directory.findBySlug(slug));
     const store =
       found && found.status === 'active'
-        ? { storeId: found.storeId, slug: found.slug, customHostname: found.customHostname, allowedOrigins: found.settings.allowedOrigins }
+        ? { storeId: found.storeId, slug: found.slug, customHostname: found.customHostname, allowedOrigins: [...(found.settings.externalFrontendUrl ? [found.settings.externalFrontendUrl] : []), ...found.settings.allowedOrigins] }
         : null;
     this.stores.set(slug, store);
     return store;

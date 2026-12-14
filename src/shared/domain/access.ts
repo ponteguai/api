@@ -15,6 +15,8 @@ export const PERMISSIONS = [
   'team:manage',
   'channels:manage',
   'audit:read',
+  // Export and erasure of a customer's personal data (LGPD): management only
+  'privacy:manage',
   // Lets AI clients (the authenticated MCP server) act for the company: a decision of the owner alone
   'ai_access:manage',
 ] as const;

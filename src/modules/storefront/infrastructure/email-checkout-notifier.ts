@@ -1,21 +1,49 @@
+import { NO_BUYER_WHATSAPP, type BuyerWhatsapp } from '../../../shared/application/buyer-whatsapp.port';
 import type { EmailSender } from '../../../shared/application/email-sender.port';
 import type { StaffAlerts } from '../../../shared/application/staff-alerts.port';
 import { renderOrderConfirmation, TEST_ORDER_NOTICE, TEST_SUBJECT_PREFIX } from '../../../shared/domain/email-templates';
 import { formatBrl } from '../../../shared/domain/money';
+import { toWhatsappNumber } from '../../../shared/domain/whatsapp-number';
+import { renderOrderPlacedWhatsapp } from '../../../shared/domain/whatsapp-templates';
 import type { CheckoutNotifier } from '../application/ports';
 
 type Log = (message: string) => void;
 
-/** Order confirmation to the buyer (when they gave an e-mail) and a heads-up to the store's owners and admins. */
+/** Order confirmation to the buyer (e-mail, and WhatsApp when the store turned it on) and a heads-up to the store's owners and admins. */
 export class EmailCheckoutNotifier implements CheckoutNotifier {
   constructor(
     private readonly sender: EmailSender,
     private readonly alerts: StaffAlerts,
     private readonly log: Log,
+    private readonly whatsapp: BuyerWhatsapp = NO_BUYER_WHATSAPP,
   ) {}
 
   async orderPlaced(info: Parameters<CheckoutNotifier['orderPlaced']>[0]): Promise<void> {
+    const phone = info.notifyWhatsapp ? toWhatsappNumber(info.customer.phone) : null;
     const tasks: Promise<void>[] = [
+      ...(phone
+        ? [
+            this.whatsapp
+              .send({
+                tenantId: info.tenantId,
+                storeId: info.storeId,
+                phone,
+                text: renderOrderPlacedWhatsapp({
+                  storeName: info.storeName,
+                  reference: info.reference,
+                  buyerName: info.customer.name,
+                  lines: info.items.map((item) => ({ description: item.description, quantity: item.quantity, total: formatBrl(item.unitPriceCents * item.quantity) })),
+                  total: formatBrl(info.totalCents),
+                  paymentUrl: info.checkoutUrl,
+                  storeUrl: info.storeUrl,
+                  test: info.test,
+                }),
+              })
+              .then((result) => {
+                if (result === 'failed') this.log('order WhatsApp notification not delivered');
+              }),
+          ]
+        : []),
       this.alerts.notify(info.tenantId, {
         title: `${info.test ? TEST_SUBJECT_PREFIX : ''}Novo pedido online ${info.reference} - ${info.storeName}`,
         lines: [
@@ -50,6 +78,7 @@ export class EmailCheckoutNotifier implements CheckoutNotifier {
               })),
               total: formatBrl(info.totalCents),
               paymentUrl: info.checkoutUrl,
+              storeUrl: info.storeUrl,
               test: info.test,
             });
             const result = await this.sender.send({

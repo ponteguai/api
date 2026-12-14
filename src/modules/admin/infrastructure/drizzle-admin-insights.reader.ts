@@ -93,13 +93,12 @@ export class DrizzleAdminInsightsReader implements AdminInsightsReader {
     }));
   }
 
-  async tenantAiUsage(month: UsageMonth): Promise<{ aiReplies: number; designRuns: number }> {
-    // Same definitions as the plan allowance (UsageRepository.countAgentReplies / countDesignRuns), bounded to the month
+  async tenantAiUsage(month: UsageMonth): Promise<{ aiReplies: number }> {
+    // Same definition as the plan allowance (UsageRepository.countAgentReplies), bounded to the month
     const [row] = await this.rows(sql`
       select
         (select count(*) from messages where direction = 'out' and sender = 'agent'
-           and created_at >= ${month.start}::timestamptz and created_at < ${month.end}::timestamptz)::int as replies,
-        (select count(*) from design_runs where created_at >= ${month.start}::timestamptz and created_at < ${month.end}::timestamptz)::int as runs`);
-    return { aiReplies: num(row?.replies), designRuns: num(row?.runs) };
+           and created_at >= ${month.start}::timestamptz and created_at < ${month.end}::timestamptz)::int as replies`);
+    return { aiReplies: num(row?.replies) };
   }
 }

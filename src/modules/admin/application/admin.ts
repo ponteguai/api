@@ -62,8 +62,6 @@ export interface AdminTenantDetail {
     agents: { used: number; limit: number | null };
     /** This calendar month (Brazil, UTC-3). */
     aiReplies: { used: number; limit: number | null };
-    /** This calendar month (Brazil, UTC-3). */
-    designRuns: { used: number; limit: number | null };
   };
   /** Live orders only. */
   gmvByMonth: { month: string; gmvCents: number; orders: number }[];
@@ -133,7 +131,6 @@ export interface AdminListInput {
 export interface TenantOwnUsage {
   agents: number;
   aiReplies: number;
-  designRuns: number;
 }
 
 export interface AdminReader {
@@ -233,7 +230,6 @@ export class GetAdminTenant {
         ...usage,
         agents: { ...usage.agents, used: own.agents },
         aiReplies: { ...usage.aiReplies, used: own.aiReplies },
-        designRuns: { ...usage.designRuns, used: own.designRuns },
       },
     };
   }

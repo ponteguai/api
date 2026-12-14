@@ -1,6 +1,9 @@
+import { NO_BUYER_WHATSAPP, type BuyerWhatsapp } from '../../../shared/application/buyer-whatsapp.port';
 import type { EmailSender } from '../../../shared/application/email-sender.port';
 import type { TenantTransactionRunner } from '../../../shared/application/tenant-transaction-runner.port';
 import { renderShipmentUpdate } from '../../../shared/domain/email-templates';
+import { toWhatsappNumber } from '../../../shared/domain/whatsapp-number';
+import { renderShipmentWhatsapp } from '../../../shared/domain/whatsapp-templates';
 import { eventForShipmentStatus, formatCalendarDate } from '../domain/shipment-events';
 import type { NotificationLedger, ShipmentChange, ShipmentNotificationContext, ShipmentNotificationReader, ShipmentNotifier } from './shipment-notifications';
 
@@ -22,6 +25,7 @@ export class NotifyBuyerOfShipment implements ShipmentNotifier {
     private readonly ledger: NotificationLedger,
     private readonly sender: EmailSender,
     private readonly log: Log,
+    private readonly whatsapp: BuyerWhatsapp = NO_BUYER_WHATSAPP,
   ) {}
 
   shipmentStatusChanged(change: ShipmentChange): void {
@@ -29,6 +33,47 @@ export class NotifyBuyerOfShipment implements ShipmentNotifier {
     this.process(change).catch((error: unknown) => {
       this.log(`shipment notification failed: ${scrub(error instanceof Error ? error.message : String(error))}`);
     });
+    this.processWhatsapp(change).catch((error: unknown) => {
+      this.log(`shipment WhatsApp notification failed: ${scrub(error instanceof Error ? error.message : String(error))}`);
+    });
+  }
+
+  /** Exposed for tests: resolves when the WhatsApp message has been handled. Recorded once per (shipment, event), apart from the e-mail. */
+  async processWhatsapp(change: ShipmentChange): Promise<void> {
+    const event = eventForShipmentStatus(change.shipment.status);
+    if (!event) return;
+    const { shipment, tenantId } = change;
+    const subject = { subjectId: shipment.id, event, kind: 'shipment_status_whatsapp' as const };
+
+    const prepared = await this.runner.run(tenantId, async () => {
+      const found = await this.reader.find(change.orderId);
+      // Off stores leave no trace: the switch is opt-in
+      if (!found?.notifyWhatsapp) return null;
+      if (!(await this.ledger.claim({ tenantId, ...subject }))) return null;
+      const phone = toWhatsappNumber(found.buyerPhone);
+      if (!phone) {
+        await this.ledger.settle(subject, 'skipped_no_phone');
+        return null;
+      }
+      return { found, phone };
+    });
+    if (!prepared) return;
+
+    const { found, phone } = prepared;
+    const text = renderShipmentWhatsapp({
+      event,
+      storeName: found.storeName,
+      reference: found.reference,
+      buyerName: found.buyerName,
+      carrier: shipment.carrier,
+      trackingCode: shipment.trackingCode,
+      trackingUrl: shipment.trackingUrl,
+      estimatedDelivery: formatCalendarDate(shipment.estimatedDeliveryDate),
+      storeUrl: found.storeUrl,
+      test: found.isTest,
+    });
+    const result = await this.whatsapp.send({ tenantId, storeId: found.storeId, phone, text });
+    await this.runner.run(tenantId, () => this.ledger.settle(subject, result === 'sent' ? 'sent' : result === 'no_channel' ? 'skipped_no_channel' : 'failed'));
   }
 
   /** Exposed for tests: resolves when the notification has been handled. */
@@ -67,6 +112,7 @@ export class NotifyBuyerOfShipment implements ShipmentNotifier {
         trackingUrl: shipment.trackingUrl,
         estimatedDelivery: formatCalendarDate(shipment.estimatedDeliveryDate),
         contactEmail: context.storeContactEmail,
+        storeUrl: context.storeUrl,
         test: context.isTest,
       });
       const result = await this.sender.send({

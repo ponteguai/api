@@ -10,12 +10,10 @@ export interface PlanLimits {
   agents: number | null;
   /** Messages the AI agents send per calendar month. At the limit the agent hands the conversation to a person. */
   aiRepliesPerMonth: number | null;
-  /** Successful AI design generations per calendar month. */
-  designRunsPerMonth: number | null;
 }
 
-export const LIMIT_KEYS = ['stores', 'members', 'channels', 'agents', 'aiRepliesPerMonth', 'designRunsPerMonth'] as const;
-export const NO_LIMITS: PlanLimits = { stores: null, members: null, channels: null, agents: null, aiRepliesPerMonth: null, designRunsPerMonth: null };
+export const LIMIT_KEYS = ['stores', 'members', 'channels', 'agents', 'aiRepliesPerMonth'] as const;
+export const NO_LIMITS: PlanLimits = { stores: null, members: null, channels: null, agents: null, aiRepliesPerMonth: null };
 
 /**
  * The start of the calendar month `now` falls in, in Brazil (UTC-3, no daylight saving): the window the monthly limits
@@ -85,7 +83,6 @@ export const limitsSchema = z.strictObject({
   channels: limit,
   agents: limit,
   aiRepliesPerMonth: limit,
-  designRunsPerMonth: limit,
 });
 
 export const PLAN_KEY_PATTERN = /^[a-z0-9][a-z0-9_-]{1,30}$/;

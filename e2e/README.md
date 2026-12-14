@@ -10,7 +10,7 @@ End-to-end tests (Playwright + TypeScript) for **Ponteguai**, split by project a
 
 Each project owns the tests of what it ships, so a change in one repository changes its own e2e in the same pull request. What is shared
 (this folder's `lib/` and `stack/`) is browser-free: **Postgres with row-level security** (as the runtime role `platform_app`), the **real
-API**, and fakes for the third parties only: Pagar.me (payment links), the OpenAI-compatible model behind "design with AI", Vercel
+API**, and fakes for the third parties only: Pagar.me (payment links), Vercel
 (project domains), an SMTP sink and the Clerk Backend API. Clerk sessions are locally signed tokens for the storefront and API suites and
 **real** for the dashboard suite.
 
@@ -80,7 +80,6 @@ Scripts, in each repository: `e2e` (run), `e2e:typecheck`, `e2e:lint`; in the AP
 | 3301 | `ponteguai-api` (`tsx src/main.ts`) | `TRUST_PROXY_HOPS=1`; no Vercel settings (the `development` domain provider); `FRONTEND_TRUST_TOKEN`; calls to `api.clerk.com` go to the fake Clerk (3312); users arrive through a signed Clerk webhook, sessions are RS256 JWTs minted with a key pair generated per run (`CLERK_JWT_KEY`, header `cat: cl_B7d4PD111AAA`) |
 | 3302 | `ponteguai-storefront` (`next dev`) | **started by the storefront's Playwright config, not by the stack.** Path mode: `http://localhost:3302/<slug>`; no `PLATFORM_DOMAIN`; same `FRONTEND_TRUST_TOKEN` as the APIs (read from the state file; its server-side calls send `X-Frontend-Token`; dev has no trustworthy client address, so no `X-Client-Ip`). `<slug>.localhost:3302` is an unknown host (404). A custom domain is served when the request carries it as `Host` |
 | 3303 | `ponteguai-dashboard` (`next dev`) | **started by the dashboard's Playwright config**, only when the Clerk variables are set |
-| 3304 | fake OpenAI-compatible model | answers 1-3 valid designs; `GET /__requests` shows what the API sent |
 | 3305 | fake Pagar.me | payment links + a hosted payment page; `GET /__requests` |
 | 3306 | e2e edge proxy | in front of the API for the storefront (server and browser), see below |
 | 3307 | second API instance with the real Clerk keys | only with `E2E_WITH_CLERK=1`; the dashboard talks to this one; its calls to `api.clerk.com` are not redirected, so its platform-admin lookup asks the real Clerk |

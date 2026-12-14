@@ -9,7 +9,7 @@ import { parseCatalogFilter, type CatalogFacets } from '../../catalog/domain/pro
 import type { CustomerRepository } from '../../customers/application/ports';
 import type { StorefrontDirectory } from '../../domains/application/ports';
 import { Order, type OrderSnapshot } from '../../orders/domain/order';
-import type { OrderRepository } from '../../orders/application/ports';
+import type { OrderOrigin, OrderRepository } from '../../orders/application/ports';
 import type { CreatePaymentLink } from '../../payments/application/payment-use-cases';
 import type { GatewayCredentialRepository, PaymentRepository } from '../../payments/application/ports';
 import type { ShipmentEventRepository } from '../../orders/application/shipment-events';
@@ -56,6 +56,10 @@ export interface LocatedStore {
   slug: string;
   name: string;
   contactEmail: string | null;
+  /** The store's own frontend (its first allowed origin), when it has one. */
+  externalFrontendUrl: string | null;
+  /** The store sends a WhatsApp message when an order is received. */
+  notifyWhatsappOnOrder: boolean;
 }
 
 /** Finds the store behind a public slug. Anything unknown, malformed or suspended is simply "not found". */
@@ -74,7 +78,7 @@ export class StoreLocator {
     }
     const store = await this.runner.runAsSystem(() => this.directory.findBySlug(slug));
     if (!store || store.status !== 'active') throw new NotFoundError('Store');
-    return { tenantId: store.tenantId, storeId: store.storeId, slug: store.slug, name: store.name, contactEmail: store.settings.contactEmail };
+    return { tenantId: store.tenantId, storeId: store.storeId, slug: store.slug, name: store.name, contactEmail: store.settings.contactEmail, externalFrontendUrl: store.settings.externalFrontendUrl, notifyWhatsappOnOrder: store.settings.notifyBuyersWhatsappOnOrder };
   }
 }
 
@@ -90,6 +94,11 @@ export interface PublicStoreProfile {
   customDomain: string | null;
   /** Set when the requested slug is a former one; callers should redirect to this slug. */
   redirectToSlug: string | null;
+  /**
+   * The store has its own frontend (its first allowed origin). Storefronts should not render the store: point visitors
+   * to this address instead.
+   */
+  externalFrontendUrl: string | null;
   /** Custom design chosen by the owner (null: the storefront uses its default look). */
   theme: StoreTheme | null;
   /** The store's payment gateway uses a sandbox key: orders are test orders and no real payment happens. Storefronts should say so. */
@@ -126,8 +135,9 @@ export class GetPublicStore {
       primaryColor,
       contactEmail,
       contactPhone,
-      customDomain: store.customHostname,
+      customDomain: store.settings.externalFrontendUrl ? null : store.customHostname,
       redirectToSlug: store.matchedSlug === store.slug ? null : store.slug,
+      externalFrontendUrl: store.settings.externalFrontendUrl,
       theme: tryParseStoreTheme(store.theme),
       testMode: store.paymentsMode === 'test',
       onlinePayments: store.paymentsMode === 'test' || store.paymentsMode === 'live',
@@ -330,6 +340,8 @@ export interface CheckoutInput {
   /** Optional delivery address (the recipient is often not the buyer). */
   shippingAddress?: unknown;
   idempotencyKey?: string | null;
+  /** Where the order comes from; a storefront checkout when omitted. The WhatsApp agent passes its conversation. */
+  origin?: OrderOrigin;
 }
 
 export interface CheckoutResult {
@@ -418,7 +430,7 @@ export class StorefrontCheckout {
         this.clock.newId,
         now,
       );
-      await this.orders.insert(order);
+      await this.orders.insert(order, input.origin ?? { source: 'storefront' });
 
       const { token, tokenHash } = newOrderAccessToken();
       await this.access.setTokenHash(order.id, tokenHash);
@@ -461,6 +473,9 @@ export class StorefrontCheckout {
         tenantId: store.tenantId,
         storeName: store.name,
         storeContactEmail: store.contactEmail,
+        storeUrl: store.externalFrontendUrl,
+        storeId: store.storeId,
+        notifyWhatsapp: store.notifyWhatsappOnOrder,
         reference: placed.snapshot.id.slice(0, 8).toUpperCase(),
         customer: {
           name: typeof input.customer.name === 'string' ? input.customer.name.trim() : 'Cliente',

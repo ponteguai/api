@@ -1,9 +1,11 @@
 import { Logger, Module } from '@nestjs/common';
+import { BUYER_WHATSAPP, type BuyerWhatsapp } from '../../shared/application/buyer-whatsapp.port';
 import { EMAIL_SENDER, type EmailSender } from '../../shared/application/email-sender.port';
 import { SECRET_VAULT, type SecretVault } from '../../shared/application/secret-vault.port';
 import { TENANT_TRANSACTION_RUNNER, type TenantTransactionRunner } from '../../shared/application/tenant-transaction-runner.port';
 import { ENV, type Env } from '../../shared/infrastructure/config/env';
 import { IdentityModule } from '../identity/identity.module';
+import { MessagingModule } from '../assistant/messaging.module';
 import { AUDIT_LOGGER, type AuditLogger } from '../audit/application/audit';
 import { GATEWAY_CREDENTIAL_REPOSITORY, type GatewayCredentialRepository } from '../payments/application/ports';
 import { DrizzleGatewayCredentialRepository } from '../payments/infrastructure/drizzle-gateway-credential.repository';
@@ -50,7 +52,7 @@ function useCase<T>(token: new (...args: never[]) => T, factory: (runner: Runner
 }
 
 @Module({
-  imports: [IdentityModule],
+  imports: [IdentityModule, MessagingModule],
   controllers: [OrdersController, CarriersController, CarrierWebhookController],
   providers: [
     { provide: ORDER_REPOSITORY, useClass: DrizzleOrderRepository },
@@ -63,9 +65,9 @@ function useCase<T>(token: new (...args: never[]) => T, factory: (runner: Runner
     { provide: GATEWAY_CREDENTIAL_REPOSITORY, useClass: DrizzleGatewayCredentialRepository },
     {
       provide: SHIPMENT_NOTIFIER,
-      inject: [TENANT_TRANSACTION_RUNNER, SHIPMENT_NOTIFICATION_READER, NOTIFICATION_LEDGER, EMAIL_SENDER],
-      useFactory: (runner: Runner, reader: ShipmentNotificationReader, ledger: NotificationLedger, sender: EmailSender): ShipmentNotifier =>
-        new NotifyBuyerOfShipment(runner, reader, ledger, sender, (message) => logger.warn(message)),
+      inject: [TENANT_TRANSACTION_RUNNER, SHIPMENT_NOTIFICATION_READER, NOTIFICATION_LEDGER, EMAIL_SENDER, BUYER_WHATSAPP],
+      useFactory: (runner: Runner, reader: ShipmentNotificationReader, ledger: NotificationLedger, sender: EmailSender, whatsapp: BuyerWhatsapp): ShipmentNotifier =>
+        new NotifyBuyerOfShipment(runner, reader, ledger, sender, (message) => logger.warn(message), whatsapp),
     },
     useCase(CreateOrder, (runner, orders, catalog, audit) => new CreateOrder(runner, orders, catalog, undefined, audit)),
     useCase(MarkOrderPaid, (runner, orders, _catalog, audit) => new MarkOrderPaid(runner, orders, undefined, audit)),

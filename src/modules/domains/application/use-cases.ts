@@ -43,6 +43,9 @@ export class AddStoreDomain {
     const hostname = parseCustomHostname(hostnameInput, this.platformDomain);
 
     return this.runner.run(tenantId, async () => {
+      if (await this.domains.externalFrontendUrl(storeId)) {
+        throw new BusinessRuleError('a store with an external frontend cannot have a custom domain: remove its external frontend address first');
+      }
       if ((await this.domains.listForStore(storeId)).length >= MAX_DOMAINS_PER_STORE) {
         throw new BusinessRuleError(`a store can have at most ${MAX_DOMAINS_PER_STORE} domains`);
       }
@@ -173,6 +176,8 @@ export interface PublicStorefront {
   customDomain: string | null;
   /** Set when the requested slug is a former one; callers should redirect to this slug. */
   redirectToSlug: string | null;
+  /** The store has its own frontend (its first allowed origin): the storefront shows a notice pointing there instead of the store. */
+  externalFrontendUrl: string | null;
 }
 
 /** Resolves a storefront request (host and/or slug) to a store. Public: returns only public attributes. */
@@ -190,18 +195,21 @@ export class ResolveStorefront {
     return this.runner.runAsSystem(async () => {
       if (target.mode === 'custom_domain') {
         const store = await this.directory.findByHostname(target.hostname);
-        if (!store || store.status !== 'active') return null;
-        return { slug: store.slug, name: store.name, mode: target.mode, customDomain: target.hostname, redirectToSlug: null };
+        // A store with an external frontend is not served on a custom domain, even one registered before it was set
+        if (!store || store.status !== 'active' || store.settings.externalFrontendUrl) return null;
+        return { slug: store.slug, name: store.name, mode: target.mode, customDomain: target.hostname, redirectToSlug: null, externalFrontendUrl: null };
       }
 
       const store = await this.directory.findBySlug(target.slug);
       if (!store || store.status !== 'active') return null;
+      const external = store.settings.externalFrontendUrl;
       return {
         slug: store.slug,
         name: store.name,
         mode: target.mode,
-        customDomain: store.customHostname,
+        customDomain: external ? null : store.customHostname,
         redirectToSlug: store.matchedSlug === store.slug ? null : store.slug,
+        externalFrontendUrl: external,
       };
     });
   }

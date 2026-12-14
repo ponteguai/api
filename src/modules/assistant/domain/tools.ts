@@ -48,7 +48,10 @@ export const toolArguments = {
       .max(20),
     notes: z.string().max(500).optional(),
   }),
-  handoff_to_human: z.object({ reason: z.string().max(300).describe('Why a person should take over') }),
+  handoff_to_human: z.object({
+    reason: z.string().max(300).describe('Why a person should take over'),
+    summary: z.string().max(600).optional().describe('One to three sentences for the person who will take over: what the customer wants and what was already done or said'),
+  }),
   send_product_photos: z.object({
     products: z
       .array(z.string().min(1).max(200))
@@ -66,8 +69,8 @@ const DESCRIPTIONS: Record<RuntimeTool, string> = {
     'Create an order for the current customer from catalog products and return the payment link. Call it only after the customer confirmed the items and quantities.',
   get_order_status: "Look up the current customer's most recent orders, their payment and shipping status and tracking codes.",
   request_custom_order:
-    'Register a request for items that are not in the catalog. A team member will confirm availability and price; never promise either.',
-  handoff_to_human: 'Transfer the conversation to a human team member (e.g. complaints, refunds, anything you cannot answer from tool data).',
+    'Register a request (pedido avulso) for items that are not in the catalog; it creates the request for the store. Afterwards tell the customer, in the first person, to wait while you come back with the quote. Never promise a price or availability and never say the team will answer.',
+  handoff_to_human: 'Transfer the conversation to a person (e.g. complaints, refunds, anything you cannot answer from tool data). Use it only when you really cannot help yourself. Always give a short summary of the situation for the person who takes over: what the customer wants and what has been done or said so far.',
   send_product_photos:
     'Send the photos of up to 5 catalog products to the customer on WhatsApp: every photo of each product, grouped by product, the first with the name and price as caption. They are delivered right after your reply, so write a short message to go with them and never paste image links.',
 };

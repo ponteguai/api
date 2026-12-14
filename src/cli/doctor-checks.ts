@@ -492,7 +492,7 @@ export function buildChecks(deps: DoctorDeps, options: DoctorOptions): { checks:
       return problems.length > 0 ? { status: 'WARN', detail: `${detail}; ${problems.join('; ')}`, hints } : { status: 'PASS', detail, hints };
     }),
     withEnv('llm', async (env) => {
-      if (!env.LLM_API_KEY) return skip('LLM_API_KEY is not set: agents and design suggestions are disabled');
+      if (!env.LLM_API_KEY) return skip('LLM_API_KEY is not set: agents are disabled');
       if (!options.llm) return skip('not run (a real model call costs money): pass --llm to test it');
       const started = Date.now();
       try {

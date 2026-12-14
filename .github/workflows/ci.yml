@@ -23,11 +23,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0 # the check compares the version with the release tags
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
       - name: Check version, CHANGELOG and tags
@@ -40,23 +40,24 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
         with:
           version: 12.5.1 # keep in sync with PNPM_VERSION in the Dockerfile
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck
       - run: pnpm lint
-      - name: The e2e project type-checks and lints
+      - name: The e2e and evals projects type-check, and the e2e project lints
         run: |
           pnpm e2e:typecheck
           pnpm e2e:lint
+          pnpm evals:typecheck
       - name: The committed OpenAPI files match the code
         run: pnpm openapi:check
       - name: Unit tests with coverage
@@ -66,7 +67,7 @@ jobs:
           COVERAGE_MIN_LINES: "77"
           COVERAGE_MIN_BRANCHES: "81"
           COVERAGE_MIN_FUNCTIONS: "83"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: coverage-unit
@@ -98,13 +99,13 @@ jobs:
       DATABASE_MIGRATION_URL: postgres://platform_owner:platform_owner@localhost:5432/platform
       TEST_DATABASE_URL: postgres://platform_app:platform_app@localhost:5432/platform
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
         with:
           version: 12.5.1 # keep in sync with PNPM_VERSION in the Dockerfile
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: pnpm
@@ -119,7 +120,7 @@ jobs:
           COVERAGE_MIN_LINES: "91"
           COVERAGE_MIN_BRANCHES: "84"
           COVERAGE_MIN_FUNCTIONS: "91"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: coverage-database
@@ -151,13 +152,13 @@ jobs:
       # The API's migrations need a superuser owner; the runtime role (platform_app) is created by the stack
       E2E_DATABASE_ADMIN_URL: postgres://platform_owner:platform_owner@localhost:5432/platform
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
         with:
           version: 12.5.1 # keep in sync with PNPM_VERSION in the Dockerfile
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: pnpm
@@ -169,7 +170,7 @@ jobs:
       - name: Stop the stack
         if: always()
         run: pnpm e2e:down
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: e2e-api-report
@@ -186,11 +187,11 @@ jobs:
     timeout-minutes: 20
     needs: quality
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/build-push-action@v6
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/build-push-action@v7
         with:
           context: .
           push: false

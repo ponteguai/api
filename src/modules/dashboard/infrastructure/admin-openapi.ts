@@ -51,6 +51,8 @@ import * as tenancyHttp from '../../tenancy/infrastructure/tenancy.controller';
 import { AiAccessController } from '../../tenancy/infrastructure/ai-access.controller';
 import * as aiAccessHttp from '../../tenancy/infrastructure/ai-access.controller';
 import { DashboardController } from './dashboard.controller';
+import { AnalyticsController } from '../../analytics/infrastructure/analytics.controller';
+import * as analyticsHttp from '../../analytics/infrastructure/analytics.controller';
 
 type Json = Record<string, unknown>;
 
@@ -77,6 +79,7 @@ export const ADMIN_CONTROLLERS: readonly ControllerClass[] = [
   OrderRequestsController,
   BillingController,
   DashboardController,
+  AnalyticsController,
   AuditLogsController,
   AdminController,
   AdminPlansController,
@@ -135,10 +138,22 @@ const planLimits = (): Json =>
     channels: { ...nullable(int), description: 'WhatsApp numbers' },
     agents: { ...nullable(int), description: 'AI agents' },
     aiRepliesPerMonth: { ...nullable(int), description: 'Messages the AI agents send per calendar month. Once used up, new conversations go to a person (the staff is warned)' },
-    designRunsPerMonth: { ...nullable(int), description: 'Successful AI design generations per calendar month' },
   });
 const ORDER_STATUSES = ['pending_payment', 'paid', 'in_fulfillment', 'completed', 'cancelled'];
 const SHIPMENT_STATUSES = ['pending', 'posted', 'in_transit', 'delivered', 'failed', 'cancelled'];
+
+const agentFunnelCounts: Record<string, Json> = {
+  conversations: { ...int, description: 'Conversations started in the period (`created_at`, São Paulo calendar days)' },
+  answered: { ...int, description: 'Of those, conversations in which the agent sent at least one message' },
+  handedOff: { ...int, description: 'Of those, conversations with a person now (`status` human) or in which staff wrote at least once; not a subset of `answered`' },
+  customRequests: { ...int, description: 'Custom order requests (any status) raised in those conversations' },
+  quotesApproved: { ...int, description: 'Of the custom requests, the ones staff approved (they became orders)' },
+  orders: { ...int, description: 'Orders linked to those conversations (placed by the agent or created from an approved quote); test and cancelled orders are left out' },
+  paidOrders: { ...int, description: 'Of those orders, the ones already paid' },
+  revenueCents: { ...int, description: 'Total of the paid orders minus what was refunded, in cents' },
+  refundedCents: { ...int, description: 'Refunded cents of the paid orders' },
+  aiReplies: { ...int, description: 'Messages the agent sent in the period, whenever the conversation started' },
+};
 
 const publicSchemas = (buildPublicOpenApi(null) as { components: { schemas: Record<string, Json> } }).components.schemas;
 
@@ -198,9 +213,15 @@ function schemas(): Record<string, Json> {
       primaryColor: nullable({ type: 'string', pattern: '^#[0-9a-f]{6}$' }),
       contactEmail: nullable({ type: 'string', format: 'email' }),
       contactPhone: nullable(text),
-      allowedOrigins: array(text),
+      externalFrontendUrl: { ...nullable(text), description: 'The store\'s own frontend (its main address, an https origin) or null when the platform serves the store. A store with one cannot have custom domains. It may call the public API from a browser, and buyer e-mails and the platform address point to it' },
+      allowedOrigins: { ...array(text), description: 'Extra https origins that are also allowed to call the public API (at most 3; only with an `externalFrontendUrl`)' },
       notifyBuyersOnShipment: { ...bool, description: 'E-mail the buyer when a shipment is shipped, delivered or has a problem' },
       notifyBuyersOnRefund: { ...bool, description: 'E-mail the buyer when a refund of their order succeeded (default true)' },
+      notifyBuyersWhatsappOnOrder: { ...bool, description: 'WhatsApp the buyer when their order is received, with the payment link when there is one (default false). Needs a phone on the order and a connected channel of the store' },
+      notifyBuyersWhatsappOnShipment: { ...bool, description: 'WhatsApp the buyer when a shipment is shipped, delivered or has a problem (default false)' },
+      notifyBuyersWhatsappOnRefund: { ...bool, description: 'WhatsApp the buyer when a refund of their order succeeded (default false)' },
+      notifyBuyersWhatsappOnUnpaid: { ...bool, description: 'WhatsApp the buyer a reminder (after about 2 hours and again after a day) while an order with a valid payment link stays unpaid (default false). Needs a phone on the order and a connected channel of the store' },
+      handoffAlertPhone: { ...nullable(text), description: 'A staff number that gets a WhatsApp message, from the store\'s connected channel, when the agent hands a conversation over to a person. Private: never shown to buyers' },
       paymentsMode: { ...enumOf('test', 'live', 'none'), description: 'Mode of the store\'s payment gateway credentials: `test` = a sandbox key (`sk_test_...`), so new orders are test orders (not revenue, not in the platform fee) and the public store says so; `live` = any other key; `none` = no gateway credentials' },
       theme: { description: 'The saved design (see `StoreTheme`), null for the default look' },
       createdAt: dateTime,
@@ -233,7 +254,53 @@ function schemas(): Record<string, Json> {
       effectivePriceCents: int,
       position: int,
     }),
-    Customer: object({ id: uuid, tenantId: uuid, name: text, phone: nullable(text), email: nullable(text), kind: enumOf('retail', 'wholesale'), createdAt: dateTime }),
+    Customer: object({ id: uuid, tenantId: uuid, name: text, phone: nullable(text), email: nullable(text), kind: enumOf('retail', 'wholesale'), erasedAt: { ...nullable(dateTime), description: 'Set once the personal data was erased (LGPD): the customer is then "Cliente removido" and read-only' }, createdAt: dateTime }),
+    CustomerDataExport: object({
+      generatedAt: dateTime,
+      customer: object({ id: uuid, name: text, phone: nullable(text), email: nullable(text), kind: text, createdAt: dateTime }),
+      orders: array(
+        object({
+          id: uuid,
+          storeId: uuid,
+          status: text,
+          isTest: bool,
+          totalCents: int,
+          refundedCents: int,
+          notes: nullable(text),
+          shippingAddress: { description: 'The delivery address as stored, or null' },
+          createdAt: dateTime,
+          paidAt: nullable(dateTime),
+          items: array(object({ description: text, quantity: int, unitPriceCents: int })),
+          shipments: array(
+            object({
+              carrier: nullable(text),
+              trackingCode: nullable(text),
+              status: text,
+              estimatedDeliveryDate: nullable(text),
+              contactName: nullable(text),
+              contactPhone: nullable(text),
+              notes: nullable(text),
+              events: array(object({ occurredAt: dateTime, status: nullable(text), description: text, location: nullable(text) })),
+            }),
+          ),
+          payments: array(object({ provider: text, status: text, amountCents: int, createdAt: dateTime })),
+          refunds: array(object({ status: text, amountCents: int, reason: text, createdAt: dateTime })),
+        }),
+      ),
+      orderRequests: array(object({ createdAt: dateTime, status: text, contactName: nullable(text), items: { description: 'The requested items as typed' }, notes: nullable(text) })),
+      conversations: array(
+        object({
+          startedAt: dateTime,
+          contactName: nullable(text),
+          messages: array(object({ at: dateTime, direction: enumOf('in', 'out'), sender: enumOf('contact', 'agent', 'staff'), text })),
+        }),
+      ),
+    }),
+    CustomerErasure: object({
+      customerId: uuid,
+      erasedAt: dateTime,
+      erased: object({ orders: int, shipments: int, orderRequests: int, conversations: int, messages: int }),
+    }),
     OrderItem: object({ id: uuid, productId: nullable(uuid), description: text, quantity: int, unitPriceCents: int }),
     Shipment: object({
       id: uuid,
@@ -484,9 +551,8 @@ function schemas(): Record<string, Json> {
         channels: int,
         agents: int,
         aiReplies: { ...int, description: 'Messages the AI agents sent in the current month (`monthlyPeriod`)' },
-        designRuns: { ...int, description: 'AI design generations in the current month (`monthlyPeriod`)' },
       }),
-      monthlyPeriod: { ...object({ start: dateTime, end: dateTime }), description: 'The calendar month (Brazil, UTC-3) the monthly limits `aiRepliesPerMonth` and `designRunsPerMonth` count in' },
+      monthlyPeriod: { ...object({ start: dateTime, end: dateTime }), description: 'The calendar month (Brazil, UTC-3) the monthly limit `aiRepliesPerMonth` counts in' },
       upcomingFee: { ...nullable(object({ periodStart: dateTime, revenueCents: int, feeBps: int, estimatedFeeCents: int, renewsAt: nullable(dateTime) })), description: 'Only with an entitled Stripe subscription; `feeBps` is the subscription plan\'s (a plan grant does not change it)' },
     }),
     FeePeriod: object({
@@ -516,7 +582,19 @@ function schemas(): Record<string, Json> {
       pendingOrderRequests: int,
       conversationsWithStaff: int,
     }),
-    StoreThemeState: object({ theme: nullable(ref('StoreTheme')), aiEnabled: bool }),
+    AgentFunnelCounts: object(agentFunnelCounts),
+    AgentFunnelAgent: object({
+      agentId: { ...nullable(uuid), description: 'null groups the conversations of channels without an agent' },
+      name: { ...text, description: '"Sem agente" when there is no agent' },
+      ...agentFunnelCounts,
+    }),
+    AgentFunnel: object({
+      from: { ...text, format: 'date', description: 'First day of the period (São Paulo calendar)' },
+      to: { ...text, format: 'date', description: 'Last day of the period, included' },
+      agents: { ...array(ref('AgentFunnelAgent')), description: 'Agents with conversations started or replies sent in the period, most conversations first' },
+      total: ref('AgentFunnelCounts'),
+    }),
+    StoreThemeState: object({ theme: nullable(ref('StoreTheme')) }),
     AiAccess: object({
       enabled: { ...bool, description: 'Whether AI clients may act for the company (default false)' },
       updatedAt: nullable(dateTime),
@@ -591,7 +669,6 @@ function schemas(): Record<string, Json> {
         channels: object({ used: int, limit: nullable(int) }),
         agents: object({ used: int, limit: nullable(int) }),
         aiReplies: object({ used: { ...int, description: 'This calendar month (Brazil, UTC-3)' }, limit: nullable(int) }),
-        designRuns: object({ used: { ...int, description: 'This calendar month (Brazil, UTC-3)' }, limit: nullable(int) }),
       }),
       gmvByMonth: { ...array(object({ month: { ...text, description: 'YYYY-MM' }, gmvCents: int, orders: int })), description: 'Live orders only' },
       testOrders: { ...int, description: 'Orders placed while any of the tenant\'s stores was in test mode (also per store in `stores[].testOrders`)' },
@@ -655,16 +732,15 @@ function schemas(): Record<string, Json> {
       tenant: object({ id: uuid, name: text, status: enumOf('active', 'suspended') }),
       plan: { ...object({ key: text, name: text }), description: 'The tenant\'s plan today, also for past months (plan history is not kept)' },
       aiReplies: object({ used: int, limit: { ...nullable(int), description: 'null = unlimited' }, percentUsed: { ...nullable(int), description: 'Floored whole percent of the limit; null when unlimited' } }),
-      designRuns: object({ used: int, limit: nullable(int), percentUsed: nullable(int) }),
       aiJobs: { ...object({ dead: int, failed: int }), description: 'AI jobs that ended dead/failed (last updated) in the month' },
-      estimatedCostCents: { ...int, description: 'ESTIMATE: aiReplies x unitCostCents.aiReply + designRuns x unitCostCents.designRun' },
+      estimatedCostCents: { ...int, description: 'ESTIMATE: aiReplies x unitCostCents.aiReply' },
     }),
     AdminAiUsage: object({
       month: { ...text, description: 'YYYY-MM (Brazil, UTC-3)' },
       periodStart: dateTime,
       periodEnd: dateTime,
-      unitCostCents: { ...object({ aiReply: int, designRun: int }), description: 'Assumed unit costs behind the estimate (BRL cents)' },
-      totals: object({ tenants: int, aiReplies: int, designRuns: int, aiJobsDead: int, aiJobsFailed: int, estimatedCostCents: int }),
+      unitCostCents: { ...object({ aiReply: int }), description: 'Assumed unit cost behind the estimate (BRL cents)' },
+      totals: object({ tenants: int, aiReplies: int, aiJobsDead: int, aiJobsFailed: int, estimatedCostCents: int }),
       items: array(ref('AdminAiUsageRow')),
     }),
     AdminFeePeriod: object({ id: uuid, tenantId: uuid, kind: enumOf('renewal', 'final'), periodStart: dateTime, periodEnd: dateTime, revenueCents: int, feeCents: int, status: enumOf('invoiced', 'paid', 'waived'), createdAt: dateTime }),
@@ -787,11 +863,6 @@ function schemas(): Record<string, Json> {
     }),
     AdminIntegrationCheck: object({ integration: enumOf(...PROBED_INTEGRATIONS), ok: bool, detail: text, latencyMs: int, checkedAt: dateTime }),
     ThemePreview: object({ token: text, expiresAt: dateTime, theme: ref('StoreTheme'), slug: text }),
-    ThemeSuggestions: object({
-      suggestions: array(object({ name: text, rationale: text, theme: ref('StoreTheme'), previewToken: text })),
-      expiresAt: dateTime,
-      notes: array(text),
-    }),
     UploadTicket: object({
       uploadUrl: { type: 'string', format: 'uri', description: 'PUT the file here' },
       method: enumOf('PUT'),
@@ -828,7 +899,7 @@ export const ADMIN_OPERATIONS: Record<string, Doc> = {
     tag: 'Stores',
     summary: 'Update a store and its settings',
     description:
-      'Partial update. `logoUrl` accepts any https URL or an image uploaded through `POST /v1/stores/{storeId}/uploads` (which must belong to this tenant). `notifyBuyersOnShipment` and `notifyBuyersOnRefund` turn the buyer e-mails on shipment changes / refunds on or off. Changing `slug` keeps the old one reserved so old links redirect.',
+      'Partial update. `logoUrl` accepts any https URL or an image uploaded through `POST /v1/stores/{storeId}/uploads` (which must belong to this tenant). `notifyBuyersOnShipment` and `notifyBuyersOnRefund` turn the buyer e-mails on shipment changes / refunds on or off; `notifyBuyersWhatsappOnOrder`, `notifyBuyersWhatsappOnShipment` and `notifyBuyersWhatsappOnRefund` (off by default) do the same for WhatsApp messages sent from the store\'s connected channel to the order\'s phone, once per event. Changing `slug` keeps the old one reserved so old links redirect.',
     body: tenancyHttp.updateStoreBody,
     response: ref('Store'),
   },
@@ -891,6 +962,25 @@ export const ADMIN_OPERATIONS: Record<string, Doc> = {
   'GET /v1/customers': { id: 'listCustomers', tag: 'Customers', summary: 'List customers', query: customersHttp.listQuery, response: list('Customer'), paginated: true },
   'GET /v1/customers/{customerId}': { id: 'getCustomer', tag: 'Customers', summary: 'One customer', response: ref('Customer') },
   'PATCH /v1/customers/{customerId}': { id: 'updateCustomer', tag: 'Customers', summary: 'Update a customer', body: customersHttp.updateCustomerBody, response: ref('Customer') },
+  'GET /v1/customers/{customerId}/export': {
+    id: 'exportCustomerData',
+    tag: 'Customers',
+    summary: 'Export everything held about a customer (LGPD)',
+    description:
+      'A JSON file (`Content-Disposition: attachment`, never cached) with the customer, every order (items, delivery address, notes, shipments with their buyer-visible events, payments, refunds), the custom order requests and the WhatsApp conversations with the customer\'s number (matched by the last 10 digits of the phone) with every message. Meant to be handed to the data subject on request (LGPD art. 18, II). Audited (`customer.exported`, counts only, never the data). `422` for a customer whose data was already erased.',
+    response: ref('CustomerDataExport'),
+    notes: 'Needs `privacy:manage` (owner, admin).',
+  },
+  'POST /v1/customers/{customerId}/erase': {
+    id: 'eraseCustomerData',
+    tag: 'Customers',
+    summary: 'Erase the personal data of a customer (LGPD, irreversible)',
+    description:
+      'The customer\'s buyer asked to be forgotten (LGPD art. 18, VI). `confirmName` must be the customer\'s exact name (400 otherwise). Refused with `422` while the customer has orders in progress (waiting for payment or being fulfilled) or when the data was already erased. Orders and payments are **kept**, anonymized, for the company\'s fiscal and legal obligations: the customer becomes "Cliente removido" (no phone, no e-mail, `erasedAt` set, read-only), and the delivery address, order notes, shipment contact and notes, manual shipment timeline notes and the order tracking link are cleared; the WhatsApp conversations with the number (all messages and queued AI turns) are deleted and the custom order requests lose the name, phone and notes. One transaction, audited (`customer.erased`, counts only). Data held by third parties (the payment gateway, WhatsApp itself, e-mail providers) is not touched.',
+    body: customersHttp.eraseCustomerBody,
+    response: ref('CustomerErasure'),
+    notes: 'Needs `privacy:manage` (owner, admin).',
+  },
 
   'POST /v1/orders': { id: 'createOrder', tag: 'Orders', summary: 'Create an order', body: ordersHttp.createOrderBody, status: 201, response: ref('Order') },
   'GET /v1/orders': { id: 'listOrders', tag: 'Orders', summary: 'List orders, newest first', description: 'Query `test` filters test orders: `all` (default, nothing disappears), `exclude` or `only`; `X-Total-Count` follows the filter.', query: ordersHttp.listQuery, response: list('OrderSummary'), paginated: true },
@@ -947,10 +1037,9 @@ export const ADMIN_OPERATIONS: Record<string, Doc> = {
   'DELETE /v1/stores/{storeId}/products/{productId}': { id: 'unpublishStoreProduct', tag: 'Storefront', summary: 'Remove a product from the store', status: 204 },
   'POST /v1/orders/{orderId}/share-link': { id: 'createOrderShareLink', tag: 'Storefront', summary: 'Issue the customer\'s order access token', status: 201, response: object({ token: text }), notes: 'Rotates the token: links issued before stop working. Never cached.' },
 
-  'GET /v1/stores/{storeId}/theme': { id: 'getStoreTheme', tag: 'Design', summary: 'The saved design and whether AI suggestions are available', response: ref('StoreThemeState') },
+  'GET /v1/stores/{storeId}/theme': { id: 'getStoreTheme', tag: 'Design', summary: 'The saved design', response: ref('StoreThemeState') },
   'PUT /v1/stores/{storeId}/theme': { id: 'saveStoreTheme', tag: 'Design', summary: 'Save the design (`null` removes it)', body: designHttp.themeBody, response: object({ theme: nullable(ref('StoreTheme')) }) },
   'POST /v1/stores/{storeId}/theme/preview': { id: 'createThemePreview', tag: 'Design', summary: 'A signed link to preview an unsaved design on the storefront', body: designHttp.themeBody, response: ref('ThemePreview') },
-  'POST /v1/stores/{storeId}/theme/suggest': { id: 'suggestStoreDesign', tag: 'Design', summary: 'Ask the AI for design suggestions', description: 'Up to 3 images (data URLs, 7 MB body limit) or a reference URL. Rate limited per tenant per hour.', body: designHttp.suggestBody, response: ref('ThemeSuggestions') },
 
   'GET /v1/agents': { id: 'listAgents', tag: 'WhatsApp', summary: 'AI agents', response: list('Agent') },
   'POST /v1/agents': { id: 'createAgent', tag: 'WhatsApp', summary: 'Create an agent', body: assistantHttp.createAgentBody, status: 201, response: ref('Agent') },
@@ -980,7 +1069,16 @@ export const ADMIN_OPERATIONS: Record<string, Doc> = {
   'POST /v1/conversations/{conversationId}/messages': { id: 'sendStaffMessage', tag: 'WhatsApp', summary: 'Answer as a person (takes the conversation over from the agent)', body: assistantHttp.staffMessageBody, status: 201, response: ref('ChatMessage') },
   'PATCH /v1/conversations/{conversationId}': { id: 'setConversationStatus', tag: 'WhatsApp', summary: 'Hand a conversation to the agent, a person, or close it', body: assistantHttp.conversationStatusBody, status: 204 },
   'GET /v1/order-requests': { id: 'listOrderRequests', tag: 'WhatsApp', summary: 'Off-catalog orders proposed by the agents', query: assistantHttp.pageQuery, response: list('OrderRequest'), paginated: true },
-  'POST /v1/order-requests/{requestId}/approve': { id: 'approveOrderRequest', tag: 'WhatsApp', summary: 'Price and approve a request (creates the order)', body: assistantHttp.approveOrderRequestBody, status: 201, response: ref('Order') },
+  'POST /v1/order-requests/{requestId}/approve': {
+    id: 'approveOrderRequest',
+    tag: 'WhatsApp',
+    summary: 'Price and approve a request (creates the order and sends the quote to the customer)',
+    description:
+      'Staff price every requested item (`unitPricesCents`, one per item). Approving creates the real order (pending payment, `source: quote`, linked to the conversation for the analytics). Unless `notifyCustomer` is `false`, the customer who asked for it on WhatsApp is then sent the quote (items, total and, when the store has a payment gateway, a payment link) from the store\'s connected channel, and the message is kept in the conversation. The answer is the order plus `customerNotification`: `sent`, `no_channel` (no connected channel), `failed` (the send failed: tell the customer yourself) or `skipped` (not asked for, or no usable phone). The approval never fails because of the message.',
+    body: assistantHttp.approveOrderRequestBody,
+    status: 201,
+    response: { allOf: [ref('Order'), object({ customerNotification: enumOf('sent', 'no_channel', 'failed', 'skipped') })] },
+  },
   'POST /v1/order-requests/{requestId}/reject': { id: 'rejectOrderRequest', tag: 'WhatsApp', summary: 'Reject a request', status: 204 },
 
   'GET /v1/billing': { id: 'getBilling', tag: 'Billing', summary: 'Plan, usage and the fee accumulated so far', response: ref('BillingOverview') },
@@ -989,6 +1087,16 @@ export const ADMIN_OPERATIONS: Record<string, Doc> = {
   'POST /v1/billing/portal': { id: 'openBillingPortal', tag: 'Billing', summary: 'Stripe Billing Portal URL', response: ref('RedirectUrl') },
 
   'GET /v1/dashboard/summary': { id: 'getDashboardSummary', tag: 'Dashboard', summary: 'Counters and revenue for the home screen', response: ref('DashboardSummary'), notes: 'Never cached.' },
+  'GET /v1/analytics/agents': {
+    id: 'getAgentFunnel',
+    tag: 'Dashboard',
+    summary: 'Funnel from conversation to order to payment, by WhatsApp agent',
+    description:
+      'Follows the conversations **started** in the period (`from`/`to`, inclusive `YYYY-MM-DD` days on the São Paulo calendar; default the last 30 days, at most 366 days; `storeId` limits it to one store\'s channels): conversations -> answered by the agent -> handed to a person; custom requests and approved quotes; orders linked to those conversations (placed by the agent or created from an approved quote, never test or cancelled orders) -> paid -> revenue net of refunds. Orders and payments are counted whenever they happen, so recent conversations are still maturing. `aiReplies` counts the agent\'s messages sent in the period. Conversations of channels without an agent come as `agentId: null`, name "Sem agente".',
+    query: analyticsHttp.agentFunnelQuery,
+    response: ref('AgentFunnel'),
+    notes: 'Never cached.',
+  },
 
   'GET /v1/audit-logs': {
     id: 'listAuditLogs',
@@ -1077,7 +1185,7 @@ export const ADMIN_OPERATIONS: Record<string, Doc> = {
     tag: 'Admin',
     summary: 'AI usage per tenant for a month, heaviest first, with month totals',
     description:
-      '`month` = `YYYY-MM` (default: the current month, Brazil UTC-3; never a future one). AI replies and design runs are the counters the plan allowance uses; `estimatedCostCents` is an **estimate** from assumed unit costs (`unitCostCents`), not a provider bill. `totals` cover every tenant; `items` is the requested page and `X-Total-Count` the number of tenants.',
+      '`month` = `YYYY-MM` (default: the current month, Brazil UTC-3; never a future one). AI replies are the counter the plan allowance uses; `estimatedCostCents` is an **estimate** from assumed unit costs (`unitCostCents`), not a provider bill. `totals` cover every tenant; `items` is the requested page and `X-Total-Count` the number of tenants.',
     query: adminInsightsHttp.adminAiUsageQuery,
     response: ref('AdminAiUsage'),
     paginated: true,
@@ -1186,7 +1294,7 @@ export const ADMIN_OPERATIONS: Record<string, Doc> = {
     tag: 'Admin',
     summary: 'Platform health: status with reasons, integrations (configured, last success, last error), versions, migrations, AI job failures',
     description:
-      '`status` is `down` when the database is unreachable or migrations of this build are pending, `degraded` when Redis or the MCP server is unreachable, an integration\'s last call failed or AI jobs died in the last 24 h, `ok` otherwise. Last success / last error of the language model, design model, WhatsApp (Evolution), e-mail and Stripe are kept **in memory by the API process that answers** (they reset on restart; with several replicas each one reports its own). Database and Redis are probed on each call, the MCP server at most every 30 s (`MCP_HEALTH_URL`). No paid call is ever made here. Pagar.me credentials are per store and are not listed.',
+      '`status` is `down` when the database is unreachable or migrations of this build are pending, `degraded` when Redis or the MCP server is unreachable, an integration\'s last call failed or AI jobs died in the last 24 h, `ok` otherwise. Last success / last error of the language model, WhatsApp (Evolution), e-mail and Stripe are kept **in memory by the API process that answers** (they reset on restart; with several replicas each one reports its own). Database and Redis are probed on each call, the MCP server at most every 30 s (`MCP_HEALTH_URL`). No paid call is ever made here. Pagar.me credentials are per store and are not listed.',
     response: ref('AdminHealth'),
   },
   'POST /v1/admin/health/check/{integration}': {
@@ -1242,6 +1350,7 @@ const PERMISSION_DESCRIPTION: Record<Permission, string> = {
   'team:manage': 'owner, admin',
   'channels:manage': 'owner, admin',
   'audit:read': 'owner, admin',
+  'privacy:manage': 'owner, admin',
   'ai_access:manage': 'owner only',
 };
 

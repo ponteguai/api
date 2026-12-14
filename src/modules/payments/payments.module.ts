@@ -1,10 +1,12 @@
 import { Logger, Module } from '@nestjs/common';
+import { BUYER_WHATSAPP, type BuyerWhatsapp } from '../../shared/application/buyer-whatsapp.port';
 import { EMAIL_SENDER, type EmailSender } from '../../shared/application/email-sender.port';
 import { SECRET_VAULT, type SecretVault } from '../../shared/application/secret-vault.port';
 import { TENANT_TRANSACTION_RUNNER, type TenantTransactionRunner } from '../../shared/application/tenant-transaction-runner.port';
 import { ENV, type Env } from '../../shared/infrastructure/config/env';
 import { MetricsService } from '../../shared/infrastructure/observability/metrics';
 import { IdentityModule } from '../identity/identity.module';
+import { MessagingModule } from '../assistant/messaging.module';
 import { ORDER_REPOSITORY, type OrderRepository } from '../orders/application/ports';
 import { NOTIFICATION_LEDGER, type NotificationLedger } from '../orders/application/shipment-notifications';
 import { OrdersModule } from '../orders/orders.module';
@@ -35,6 +37,9 @@ import {
   DrizzleWebhookEventRepository,
 } from './infrastructure/drizzle-gateway-credential.repository';
 import { DrizzleRefundNotificationReader, DrizzleRefundRepository } from './infrastructure/drizzle-refund.repository';
+import { PAYMENT_REMINDER_READER, RemindUnpaidOrders, type PaymentReminderReader } from './application/payment-reminders';
+import { DrizzlePaymentReminderReader } from './infrastructure/drizzle-payment-reminders';
+import { PaymentReminderScheduler } from './infrastructure/payment-reminder.scheduler';
 import { PaymentCredentialsController } from './infrastructure/payment-credentials.controller';
 import { OrderPaymentsController, PagarmeWebhookController } from './infrastructure/payments.controllers';
 import { PagarmeGateway } from './infrastructure/pagarme-gateway';
@@ -44,7 +49,7 @@ type Runner = TenantTransactionRunner;
 const logger = new Logger('Payments');
 
 @Module({
-  imports: [IdentityModule, OrdersModule],
+  imports: [IdentityModule, OrdersModule, MessagingModule],
   controllers: [PaymentCredentialsController, OrderPaymentsController, OrderRefundsController, PagarmeWebhookController],
   providers: [
     { provide: GATEWAY_CREDENTIAL_REPOSITORY, useClass: DrizzleGatewayCredentialRepository },
@@ -52,11 +57,22 @@ const logger = new Logger('Payments');
     { provide: WEBHOOK_EVENT_REPOSITORY, useClass: DrizzleWebhookEventRepository },
     { provide: REFUND_REPOSITORY, useClass: DrizzleRefundRepository },
     { provide: REFUND_NOTIFICATION_READER, useClass: DrizzleRefundNotificationReader },
+    { provide: PAYMENT_REMINDER_READER, useClass: DrizzlePaymentReminderReader },
+    {
+      provide: PaymentReminderScheduler,
+      inject: [ENV, TENANT_TRANSACTION_RUNNER, PAYMENT_REMINDER_READER, NOTIFICATION_LEDGER, BUYER_WHATSAPP],
+      useFactory: (env: Env, runner: Runner, reader: PaymentReminderReader, ledger: NotificationLedger, whatsapp: BuyerWhatsapp): PaymentReminderScheduler => {
+        // Without Evolution there is no channel to send from
+        const available = Boolean(env.EVOLUTION_API_URL && env.EVOLUTION_API_KEY);
+        const job = available ? new RemindUnpaidOrders(runner, reader, ledger, whatsapp, (message) => logger.warn(message)) : null;
+        return new PaymentReminderScheduler(job, env.PAYMENT_REMINDER_INTERVAL_SECONDS * 1000);
+      },
+    },
     {
       provide: REFUND_NOTIFIER,
-      inject: [TENANT_TRANSACTION_RUNNER, REFUND_NOTIFICATION_READER, NOTIFICATION_LEDGER, EMAIL_SENDER],
-      useFactory: (runner: Runner, reader: RefundNotificationReader, ledger: NotificationLedger, sender: EmailSender): RefundNotifier =>
-        new NotifyBuyerOfRefund(runner, reader, ledger, sender, (message) => logger.warn(message)),
+      inject: [TENANT_TRANSACTION_RUNNER, REFUND_NOTIFICATION_READER, NOTIFICATION_LEDGER, EMAIL_SENDER, BUYER_WHATSAPP],
+      useFactory: (runner: Runner, reader: RefundNotificationReader, ledger: NotificationLedger, sender: EmailSender, whatsapp: BuyerWhatsapp): RefundNotifier =>
+        new NotifyBuyerOfRefund(runner, reader, ledger, sender, (message) => logger.warn(message), whatsapp),
     },
     {
       provide: RefundReconciler,

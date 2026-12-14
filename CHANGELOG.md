@@ -3,6 +3,60 @@
 All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [SemVer](https://semver.org/).
 
+## [0.5.0] - 2026-12-12
+
+Deploy: four migrations run before this version starts (automatically through `deploy.yml`): `0007_remove_ai_design.sql` (drops the `design_runs` table and the `designRunsPerMonth` key of the plan limits, constraint included), `0008_whatsapp_buyer_notifications.sql` (three `stores` switches, default off, and the notification ledger's new kinds and outcomes; additive) and `0009_store_external_frontend_url.sql` (the store's main address: see below; it moves each store's first allowed origin to the new column and **keeps at most the next three** as "also allowed", dropping the rest), and `0010_customer_erasure.sql` (`customers.erased_at`; additive). The environment variables `DESIGN_LLM_MODEL` and `DESIGN_AI_PER_HOUR` are no longer read (the startup warns when they are set); `LLM_API_KEY`, `LLM_API_URL` and `LLM_MODEL` now serve the WhatsApp agents only. Dashboard 0.4.0 must ship with this version (it no longer sends or reads the design limit, and it has the WhatsApp switches).
+
+### Added (payment reminders)
+
+- **WhatsApp payment reminders** for unpaid orders: a new store switch `notifyBuyersWhatsappOnUnpaid` (off by default; `handoffAlertPhone` is the other new store setting of `0011_whatsapp_sales_loop.sql`). A job in the API reminds the buyer of a `pending_payment` order (never a test order, at most 72 hours old) with its payment link, two hours after the order was created and again after 24 hours, only while the link is valid and only when the order has a usable phone and the store a connected channel. Once per order and reminder through the notification ledger (kind `payment_reminder_whatsapp`, events `reminder_1` / `reminder_2`, outcomes `sent`, `failed`, `skipped_paid`, `skipped_expired`, `skipped_no_phone`, `skipped_no_channel`), at most 20 per run, safe with several replicas. New optional variable `PAYMENT_REMINDER_INTERVAL_SECONDS` (default 600, 60-3600); the job always runs and each store opts in with its switch. Migration `0012_payment_reminder_events.sql` widens the ledger's `event` check (additive; it runs before this version starts). Abandoned carts are not reminded about: they only exist in the buyer's browser. Dashboard 0.4.0 has the switch.
+
+### Added (analytics)
+
+- **Funnel by agent** (`GET /v1/analytics/agents?from=&to=&storeId=`, permission `read`, never cached): from the conversations **started** in the period (São Paulo calendar days, default the last 30, at most 366; `storeId` limits it to one store's channels) to the agent's answers, hand-offs to a person, custom requests and approved quotes, orders (placed by the agent or created from an approved quote; never test or cancelled ones), paid orders and revenue net of refunds, plus the agent's replies sent in the period. Conversations of channels without an agent come as `agentId: null`, "Sem agente". No migration: it reads `orders.conversation_id` from `0011_whatsapp_sales_loop.sql`. New module `analytics`; documented in the dashboard OpenAPI (`AgentFunnel`). Dashboard 0.4.0 has the page.
+
+### Added (quote loop and staff hand-off)
+
+- **Custom quotes reach the customer.** `POST /v1/order-requests/:id/approve` takes `notifyCustomer` (default `true`; the dashboard sends the checkbox's value). After the order is created (pending payment) and the transaction committed, the API creates the payment link (Pagar.me) and sends the customer a WhatsApp message with the items, the total and the link, through the store's connected channel; it is also saved in the conversation as an agent message, so the agent sees it when the customer answers. Without Pagar.me the message asks the customer to reply. The response is the order plus `customerNotification`: `sent`, `no_channel`, `failed` or `skipped`; a failure never undoes the order. The MCP tool `approve_order_request` takes `notifyCustomer` and returns the same field.
+- **Where an order came from.** `orders.source` (`storefront`, `agent`, `quote`, `manual`) and `orders.conversation_id` (`0011_whatsapp_sales_loop.sql`; additive, `null` for older orders). Orders the agent creates and orders made from an approved quote carry the conversation.
+- **Better hand-off to the staff.** When the agent hands a conversation over, the e-mail to owners and admins carries the reason, a **summary** written by the agent (`handoff_to_human` takes an optional `summary`) and the last six messages; a new store setting `handoffAlertPhone` also sends it by WhatsApp to that number (through the store's channel).
+
+### Added (evals)
+
+- **Multi-turn and transcript evals.** `evals/conversations.eval.ts` runs whole conversations (several customer messages in a row) and `evals/transcripts.eval.ts` replays the anonymised transcripts in `evals/transcripts/` against the real agent. `pnpm evals:export-transcript` turns a conversation of the database into such a file, removing names, phones, e-mails, document numbers, addresses and links (`src/shared/domain/anonymize.ts`); review the file before committing it.
+- **Cost and latency per reply.** The provider reports the tokens of each call (the Prometheus counters `ponteguai_llm_tokens_total`), the evals print a table with tokens, calls and latency per case (and the estimated cost when `EVAL_PRICE_INPUT_PER_MTOK` / `EVAL_PRICE_OUTPUT_PER_MTOK` are set) and fail over the budgets `EVAL_MAX_P95_LATENCY_MS` (default 45000) and `EVAL_MAX_TOTAL_TOKENS_PER_CASE` (default 40000).
+- **Release gate.** The workflow `ai-evals-release.yml` ("AI evals (release)") runs on every pull request to `main` and fails without the `LLM_API_KEY` secret; mark it as a required check of `main`.
+
+
+- **LGPD export and erasure of a customer** (`GET /v1/customers/:id/export`, `POST /v1/customers/:id/erase` with `{ confirmName }`; new permission `privacy:manage`: owner and admin; audited without the data as `customer.exported` / `customer.erased`). The export is one JSON file with the customer, orders (address, notes, shipments, payments, refunds), custom order requests and the WhatsApp conversations with the customer's number. The erasure keeps orders and payments (fiscal records) but anonymizes them: the customer becomes "Cliente removido" (`erasedAt`, read-only), orders lose address, notes and tracking token, shipments lose their contact, conversations with the number are deleted with their messages, custom requests lose name, phone and notes; refused while the customer has orders in progress. Migration `0010_customer_erasure.sql` (`customers.erased_at`). `Customer` responses carry `erasedAt`.
+- **Alerts**: a health monitor e-mails `PLATFORM_ALERT_EMAILS` when a platform problem lasts (two checks in a row), repeats it every `ALERT_REMINDER_HOURS` and says when it recovered; checks every `HEALTH_MONITOR_INTERVAL_SECONDS`. The health report has a new reason `ai_queue_backlog` (a queued AI job due for more than `ALERT_QUEUE_BACKLOG_SECONDS` was not picked up; `aiJobs.overdue` and `aiJobs.oldestOverdueSeconds` in `GET /v1/admin/health`). A store's owners and admins are e-mailed when a connected WhatsApp channel drops. New optional variables: `PLATFORM_ALERT_EMAILS`, `HEALTH_MONITOR_INTERVAL_SECONDS`, `ALERT_QUEUE_BACKLOG_SECONDS`, `ALERT_REMINDER_HOURS`.
+
+### Added (AI evals)
+
+- **AI evals of the WhatsApp agent** (`pnpm test:evals`, `evals/`): 13 behaviour checks of the real prompt, tools and tool loop against a real model, with an in-memory store (prices come from tools, custom requests in the first person, orders only after confirmation, photos, order status, hand-off, prompt injection, language, scope, plain text). The `AI evals` workflow runs them when the agent's code changes, weekly and on demand; it needs the repository secret `LLM_API_KEY` (skipped without it). `evals:typecheck` runs in CI. No change to the API itself.
+
+### Added (buyer WhatsApp notifications)
+
+- **WhatsApp messages to buyers, per store**, like the e-mails: `notifyBuyersWhatsappOnOrder`, `notifyBuyersWhatsappOnShipment` and `notifyBuyersWhatsappOnRefund` in `GET/PATCH /v1/stores/:id` (also in the admin OpenAPI and the authenticated MCP `update_store_settings`), all off by default. When on, the buyer gets the order summary (with the payment link), the shipment status (with the tracking code and link) or the refund, at the order customer's phone, through the store's connected WhatsApp channel; nothing is sent without a phone or a connected channel. One message per event (shipments and refunds are recorded in the notification ledger under their own kinds, with the outcomes `skipped_no_phone` and `skipped_no_channel`), never retried, never failing the request, and never stored as a conversation message.
+- Internal: the channels, the Evolution gateway and the instances' credentials moved to a `MessagingModule` that the assistant, orders, payments and storefront modules import (`BUYER_WHATSAPP`).
+
+### Removed
+
+- **The AI design generation** (`POST /v1/stores/:id/theme/suggest`, the design model, the reference-site reader, its hourly limiter and the `design_llm` health entry). The theme itself (`GET/PUT /v1/stores/:id/theme`, preview tokens, the public `theme`) stays, as do the authenticated MCP tools that read and publish a design. `GET /v1/stores/:id/theme` returns `{ theme }` without `aiEnabled`.
+- **The `designRunsPerMonth` plan limit** and every design-run counter: plan `limits` have five keys now, `usage` of `GET /v1/billing` and of the admin tenant detail has no `designRuns`, and `GET /v1/admin/ai-usage` has no design-run column, total or unit cost (the estimate is R$ 0,02 per reply). The OpenAPI documents are regenerated.
+- The fake model of the e2e stack (nothing calls a model there any more).
+
+### Added
+
+- **`externalFrontendUrl`** in the public store resolve and store profile answers (`GET /v1/public/resolve`, `GET /v1/public/stores/:slug`): the store's own frontend, i.e. its main address, or null. Storefronts must not render such a store, only point visitors to that address.
+- Buyer e-mails (order confirmation, shipment, refund) of a store with an external frontend get an "Ir para a loja" button to that address.
+
+### Changed
+
+- **The WhatsApp agent always speaks in the first person** ("eu", "vou verificar") and no longer talks about "the team" as the one who will follow up (only a real hand-off to a person says so). After it creates a custom (pedido avulso) request it tells the customer to wait while it returns with the quote ("Aguarde que retorno com a cotação"), without promising a price or availability. Prompt rules, tool descriptions and tool notes changed; the dashboard's instructions template says the same.
+- **The store's own frontend has an explicit main address.** `PATCH /v1/stores/:id` takes `externalFrontendUrl` (an https origin, `null` clears it; also in the admin OpenAPI and the MCP `update_store_settings`), and `allowedOrigins` now only lists the origins that are "also allowed" to call the public API: at most **3** (it was 10), only while the store has a main address (clearing the main address clears them too; the main address is never repeated in the list). Both can call the public API from a browser (CORS) and both show in the platform admin search. Migration 0009 moves each store's first origin to `externalFrontendUrl`.
+- **A store has either an external frontend (a main address) or a custom domain, never both.** Adding a custom domain to a store with a main address, or setting a main address on a store with a custom domain, is refused with a `422` business-rule error (clearing the address, or removing the domains, is always allowed). A host lookup (`resolve?host=`) of a store with a main address answers `404` even for a domain registered before, and a path lookup returns `customDomain: null`.
+
 ## [0.4.0] - 2026-12-11
 
 Deploy: four migrations run before this version starts (automatically through `deploy.yml`): `0003_plan_grants.sql`,

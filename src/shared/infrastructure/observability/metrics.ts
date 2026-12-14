@@ -19,6 +19,7 @@ export class MetricsService {
   private readonly aiJobDuration: Histogram<string>;
   private readonly mcpToolCalls: Counter<'tool' | 'outcome'>;
   private readonly mcpToolDuration: Histogram<'tool'>;
+  private readonly llmTokens: Counter<'direction'>;
 
   constructor() {
     collectDefaultMetrics({ register: this.registry, prefix: 'ponteguai_' });
@@ -67,6 +68,18 @@ export class MetricsService {
       buckets: DURATION_BUCKETS,
       registers: [this.registry],
     });
+    this.llmTokens = new Counter({
+      name: 'ponteguai_llm_tokens_total',
+      help: 'Tokens billed by the language model, by direction (input, output)',
+      labelNames: ['direction'],
+      registers: [this.registry],
+    });
+  }
+
+  /** Tokens of one model answer; the latency of the call is already in ponteguai_provider_call_duration_seconds{provider="llm"}. */
+  observeLlmUsage(usage: { inputTokens: number; outputTokens: number }): void {
+    this.llmTokens.inc({ direction: 'input' }, usage.inputTokens);
+    this.llmTokens.inc({ direction: 'output' }, usage.outputTokens);
   }
 
   /** `tool` is one of our fixed tool names and `outcome` `ok` or a machine error code: both bounded. */

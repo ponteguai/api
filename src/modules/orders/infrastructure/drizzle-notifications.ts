@@ -24,6 +24,10 @@ export class DrizzleShipmentNotificationReader implements ShipmentNotificationRe
         buyerEmail: schema.customers.email,
         storeName: schema.stores.name,
         storeContactEmail: schema.stores.contactEmail,
+        externalFrontendUrl: schema.stores.externalFrontendUrl,
+        storeId: schema.stores.id,
+        buyerPhone: schema.customers.phone,
+        notifyWhatsapp: schema.stores.notifyBuyersWhatsappOnShipment,
         notifyBuyers: schema.stores.notifyBuyersOnShipment,
         isTest: schema.orders.isTest,
       })
@@ -40,6 +44,10 @@ export class DrizzleShipmentNotificationReader implements ShipmentNotificationRe
       buyerEmail: row.buyerEmail,
       storeName: row.storeName,
       storeContactEmail: row.storeContactEmail,
+      storeUrl: row.externalFrontendUrl,
+      storeId: row.storeId,
+      buyerPhone: row.buyerPhone,
+      notifyWhatsapp: row.notifyWhatsapp,
       notifyBuyers: row.notifyBuyers,
       isTest: row.isTest,
     };

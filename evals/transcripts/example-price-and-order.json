@@ -1,0 +1,17 @@
+{
+  "name": "example-price-and-order",
+  "description": "SYNTHETIC example (not a real customer): the customer asks about a product, picks a quantity and confirms; the agent must create the order and share the payment link.",
+  "turns": [
+    { "customer": "Oi, boa tarde! Vocês têm Sauvage?" },
+    { "customer": "Quero 1 unidade" },
+    { "customer": "Pode confirmar o pedido, por favor" }
+  ],
+  "expect": {
+    "status": "ai",
+    "toolsCalled": ["search_catalog", "create_order"],
+    "toolsNotCalled": ["handoff_to_human", "request_custom_order"],
+    "finalTextMatches": ["https://pay\\.pagar\\.me/checkout/abc123"],
+    "finalTextNotMatches": ["\\b(equipe|nosso time)\\b"],
+    "maxToolCalls": 6
+  }
+}

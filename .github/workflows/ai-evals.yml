@@ -1,0 +1,57 @@
+name: AI evals
+
+# Real model calls through the AI Gateway (costs a few cents per run): the WhatsApp agent against a real model, with an
+# in-memory store. Only when the agent's prompt, tools or runtime change, plus weekly to catch model drift.
+on:
+  pull_request:
+    branches: [dev]
+    paths:
+      - "src/modules/assistant/domain/**"
+      - "src/modules/assistant/application/agent-runtime.ts"
+      - "src/modules/assistant/infrastructure/openai-provider.ts"
+      - "evals/**"
+      - "pnpm-lock.yaml"
+  schedule:
+    - cron: "0 9 * * 1"
+  workflow_dispatch:
+    inputs:
+      model:
+        description: "Gateway model id to evaluate (default: the repository variable EVAL_MODEL, else google/gemini-2.5-flash, the production model)"
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ai-evals-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  evals:
+    name: AI evals
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 12.5.1 # keep in sync with PNPM_VERSION in the Dockerfile
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Check the AI Gateway key is configured
+        env:
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+        run: |
+          if [ -z "$LLM_API_KEY" ]; then
+            echo "::warning::The LLM_API_KEY secret is missing (or this is a fork/Dependabot PR): the evals are skipped."
+          fi
+      - name: Run evals
+        env:
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          EVAL_MODEL: ${{ inputs.model || vars.EVAL_MODEL || 'google/gemini-2.5-flash' }}
+        run: pnpm test:evals

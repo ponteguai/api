@@ -9,6 +9,7 @@ import { CatalogController } from '../../../modules/catalog/infrastructure/catal
 import { CreateProduct, GetCatalogFacets, GetProduct, ListProducts, UpdateProduct } from '../../../modules/catalog/application/use-cases';
 import { CreateCustomer, GetCustomer, ListCustomers, UpdateCustomer } from '../../../modules/customers/application/use-cases';
 import { CustomersController } from '../../../modules/customers/infrastructure/customers.controller';
+import { EraseCustomerData, ExportCustomerData } from '../../../modules/customers/application/privacy-use-cases';
 import { TenantAccessGuard } from '../../../modules/identity/infrastructure/auth.guards';
 import { AddShipment, CancelOrder, CreateOrder, GetOrder, ListOrders, MarkOrderPaid, UpdateOrder, UpdateShipment } from '../../../modules/orders/application/use-cases';
 import { ListShipmentEvents, RecordShipmentNote } from '../../../modules/orders/application/shipment-events';
@@ -41,6 +42,8 @@ const useCases: [abstract new (...args: never[]) => unknown, Execute?][] = [
   [ListCustomers, () => page([{ id: 'c1' }], 42)],
   [GetCustomer],
   [UpdateCustomer],
+  [ExportCustomerData],
+  [EraseCustomerData],
   [CreateOrder],
   [ListOrders, () => page([{ id: 'o1' }], 0)],
   [GetOrder],

@@ -11,7 +11,8 @@ describe('applyStoreSettings', () => {
       primaryColor: '#1A2B3C',
       contactEmail: ' Contato@Loja.com.br ',
       contactPhone: '+55 (45) 99999-0000',
-      allowedOrigins: ['https://Loja.Example.com', 'https://loja.example.com', 'https://outra.example.com:8443'],
+      externalFrontendUrl: 'https://Loja.Example.com',
+      allowedOrigins: ['https://Loja.Example.com', 'https://outra.example.com:8443', 'https://outra.example.com:8443'],
     });
     assert.deepEqual(settings, {
       description: 'Importados do Paraguai',
@@ -19,10 +20,36 @@ describe('applyStoreSettings', () => {
       primaryColor: '#1a2b3c',
       contactEmail: 'contato@loja.com.br',
       contactPhone: '+55 (45) 99999-0000',
-      allowedOrigins: ['https://loja.example.com', 'https://outra.example.com:8443'],
+      externalFrontendUrl: 'https://loja.example.com',
+      allowedOrigins: ['https://outra.example.com:8443'],
       notifyBuyersOnShipment: true,
       notifyBuyersOnRefund: true,
+      notifyBuyersWhatsappOnOrder: false,
+      notifyBuyersWhatsappOnShipment: false,
+      notifyBuyersWhatsappOnRefund: false,
+      notifyBuyersWhatsappOnUnpaid: false,
+      handoffAlertPhone: null,
     });
+  });
+
+  it('keeps the staff handoff alert number private-format only: digits with an optional +, null clears it', () => {
+    const set = applyStoreSettings(EMPTY_STORE_SETTINGS, { handoffAlertPhone: ' +55 (45) 99999-0002 ' });
+    assert.equal(set.handoffAlertPhone, '+55 (45) 99999-0002');
+    assert.equal(applyStoreSettings(set, { description: 'x' }).handoffAlertPhone, '+55 (45) 99999-0002', 'kept when not sent');
+    assert.equal(applyStoreSettings(set, { handoffAlertPhone: null }).handoffAlertPhone, null);
+    assert.throws(() => applyStoreSettings(EMPTY_STORE_SETTINGS, { handoffAlertPhone: 'call me' }), ValidationError);
+    const unpaid = applyStoreSettings(EMPTY_STORE_SETTINGS, { notifyBuyersWhatsappOnUnpaid: true });
+    assert.equal(unpaid.notifyBuyersWhatsappOnUnpaid, true);
+    assert.throws(() => applyStoreSettings(EMPTY_STORE_SETTINGS, { notifyBuyersWhatsappOnUnpaid: 'yes' }), ValidationError);
+  });
+
+  it('turns the buyer WhatsApp messages on and off one by one (off by default), and only takes booleans', () => {
+    const keys = ['notifyBuyersWhatsappOnOrder', 'notifyBuyersWhatsappOnShipment', 'notifyBuyersWhatsappOnRefund'] as const;
+    for (const key of keys) assert.equal(EMPTY_STORE_SETTINGS[key], false, `${key} off by default`);
+    const on = applyStoreSettings(EMPTY_STORE_SETTINGS, { notifyBuyersWhatsappOnShipment: true });
+    assert.deepEqual(keys.map((key) => on[key]), [false, true, false]);
+    assert.equal(applyStoreSettings(on, { description: 'x' }).notifyBuyersWhatsappOnShipment, true, 'kept when not sent');
+    for (const key of keys) for (const bad of ['true', 1, null]) assert.throws(() => applyStoreSettings(EMPTY_STORE_SETTINGS, { [key]: bad }), ValidationError);
   });
 
   it('turns buyer refund e-mails on and off, independently of the shipment ones', () => {
@@ -53,13 +80,27 @@ describe('applyStoreSettings', () => {
   });
 
   it('keeps what is not sent and clears with null or an empty string', () => {
-    const filled = applyStoreSettings(EMPTY_STORE_SETTINGS, { description: 'x y', contactEmail: 'a@b.co', allowedOrigins: ['https://a.example.com'] });
+    const filled = applyStoreSettings(EMPTY_STORE_SETTINGS, { description: 'x y', contactEmail: 'a@b.co', externalFrontendUrl: 'https://a.example.com', allowedOrigins: ['https://b.example.com'] });
     const updated = applyStoreSettings(filled, { description: null, contactEmail: '', primaryColor: '#000000' });
     assert.equal(updated.description, null);
     assert.equal(updated.contactEmail, null);
     assert.equal(updated.primaryColor, '#000000');
-    assert.deepEqual(updated.allowedOrigins, ['https://a.example.com']);
+    assert.deepEqual([updated.externalFrontendUrl, updated.allowedOrigins], ['https://a.example.com', ['https://b.example.com']]);
     assert.deepEqual(applyStoreSettings(updated, { allowedOrigins: [] }).allowedOrigins, []);
+  });
+
+  it('has a main address and up to 3 "also allowed" origins, which need the main address', () => {
+    const origins = ['https://a.example.com', 'https://b.example.com', 'https://c.example.com'];
+    const set = applyStoreSettings(EMPTY_STORE_SETTINGS, { externalFrontendUrl: ' https://main.example.com ', allowedOrigins: origins });
+    assert.deepEqual([set.externalFrontendUrl, set.allowedOrigins], ['https://main.example.com', origins]);
+    // moving an extra origin to the main address takes it out of the extras
+    const moved = applyStoreSettings(set, { externalFrontendUrl: 'https://b.example.com' });
+    assert.deepEqual(moved.allowedOrigins, ['https://a.example.com', 'https://c.example.com']);
+    // clearing the main address clears the extras with it, but extras cannot be sent without a main address
+    const cleared = applyStoreSettings(set, { externalFrontendUrl: null });
+    assert.deepEqual([cleared.externalFrontendUrl, cleared.allowedOrigins], [null, []]);
+    assert.throws(() => applyStoreSettings(EMPTY_STORE_SETTINGS, { allowedOrigins: origins }), ValidationError);
+    assert.throws(() => applyStoreSettings(EMPTY_STORE_SETTINGS, { externalFrontendUrl: 'https://main.example.com', allowedOrigins: [...origins, 'https://d.example.com'] }), ValidationError);
   });
 
   it('rejects unsafe or malformed values', () => {
@@ -74,11 +115,15 @@ describe('applyStoreSettings', () => {
       { contactPhone: 'call me' },
       { description: 'x'.repeat(501) },
       { allowedOrigins: 'https://a.example.com' },
-      { allowedOrigins: ['http://insecure.example.com'] },
-      { allowedOrigins: ['https://a.example.com/path'] },
-      { allowedOrigins: ['http://localhost:3000'] },
-      { allowedOrigins: ['null'] },
-      { allowedOrigins: Array.from({ length: 11 }, (_, i) => `https://s${i}.example.com`) },
+      { externalFrontendUrl: 'http://insecure.example.com' },
+      { externalFrontendUrl: 'https://a.example.com/path' },
+      { externalFrontendUrl: 'http://localhost:3000' },
+      { externalFrontendUrl: ['https://a.example.com'] },
+      { externalFrontendUrl: 'https://a.example.com', allowedOrigins: ['http://insecure.example.com'] },
+      { externalFrontendUrl: 'https://a.example.com', allowedOrigins: ['https://a.example.com/path'] },
+      { externalFrontendUrl: 'https://a.example.com', allowedOrigins: ['http://localhost:3000'] },
+      { externalFrontendUrl: 'https://a.example.com', allowedOrigins: ['null'] },
+      { externalFrontendUrl: 'https://a.example.com', allowedOrigins: Array.from({ length: 4 }, (_, i) => `https://s${i}.example.com`) },
     ];
     for (const input of bad) assert.throws(() => applyStoreSettings(EMPTY_STORE_SETTINGS, input), ValidationError, JSON.stringify(input).slice(0, 80));
   });

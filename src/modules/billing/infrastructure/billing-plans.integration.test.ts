@@ -83,11 +83,12 @@ describe('billing plans against a migrated database', { skip: url ? false : 'TES
       const plan = (extra = '') => sql.raw(`insert into billing_plans (key, name${extra ? ', ' + extra.split('|')[0] : ''}) values ('${key}', 'P'${extra ? ', ' + extra.split('|')[1] : ''}) returning id`);
       await asSystem(() => assert.rejects(exec(sql`insert into billing_plans (key, name) values ('Bad Key', 'P')`), causedBy(/check constraint/)));
       await asSystem(() => assert.rejects(exec(plan('fee_bps|10001')), causedBy(/check constraint/)));
-      const allLimits = `"stores": 1, "members": 2, "channels": 1, "agents": 1, "aiRepliesPerMonth": 100, "designRunsPerMonth": 10`;
+      const allLimits = `"stores": 1, "members": 2, "channels": 1, "agents": 1, "aiRepliesPerMonth": 100`;
       await asSystem(() => assert.rejects(exec(plan(`limits|'{${allLimits}, "seats": 3}'::jsonb`)), causedBy(/billing_plans_limits_shape/)));
-      await asSystem(() => assert.rejects(exec(plan(`limits|'{"stores": "many", "members": null, "channels": null, "agents": null, "aiRepliesPerMonth": null, "designRunsPerMonth": null}'::jsonb`)), causedBy(/billing_plans_limits_shape/)));
+      await asSystem(() => assert.rejects(exec(plan(`limits|'{"stores": "many", "members": null, "channels": null, "agents": null, "aiRepliesPerMonth": null}'::jsonb`)), causedBy(/billing_plans_limits_shape/)));
       await asSystem(() => assert.rejects(exec(plan(`limits|'{"stores": 1, "members": 2}'::jsonb`)), causedBy(/billing_plans_limits_shape/)));
-      await asSystem(() => assert.rejects(exec(plan(`limits|'{"stores": 1, "members": 2, "channels": null, "agents": null, "aiRepliesPerMonth": "lots", "designRunsPerMonth": null}'::jsonb`)), causedBy(/billing_plans_limits_shape/)));
+      await asSystem(() => assert.rejects(exec(plan(`limits|'{"stores": 1, "members": 2, "channels": null, "agents": null, "aiRepliesPerMonth": "lots"}'::jsonb`)), causedBy(/billing_plans_limits_shape/)));
+      await asSystem(() => assert.rejects(exec(plan(`limits|'{${allLimits}, "designRunsPerMonth": 10}'::jsonb`)), causedBy(/billing_plans_limits_shape/), 'the retired design limit is not accepted any more'));
       await asSystem(() => assert.rejects(exec(plan('trial_days|91')), causedBy(/check constraint/)));
 
       await asSystem(async () => {

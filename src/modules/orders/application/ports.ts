@@ -37,9 +37,16 @@ export interface OrderListFilter {
   offset: number;
 }
 
+/** Where an order came from: a storefront checkout, the WhatsApp agent, a quote approved from a custom request, or staff. */
+export interface OrderOrigin {
+  source: 'storefront' | 'agent' | 'quote' | 'manual';
+  /** The WhatsApp conversation it came out of, when there is one. */
+  conversationId?: string | null;
+}
+
 export interface OrderRepository {
-  /** Throws ValidationError when the store or customer does not exist for the tenant. */
-  insert(order: Order): Promise<void>;
+  /** Throws ValidationError when the store or customer does not exist for the tenant. `origin` is kept for the analytics. */
+  insert(order: Order, origin?: OrderOrigin): Promise<void>;
   /** `forUpdate` locks the order row for the rest of the transaction, serializing concurrent changes. */
   findById(id: string, options?: { forUpdate?: boolean }): Promise<Order | null>;
   save(order: Order): Promise<void>;

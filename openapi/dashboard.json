@@ -192,7 +192,7 @@
           "Admin"
         ],
         "summary": "AI usage per tenant for a month, heaviest first, with month totals",
-        "description": "`month` = `YYYY-MM` (default: the current month, Brazil UTC-3; never a future one). AI replies and design runs are the counters the plan allowance uses; `estimatedCostCents` is an **estimate** from assumed unit costs (`unitCostCents`), not a provider bill. `totals` cover every tenant; `items` is the requested page and `X-Total-Count` the number of tenants.",
+        "description": "`month` = `YYYY-MM` (default: the current month, Brazil UTC-3; never a future one). AI replies are the counter the plan allowance uses; `estimatedCostCents` is an **estimate** from assumed unit costs (`unitCostCents`), not a provider bill. `totals` cover every tenant; `items` is the requested page and `X-Total-Count` the number of tenants.",
         "parameters": [
           {
             "name": "month",
@@ -1170,18 +1170,6 @@
                             "type": "null"
                           }
                         ]
-                      },
-                      "designRunsPerMonth": {
-                        "anyOf": [
-                          {
-                            "type": "integer",
-                            "minimum": 0,
-                            "maximum": 1000000
-                          },
-                          {
-                            "type": "null"
-                          }
-                        ]
                       }
                     },
                     "required": [
@@ -1189,8 +1177,7 @@
                       "members",
                       "channels",
                       "agents",
-                      "aiRepliesPerMonth",
-                      "designRunsPerMonth"
+                      "aiRepliesPerMonth"
                     ],
                     "additionalProperties": false
                   },
@@ -1416,18 +1403,6 @@
                             "type": "null"
                           }
                         ]
-                      },
-                      "designRunsPerMonth": {
-                        "anyOf": [
-                          {
-                            "type": "integer",
-                            "minimum": 0,
-                            "maximum": 1000000
-                          },
-                          {
-                            "type": "null"
-                          }
-                        ]
                       }
                     },
                     "required": [
@@ -1435,8 +1410,7 @@
                       "members",
                       "channels",
                       "agents",
-                      "aiRepliesPerMonth",
-                      "designRunsPerMonth"
+                      "aiRepliesPerMonth"
                     ],
                     "additionalProperties": false
                   },
@@ -1852,7 +1826,7 @@
           "Admin"
         ],
         "summary": "Platform health: status with reasons, integrations (configured, last success, last error), versions, migrations, AI job failures",
-        "description": "`status` is `down` when the database is unreachable or migrations of this build are pending, `degraded` when Redis or the MCP server is unreachable, an integration's last call failed or AI jobs died in the last 24 h, `ok` otherwise. Last success / last error of the language model, design model, WhatsApp (Evolution), e-mail and Stripe are kept **in memory by the API process that answers** (they reset on restart; with several replicas each one reports its own). Database and Redis are probed on each call, the MCP server at most every 30 s (`MCP_HEALTH_URL`). No paid call is ever made here. Pagar.me credentials are per store and are not listed.",
+        "description": "`status` is `down` when the database is unreachable or migrations of this build are pending, `degraded` when Redis or the MCP server is unreachable, an integration's last call failed or AI jobs died in the last 24 h, `ok` otherwise. Last success / last error of the language model, WhatsApp (Evolution), e-mail and Stripe are kept **in memory by the API process that answers** (they reset on restart; with several replicas each one reports its own). Database and Redis are probed on each call, the MCP server at most every 30 s (`MCP_HEALTH_URL`). No paid call is ever made here. Pagar.me credentials are per store and are not listed.",
         "responses": {
           "200": {
             "description": "OK",
@@ -3050,6 +3024,74 @@
         "x-audit-actions": [
           "agent.updated"
         ]
+      }
+    },
+    "/v1/analytics/agents": {
+      "get": {
+        "operationId": "getAgentFunnel",
+        "tags": [
+          "Dashboard"
+        ],
+        "summary": "Funnel from conversation to order to payment, by WhatsApp agent",
+        "description": "Follows the conversations **started** in the period (`from`/`to`, inclusive `YYYY-MM-DD` days on the São Paulo calendar; default the last 30 days, at most 366 days; `storeId` limits it to one store's channels): conversations -> answered by the agent -> handed to a person; custom requests and approved quotes; orders linked to those conversations (placed by the agent or created from an approved quote, never test or cancelled orders) -> paid -> revenue net of refunds. Orders and payments are counted whenever they happen, so recent conversations are still maturing. `aiReplies` counts the agent's messages sent in the period. Conversations of channels without an agent come as `agentId: null`, name \"Sem agente\".\n\nNever cached.",
+        "parameters": [
+          {
+            "name": "from",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 10
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 10
+            }
+          },
+          {
+            "name": "storeId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 36
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentFunnel"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidInput"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        },
+        "security": [
+          {
+            "clerkBearer": [],
+            "tenantHeader": []
+          }
+        ],
+        "x-required-permission": "read",
+        "x-permission-granted-to": "any member of the tenant"
       }
     },
     "/v1/audit-logs": {
@@ -4472,6 +4514,134 @@
         ]
       }
     },
+    "/v1/customers/{customerId}/erase": {
+      "post": {
+        "operationId": "eraseCustomerData",
+        "tags": [
+          "Customers"
+        ],
+        "summary": "Erase the personal data of a customer (LGPD, irreversible)",
+        "description": "The customer's buyer asked to be forgotten (LGPD art. 18, VI). `confirmName` must be the customer's exact name (400 otherwise). Refused with `422` while the customer has orders in progress (waiting for payment or being fulfilled) or when the data was already erased. Orders and payments are **kept**, anonymized, for the company's fiscal and legal obligations: the customer becomes \"Cliente removido\" (no phone, no e-mail, `erasedAt` set, read-only), and the delivery address, order notes, shipment contact and notes, manual shipment timeline notes and the order tracking link are cleared; the WhatsApp conversations with the number (all messages and queued AI turns) are deleted and the custom order requests lose the name, phone and notes. One transaction, audited (`customer.erased`, counts only). Data held by third parties (the payment gateway, WhatsApp itself, e-mail providers) is not touched.\n\nNeeds `privacy:manage` (owner, admin).",
+        "parameters": [
+          {
+            "name": "customerId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "confirmName": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "confirmName"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomerErasure"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidInput"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "security": [
+          {
+            "clerkBearer": [],
+            "tenantHeader": []
+          }
+        ],
+        "x-required-permission": "privacy:manage",
+        "x-permission-granted-to": "owner, admin",
+        "x-audit-actions": [
+          "customer.erased"
+        ]
+      }
+    },
+    "/v1/customers/{customerId}/export": {
+      "get": {
+        "operationId": "exportCustomerData",
+        "tags": [
+          "Customers"
+        ],
+        "summary": "Export everything held about a customer (LGPD)",
+        "description": "A JSON file (`Content-Disposition: attachment`, never cached) with the customer, every order (items, delivery address, notes, shipments with their buyer-visible events, payments, refunds), the custom order requests and the WhatsApp conversations with the customer's number (matched by the last 10 digits of the phone) with every message. Meant to be handed to the data subject on request (LGPD art. 18, II). Audited (`customer.exported`, counts only, never the data). `422` for a customer whose data was already erased.\n\nNeeds `privacy:manage` (owner, admin).",
+        "parameters": [
+          {
+            "name": "customerId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomerDataExport"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidInput"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "security": [
+          {
+            "clerkBearer": [],
+            "tenantHeader": []
+          }
+        ],
+        "x-required-permission": "privacy:manage",
+        "x-permission-granted-to": "owner, admin"
+      }
+    },
     "/v1/dashboard/summary": {
       "get": {
         "operationId": "getDashboardSummary",
@@ -4757,7 +4927,8 @@
         "tags": [
           "WhatsApp"
         ],
-        "summary": "Price and approve a request (creates the order)",
+        "summary": "Price and approve a request (creates the order and sends the quote to the customer)",
+        "description": "Staff price every requested item (`unitPricesCents`, one per item). Approving creates the real order (pending payment, `source: quote`, linked to the conversation for the analytics). Unless `notifyCustomer` is `false`, the customer who asked for it on WhatsApp is then sent the quote (items, total and, when the store has a payment gateway, a payment link) from the store's connected channel, and the message is kept in the conversation. The answer is the order plus `customerNotification`: `sent`, `no_channel` (no connected channel), `failed` (the send failed: tell the customer yourself) or `skipped` (not asked for, or no usable phone). The approval never fails because of the message.",
         "parameters": [
           {
             "name": "requestId",
@@ -4781,6 +4952,9 @@
                     "items": {
                       "type": "number"
                     }
+                  },
+                  "notifyCustomer": {
+                    "type": "boolean"
                   }
                 },
                 "required": [
@@ -4797,7 +4971,28 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Order"
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Order"
+                    },
+                    {
+                      "type": "object",
+                      "required": [
+                        "customerNotification"
+                      ],
+                      "properties": {
+                        "customerNotification": {
+                          "type": "string",
+                          "enum": [
+                            "sent",
+                            "no_channel",
+                            "failed",
+                            "skipped"
+                          ]
+                        }
+                      }
+                    }
+                  ]
                 }
               }
             }
@@ -6784,7 +6979,7 @@
           "Stores"
         ],
         "summary": "Update a store and its settings",
-        "description": "Partial update. `logoUrl` accepts any https URL or an image uploaded through `POST /v1/stores/{storeId}/uploads` (which must belong to this tenant). `notifyBuyersOnShipment` and `notifyBuyersOnRefund` turn the buyer e-mails on shipment changes / refunds on or off. Changing `slug` keeps the old one reserved so old links redirect.",
+        "description": "Partial update. `logoUrl` accepts any https URL or an image uploaded through `POST /v1/stores/{storeId}/uploads` (which must belong to this tenant). `notifyBuyersOnShipment` and `notifyBuyersOnRefund` turn the buyer e-mails on shipment changes / refunds on or off; `notifyBuyersWhatsappOnOrder`, `notifyBuyersWhatsappOnShipment` and `notifyBuyersWhatsappOnRefund` (off by default) do the same for WhatsApp messages sent from the store's connected channel to the order's phone, once per event. Changing `slug` keeps the old one reserved so old links redirect.",
         "parameters": [
           {
             "name": "storeId",
@@ -6846,6 +7041,12 @@
                       "null"
                     ]
                   },
+                  "externalFrontendUrl": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
                   "allowedOrigins": {
                     "type": "array",
                     "items": {
@@ -6857,6 +7058,24 @@
                   },
                   "notifyBuyersOnRefund": {
                     "type": "boolean"
+                  },
+                  "notifyBuyersWhatsappOnOrder": {
+                    "type": "boolean"
+                  },
+                  "notifyBuyersWhatsappOnShipment": {
+                    "type": "boolean"
+                  },
+                  "notifyBuyersWhatsappOnRefund": {
+                    "type": "boolean"
+                  },
+                  "notifyBuyersWhatsappOnUnpaid": {
+                    "type": "boolean"
+                  },
+                  "handoffAlertPhone": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
                   }
                 },
                 "additionalProperties": false
@@ -7502,7 +7721,7 @@
         "tags": [
           "Design"
         ],
-        "summary": "The saved design and whether AI suggestions are available",
+        "summary": "The saved design",
         "parameters": [
           {
             "name": "storeId",
@@ -7676,87 +7895,6 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ThemePreview"
-                }
-              }
-            }
-          },
-          "400": {
-            "$ref": "#/components/responses/InvalidInput"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "404": {
-            "$ref": "#/components/responses/NotFound"
-          }
-        },
-        "security": [
-          {
-            "clerkBearer": [],
-            "tenantHeader": []
-          }
-        ],
-        "x-required-permission": "stores:manage",
-        "x-permission-granted-to": "owner, admin"
-      }
-    },
-    "/v1/stores/{storeId}/theme/suggest": {
-      "post": {
-        "operationId": "suggestStoreDesign",
-        "tags": [
-          "Design"
-        ],
-        "summary": "Ask the AI for design suggestions",
-        "description": "Up to 3 images (data URLs, 7 MB body limit) or a reference URL. Rate limited per tenant per hour.",
-        "parameters": [
-          {
-            "name": "storeId",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            }
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "properties": {
-                  "prompt": {
-                    "type": "string"
-                  },
-                  "images": {
-                    "type": "array",
-                    "items": {
-                      "type": "string"
-                    }
-                  },
-                  "referenceUrl": {
-                    "type": "string"
-                  },
-                  "count": {
-                    "type": "number"
-                  }
-                },
-                "additionalProperties": false
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ThemeSuggestions"
                 }
               }
             }
@@ -8755,9 +8893,15 @@
           "primaryColor",
           "contactEmail",
           "contactPhone",
+          "externalFrontendUrl",
           "allowedOrigins",
           "notifyBuyersOnShipment",
           "notifyBuyersOnRefund",
+          "notifyBuyersWhatsappOnOrder",
+          "notifyBuyersWhatsappOnShipment",
+          "notifyBuyersWhatsappOnRefund",
+          "notifyBuyersWhatsappOnUnpaid",
+          "handoffAlertPhone",
           "paymentsMode",
           "theme",
           "createdAt"
@@ -8817,11 +8961,19 @@
               "null"
             ]
           },
+          "externalFrontendUrl": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The store's own frontend (its main address, an https origin) or null when the platform serves the store. A store with one cannot have custom domains. It may call the public API from a browser, and buyer e-mails and the platform address point to it"
+          },
           "allowedOrigins": {
             "type": "array",
             "items": {
               "type": "string"
-            }
+            },
+            "description": "Extra https origins that are also allowed to call the public API (at most 3; only with an `externalFrontendUrl`)"
           },
           "notifyBuyersOnShipment": {
             "type": "boolean",
@@ -8830,6 +8982,29 @@
           "notifyBuyersOnRefund": {
             "type": "boolean",
             "description": "E-mail the buyer when a refund of their order succeeded (default true)"
+          },
+          "notifyBuyersWhatsappOnOrder": {
+            "type": "boolean",
+            "description": "WhatsApp the buyer when their order is received, with the payment link when there is one (default false). Needs a phone on the order and a connected channel of the store"
+          },
+          "notifyBuyersWhatsappOnShipment": {
+            "type": "boolean",
+            "description": "WhatsApp the buyer when a shipment is shipped, delivered or has a problem (default false)"
+          },
+          "notifyBuyersWhatsappOnRefund": {
+            "type": "boolean",
+            "description": "WhatsApp the buyer when a refund of their order succeeded (default false)"
+          },
+          "notifyBuyersWhatsappOnUnpaid": {
+            "type": "boolean",
+            "description": "WhatsApp the buyer a reminder (after about 2 hours and again after a day) while an order with a valid payment link stays unpaid (default false). Needs a phone on the order and a connected channel of the store"
+          },
+          "handoffAlertPhone": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A staff number that gets a WhatsApp message, from the store's connected channel, when the agent hands a conversation over to a person. Private: never shown to buyers"
           },
           "paymentsMode": {
             "type": "string",
@@ -9024,6 +9199,7 @@
           "phone",
           "email",
           "kind",
+          "erasedAt",
           "createdAt"
         ],
         "properties": {
@@ -9057,9 +9233,443 @@
               "wholesale"
             ]
           },
+          "erasedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "Set once the personal data was erased (LGPD): the customer is then \"Cliente removido\" and read-only"
+          },
           "createdAt": {
             "type": "string",
             "format": "date-time"
+          }
+        }
+      },
+      "CustomerDataExport": {
+        "type": "object",
+        "required": [
+          "generatedAt",
+          "customer",
+          "orders",
+          "orderRequests",
+          "conversations"
+        ],
+        "properties": {
+          "generatedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "customer": {
+            "type": "object",
+            "required": [
+              "id",
+              "name",
+              "phone",
+              "email",
+              "kind",
+              "createdAt"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "name": {
+                "type": "string"
+              },
+              "phone": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "email": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "kind": {
+                "type": "string"
+              },
+              "createdAt": {
+                "type": "string",
+                "format": "date-time"
+              }
+            }
+          },
+          "orders": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "storeId",
+                "status",
+                "isTest",
+                "totalCents",
+                "refundedCents",
+                "notes",
+                "shippingAddress",
+                "createdAt",
+                "paidAt",
+                "items",
+                "shipments",
+                "payments",
+                "refunds"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "storeId": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "status": {
+                  "type": "string"
+                },
+                "isTest": {
+                  "type": "boolean"
+                },
+                "totalCents": {
+                  "type": "integer"
+                },
+                "refundedCents": {
+                  "type": "integer"
+                },
+                "notes": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "shippingAddress": {
+                  "description": "The delivery address as stored, or null"
+                },
+                "createdAt": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "paidAt": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "date-time"
+                },
+                "items": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "description",
+                      "quantity",
+                      "unitPriceCents"
+                    ],
+                    "properties": {
+                      "description": {
+                        "type": "string"
+                      },
+                      "quantity": {
+                        "type": "integer"
+                      },
+                      "unitPriceCents": {
+                        "type": "integer"
+                      }
+                    }
+                  }
+                },
+                "shipments": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "carrier",
+                      "trackingCode",
+                      "status",
+                      "estimatedDeliveryDate",
+                      "contactName",
+                      "contactPhone",
+                      "notes",
+                      "events"
+                    ],
+                    "properties": {
+                      "carrier": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "trackingCode": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "status": {
+                        "type": "string"
+                      },
+                      "estimatedDeliveryDate": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "contactName": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "contactPhone": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "notes": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "events": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "required": [
+                            "occurredAt",
+                            "status",
+                            "description",
+                            "location"
+                          ],
+                          "properties": {
+                            "occurredAt": {
+                              "type": "string",
+                              "format": "date-time"
+                            },
+                            "status": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "description": {
+                              "type": "string"
+                            },
+                            "location": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                },
+                "payments": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "provider",
+                      "status",
+                      "amountCents",
+                      "createdAt"
+                    ],
+                    "properties": {
+                      "provider": {
+                        "type": "string"
+                      },
+                      "status": {
+                        "type": "string"
+                      },
+                      "amountCents": {
+                        "type": "integer"
+                      },
+                      "createdAt": {
+                        "type": "string",
+                        "format": "date-time"
+                      }
+                    }
+                  }
+                },
+                "refunds": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "status",
+                      "amountCents",
+                      "reason",
+                      "createdAt"
+                    ],
+                    "properties": {
+                      "status": {
+                        "type": "string"
+                      },
+                      "amountCents": {
+                        "type": "integer"
+                      },
+                      "reason": {
+                        "type": "string"
+                      },
+                      "createdAt": {
+                        "type": "string",
+                        "format": "date-time"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "orderRequests": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "createdAt",
+                "status",
+                "contactName",
+                "items",
+                "notes"
+              ],
+              "properties": {
+                "createdAt": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "status": {
+                  "type": "string"
+                },
+                "contactName": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "items": {
+                  "description": "The requested items as typed"
+                },
+                "notes": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              }
+            }
+          },
+          "conversations": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "startedAt",
+                "contactName",
+                "messages"
+              ],
+              "properties": {
+                "startedAt": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "contactName": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "messages": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "at",
+                      "direction",
+                      "sender",
+                      "text"
+                    ],
+                    "properties": {
+                      "at": {
+                        "type": "string",
+                        "format": "date-time"
+                      },
+                      "direction": {
+                        "type": "string",
+                        "enum": [
+                          "in",
+                          "out"
+                        ]
+                      },
+                      "sender": {
+                        "type": "string",
+                        "enum": [
+                          "contact",
+                          "agent",
+                          "staff"
+                        ]
+                      },
+                      "text": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "CustomerErasure": {
+        "type": "object",
+        "required": [
+          "customerId",
+          "erasedAt",
+          "erased"
+        ],
+        "properties": {
+          "customerId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "erasedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "erased": {
+            "type": "object",
+            "required": [
+              "orders",
+              "shipments",
+              "orderRequests",
+              "conversations",
+              "messages"
+            ],
+            "properties": {
+              "orders": {
+                "type": "integer"
+              },
+              "shipments": {
+                "type": "integer"
+              },
+              "orderRequests": {
+                "type": "integer"
+              },
+              "conversations": {
+                "type": "integer"
+              },
+              "messages": {
+                "type": "integer"
+              }
+            }
           }
         }
       },
@@ -10625,8 +11235,7 @@
               "members",
               "channels",
               "agents",
-              "aiRepliesPerMonth",
-              "designRunsPerMonth"
+              "aiRepliesPerMonth"
             ],
             "properties": {
               "stores": {
@@ -10661,13 +11270,6 @@
                   "null"
                 ],
                 "description": "Messages the AI agents send per calendar month. Once used up, new conversations go to a person (the staff is warned)"
-              },
-              "designRunsPerMonth": {
-                "type": [
-                  "integer",
-                  "null"
-                ],
-                "description": "Successful AI design generations per calendar month"
               }
             }
           },
@@ -10793,8 +11395,7 @@
               "members",
               "channels",
               "agents",
-              "aiReplies",
-              "designRuns"
+              "aiReplies"
             ],
             "properties": {
               "stores": {
@@ -10813,10 +11414,6 @@
               "aiReplies": {
                 "type": "integer",
                 "description": "Messages the AI agents sent in the current month (`monthlyPeriod`)"
-              },
-              "designRuns": {
-                "type": "integer",
-                "description": "AI design generations in the current month (`monthlyPeriod`)"
               }
             }
           },
@@ -10836,7 +11433,7 @@
                 "format": "date-time"
               }
             },
-            "description": "The calendar month (Brazil, UTC-3) the monthly limits `aiRepliesPerMonth` and `designRunsPerMonth` count in"
+            "description": "The calendar month (Brazil, UTC-3) the monthly limit `aiRepliesPerMonth` counts in"
           },
           "upcomingFee": {
             "type": [
@@ -11055,11 +11652,169 @@
           }
         }
       },
+      "AgentFunnelCounts": {
+        "type": "object",
+        "required": [
+          "conversations",
+          "answered",
+          "handedOff",
+          "customRequests",
+          "quotesApproved",
+          "orders",
+          "paidOrders",
+          "revenueCents",
+          "refundedCents",
+          "aiReplies"
+        ],
+        "properties": {
+          "conversations": {
+            "type": "integer",
+            "description": "Conversations started in the period (`created_at`, São Paulo calendar days)"
+          },
+          "answered": {
+            "type": "integer",
+            "description": "Of those, conversations in which the agent sent at least one message"
+          },
+          "handedOff": {
+            "type": "integer",
+            "description": "Of those, conversations with a person now (`status` human) or in which staff wrote at least once; not a subset of `answered`"
+          },
+          "customRequests": {
+            "type": "integer",
+            "description": "Custom order requests (any status) raised in those conversations"
+          },
+          "quotesApproved": {
+            "type": "integer",
+            "description": "Of the custom requests, the ones staff approved (they became orders)"
+          },
+          "orders": {
+            "type": "integer",
+            "description": "Orders linked to those conversations (placed by the agent or created from an approved quote); test and cancelled orders are left out"
+          },
+          "paidOrders": {
+            "type": "integer",
+            "description": "Of those orders, the ones already paid"
+          },
+          "revenueCents": {
+            "type": "integer",
+            "description": "Total of the paid orders minus what was refunded, in cents"
+          },
+          "refundedCents": {
+            "type": "integer",
+            "description": "Refunded cents of the paid orders"
+          },
+          "aiReplies": {
+            "type": "integer",
+            "description": "Messages the agent sent in the period, whenever the conversation started"
+          }
+        }
+      },
+      "AgentFunnelAgent": {
+        "type": "object",
+        "required": [
+          "agentId",
+          "name",
+          "conversations",
+          "answered",
+          "handedOff",
+          "customRequests",
+          "quotesApproved",
+          "orders",
+          "paidOrders",
+          "revenueCents",
+          "refundedCents",
+          "aiReplies"
+        ],
+        "properties": {
+          "agentId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "null groups the conversations of channels without an agent"
+          },
+          "name": {
+            "type": "string",
+            "description": "\"Sem agente\" when there is no agent"
+          },
+          "conversations": {
+            "type": "integer",
+            "description": "Conversations started in the period (`created_at`, São Paulo calendar days)"
+          },
+          "answered": {
+            "type": "integer",
+            "description": "Of those, conversations in which the agent sent at least one message"
+          },
+          "handedOff": {
+            "type": "integer",
+            "description": "Of those, conversations with a person now (`status` human) or in which staff wrote at least once; not a subset of `answered`"
+          },
+          "customRequests": {
+            "type": "integer",
+            "description": "Custom order requests (any status) raised in those conversations"
+          },
+          "quotesApproved": {
+            "type": "integer",
+            "description": "Of the custom requests, the ones staff approved (they became orders)"
+          },
+          "orders": {
+            "type": "integer",
+            "description": "Orders linked to those conversations (placed by the agent or created from an approved quote); test and cancelled orders are left out"
+          },
+          "paidOrders": {
+            "type": "integer",
+            "description": "Of those orders, the ones already paid"
+          },
+          "revenueCents": {
+            "type": "integer",
+            "description": "Total of the paid orders minus what was refunded, in cents"
+          },
+          "refundedCents": {
+            "type": "integer",
+            "description": "Refunded cents of the paid orders"
+          },
+          "aiReplies": {
+            "type": "integer",
+            "description": "Messages the agent sent in the period, whenever the conversation started"
+          }
+        }
+      },
+      "AgentFunnel": {
+        "type": "object",
+        "required": [
+          "from",
+          "to",
+          "agents",
+          "total"
+        ],
+        "properties": {
+          "from": {
+            "type": "string",
+            "format": "date",
+            "description": "First day of the period (São Paulo calendar)"
+          },
+          "to": {
+            "type": "string",
+            "format": "date",
+            "description": "Last day of the period, included"
+          },
+          "agents": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AgentFunnelAgent"
+            },
+            "description": "Agents with conversations started or replies sent in the period, most conversations first"
+          },
+          "total": {
+            "$ref": "#/components/schemas/AgentFunnelCounts"
+          }
+        }
+      },
       "StoreThemeState": {
         "type": "object",
         "required": [
-          "theme",
-          "aiEnabled"
+          "theme"
         ],
         "properties": {
           "theme": {
@@ -11071,9 +11826,6 @@
                 "type": "null"
               }
             ]
-          },
-          "aiEnabled": {
-            "type": "boolean"
           }
         }
       },
@@ -11789,8 +12541,7 @@
               "members",
               "channels",
               "agents",
-              "aiReplies",
-              "designRuns"
+              "aiReplies"
             ],
             "properties": {
               "stores": {
@@ -11867,25 +12618,6 @@
                 }
               },
               "aiReplies": {
-                "type": "object",
-                "required": [
-                  "used",
-                  "limit"
-                ],
-                "properties": {
-                  "used": {
-                    "type": "integer",
-                    "description": "This calendar month (Brazil, UTC-3)"
-                  },
-                  "limit": {
-                    "type": [
-                      "integer",
-                      "null"
-                    ]
-                  }
-                }
-              },
-              "designRuns": {
                 "type": "object",
                 "required": [
                   "used",
@@ -12453,7 +13185,6 @@
           "tenant",
           "plan",
           "aiReplies",
-          "designRuns",
           "aiJobs",
           "estimatedCostCents"
         ],
@@ -12525,31 +13256,6 @@
               }
             }
           },
-          "designRuns": {
-            "type": "object",
-            "required": [
-              "used",
-              "limit",
-              "percentUsed"
-            ],
-            "properties": {
-              "used": {
-                "type": "integer"
-              },
-              "limit": {
-                "type": [
-                  "integer",
-                  "null"
-                ]
-              },
-              "percentUsed": {
-                "type": [
-                  "integer",
-                  "null"
-                ]
-              }
-            }
-          },
           "aiJobs": {
             "type": "object",
             "required": [
@@ -12568,7 +13274,7 @@
           },
           "estimatedCostCents": {
             "type": "integer",
-            "description": "ESTIMATE: aiReplies x unitCostCents.aiReply + designRuns x unitCostCents.designRun"
+            "description": "ESTIMATE: aiReplies x unitCostCents.aiReply"
           }
         }
       },
@@ -12598,25 +13304,20 @@
           "unitCostCents": {
             "type": "object",
             "required": [
-              "aiReply",
-              "designRun"
+              "aiReply"
             ],
             "properties": {
               "aiReply": {
                 "type": "integer"
-              },
-              "designRun": {
-                "type": "integer"
               }
             },
-            "description": "Assumed unit costs behind the estimate (BRL cents)"
+            "description": "Assumed unit cost behind the estimate (BRL cents)"
           },
           "totals": {
             "type": "object",
             "required": [
               "tenants",
               "aiReplies",
-              "designRuns",
               "aiJobsDead",
               "aiJobsFailed",
               "estimatedCostCents"
@@ -12626,9 +13327,6 @@
                 "type": "integer"
               },
               "aiReplies": {
-                "type": "integer"
-              },
-              "designRuns": {
                 "type": "integer"
               },
               "aiJobsDead": {
@@ -13035,8 +13733,7 @@
               "members",
               "channels",
               "agents",
-              "aiRepliesPerMonth",
-              "designRunsPerMonth"
+              "aiRepliesPerMonth"
             ],
             "properties": {
               "stores": {
@@ -13071,13 +13768,6 @@
                   "null"
                 ],
                 "description": "Messages the AI agents send per calendar month. Once used up, new conversations go to a person (the staff is warned)"
-              },
-              "designRunsPerMonth": {
-                "type": [
-                  "integer",
-                  "null"
-                ],
-                "description": "Successful AI design generations per calendar month"
               }
             },
             "description": "`null` = unlimited. Lowering a limit below current usage deletes nothing: it only blocks new additions. Every limit must be sent, so an omission can never become \"unlimited\""
@@ -13411,7 +14101,6 @@
               "database",
               "redis",
               "llm",
-              "design_llm",
               "evolution",
               "email",
               "stripe",
@@ -13544,7 +14233,6 @@
                     "database",
                     "redis",
                     "llm",
-                    "design_llm",
                     "evolution",
                     "email",
                     "stripe",
@@ -13766,52 +14454,6 @@
           },
           "slug": {
             "type": "string"
-          }
-        }
-      },
-      "ThemeSuggestions": {
-        "type": "object",
-        "required": [
-          "suggestions",
-          "expiresAt",
-          "notes"
-        ],
-        "properties": {
-          "suggestions": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "required": [
-                "name",
-                "rationale",
-                "theme",
-                "previewToken"
-              ],
-              "properties": {
-                "name": {
-                  "type": "string"
-                },
-                "rationale": {
-                  "type": "string"
-                },
-                "theme": {
-                  "$ref": "#/components/schemas/StoreTheme"
-                },
-                "previewToken": {
-                  "type": "string"
-                }
-              }
-            }
-          },
-          "expiresAt": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "notes": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
           }
         }
       },

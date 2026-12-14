@@ -21,7 +21,7 @@ function main(): void {
   for (const [name, content] of Object.entries(renderOpenApiFiles())) {
     const file = path.join(directory, name);
     if (check) {
-      let current: string | null = null;
+      let current: string | null;
       try {
         current = readFileSync(file, 'utf8');
       } catch {

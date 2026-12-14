@@ -197,14 +197,13 @@ export class DrizzleAdminReader implements AdminReader {
     return row ? asStatus(row.status) : null;
   }
 
-  /** Counts of tables a system scope cannot see (agents, messages, design runs): call it in the tenant's own scope. */
+  /** Counts of tables a system scope cannot see (agents, messages): call it in the tenant's own scope. */
   async tenantOwnUsage(tenantId: string): Promise<TenantOwnUsage> {
     const monthStart = usageMonthStart(new Date());
     const [row] = await this.rows(sql`
       select (select count(*) from agents where tenant_id = ${tenantId}::uuid)::int as agents,
-             (select count(*) from messages where tenant_id = ${tenantId}::uuid and direction = 'out' and sender = 'agent' and created_at >= ${monthStart}::timestamptz)::int as replies,
-             (select count(*) from design_runs where tenant_id = ${tenantId}::uuid and created_at >= ${monthStart}::timestamptz)::int as runs`);
-    return { agents: num(row?.agents), aiReplies: num(row?.replies), designRuns: num(row?.runs) };
+             (select count(*) from messages where tenant_id = ${tenantId}::uuid and direction = 'out' and sender = 'agent' and created_at >= ${monthStart}::timestamptz)::int as replies`);
+    return { agents: num(row?.agents), aiReplies: num(row?.replies) };
   }
 
   async tenantDetail(tenantId: string, plans: readonly Plan[]): Promise<Omit<AdminTenantDetail, 'recentAudit'> | null> {
@@ -297,7 +296,6 @@ export class DrizzleAdminReader implements AdminReader {
         // Filled by GetAdminTenant from tenantOwnUsage: these tables are visible only in the tenant's own scope
         agents: { used: 0, limit: effective.limits.agents },
         aiReplies: { used: 0, limit: effective.limits.aiRepliesPerMonth },
-        designRuns: { used: 0, limit: effective.limits.designRunsPerMonth },
       },
       gmvByMonth: months,
       testOrders: testCounts.reduce((sum, row) => sum + num(row.n), 0),

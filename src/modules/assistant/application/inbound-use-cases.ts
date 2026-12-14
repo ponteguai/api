@@ -4,7 +4,8 @@ import type { TenantTransactionRunner } from '../../../shared/application/tenant
 import { UnauthenticatedError } from '../../../shared/domain/errors';
 import { isUuid } from '../../../shared/domain/validation';
 import { parseEvolutionEvent } from '../domain/evolution-events';
-import { agentMayReply, type ChatMessage } from '../domain/conversation';
+import { agentMayReply, type Channel, type ChatMessage } from '../domain/conversation';
+import type { StaffAlerts } from '../../../shared/application/staff-alerts.port';
 import type { AgentRepository, AiJobQueue, ChannelRepository, ConversationRepository } from './ports';
 import { hashWebhookSecret } from './management-use-cases';
 
@@ -41,6 +42,7 @@ export class HandleEvolutionWebhook {
     private readonly conversations: ConversationRepository,
     private readonly queue: AiJobQueue,
     private readonly clock: Clock = defaultClock,
+    private readonly alerts?: StaffAlerts,
   ) {}
 
   async execute(input: { channelId: string; secret: string; payload: unknown }): Promise<WebhookOutcome> {
@@ -54,13 +56,10 @@ export class HandleEvolutionWebhook {
     if (event.kind === 'ignored') return { handled: false, reason: 'ignored_event' };
 
     if (event.kind === 'connection') {
-      await this.runner.run(channel.tenantId, () =>
-        this.channels.update({
-          ...channel,
-          status: event.state === 'open' ? 'connected' : event.state === 'connecting' ? 'connecting' : 'disconnected',
-          updatedAt: this.clock.now(),
-        }),
-      );
+      const status = event.state === 'open' ? 'connected' : event.state === 'connecting' ? 'connecting' : 'disconnected';
+      await this.runner.run(channel.tenantId, () => this.channels.update({ ...channel, status, updatedAt: this.clock.now() }));
+      // Only a number that was working and dropped is news: the pairing steps of a new channel are not
+      if (status === 'disconnected' && channel.status === 'connected') this.alertDisconnected(channel);
       return { handled: true };
     }
 
@@ -95,5 +94,19 @@ export class HandleEvolutionWebhook {
 
     if (!stored) return { handled: false, reason: 'duplicate' };
     return { handled: true };
+  }
+
+  // Fire and forget: the webhook answer never waits for the e-mail
+  private alertDisconnected(channel: Pick<Channel, 'tenantId' | 'name' | 'phoneNumber'>): void {
+    void this.alerts?.notify(channel.tenantId, {
+      title: `WhatsApp desconectado: ${channel.name}`,
+      lines: [
+        `O canal "${channel.name}"${channel.phoneNumber ? ` (+${channel.phoneNumber})` : ''} perdeu a conexão com o WhatsApp.`,
+        'Enquanto estiver desconectado, o agente não recebe nem responde mensagens, e os avisos aos compradores por WhatsApp não saem.',
+        'Abra Canais e leia o QR code de novo para reconectar.',
+      ],
+      actionPath: '/channels',
+      actionLabel: 'Abrir canais',
+    });
   }
 }

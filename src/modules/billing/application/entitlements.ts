@@ -14,8 +14,6 @@ export class AllowAllEntitlements implements EntitlementChecker {
   aiRepliesAvailable(): Promise<boolean> {
     return Promise.resolve(true);
   }
-  async assertCanRunDesign(): Promise<void> {}
-  async recordDesignRun(): Promise<void> {}
 }
 
 const plural = (count: number, singular: string, pluralForm = `${singular}s`) => `${count} ${count === 1 ? singular : pluralForm}`;
@@ -93,19 +91,5 @@ export class PlanEntitlements implements EntitlementChecker {
       if (limit === null) return true;
       return (await this.usage.countAgentReplies(usageMonthStart(this.now()))) < limit;
     });
-  }
-
-  assertCanRunDesign(tenantId: string): Promise<void> {
-    return this.runner.run(tenantId, async () => {
-      const plan = await this.plan(tenantId);
-      const limit = plan.limits.designRunsPerMonth;
-      if (limit !== null && (await this.usage.countDesignRuns(usageMonthStart(this.now()))) >= limit) {
-        throw new PlanLimitError(`the ${plan.name} plan allows ${plural(limit, 'AI design run')} per month: upgrade or wait for next month`);
-      }
-    });
-  }
-
-  recordDesignRun(tenantId: string, storeId: string): Promise<void> {
-    return this.runner.run(tenantId, () => this.usage.recordDesignRun(tenantId, storeId, this.now()));
   }
 }

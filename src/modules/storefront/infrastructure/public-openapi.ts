@@ -7,6 +7,11 @@ const errorResponse = (description: string) => ({ description, content: { 'appli
 const json = (schema: Json) => ({ 'application/json': { schema } });
 const slugParameter = { $ref: '#/components/parameters/slug' };
 const tokenParameter = { $ref: '#/components/parameters/token' };
+const EXTERNAL_FRONTEND = {
+  type: ['string', 'null'],
+  format: 'uri',
+  description: 'The store has its own frontend (its first allowed origin). Do not render the store: show a notice with a link to this address instead. Null: the store is served by the storefront.',
+};
 
 /**
  * OpenAPI description of the public storefront API: the contract a store's own frontend (or an AI tool generating
@@ -46,7 +51,7 @@ export function buildPublicOpenApi(serverUrl: string | null): Json {
           tags: ['Store'],
           summary: 'Find the store behind a slug or host',
           description:
-            'Pass `slug` for `<platform>/<slug>` addressing, or `host` (the visitor\'s Host header) for custom domains. Hosts under the platform domain (`<anything>.<platform>`) are not stores and answer 404. When the slug is a former one, `redirectToSlug` holds the current slug. The answer depends only on the `host` and `slug` query parameters, so any cache keyed on the full URL is safe. Advisory cache headers for CDNs: found `Cache-Control: public, max-age=0, s-maxage=30, stale-while-revalidate=30`, not found `max-age=0, s-maxage=10`.',
+            'Pass `slug` for `<platform>/<slug>` addressing, or `host` (the visitor\'s Host header) for custom domains. Hosts under the platform domain (`<anything>.<platform>`) are not stores and answer 404. When the slug is a former one, `redirectToSlug` holds the current slug. A store with its own frontend (`externalFrontendUrl` is set) has no custom domain: a host lookup answers 404 and storefronts must not render the store, only point visitors to that address. only on the `host` and `slug` query parameters, so any cache keyed on the full URL is safe. Advisory cache headers for CDNs: found `Cache-Control: public, max-age=0, s-maxage=30, stale-while-revalidate=30`, not found `max-age=0, s-maxage=10`.',
           parameters: [
             { name: 'slug', in: 'query', schema: { type: 'string', maxLength: 100 } },
             { name: 'host', in: 'query', schema: { type: 'string', maxLength: 300 } },
@@ -232,18 +237,19 @@ export function buildPublicOpenApi(serverUrl: string | null): Json {
         },
         Storefront: {
           type: 'object',
-          required: ['slug', 'name', 'mode', 'customDomain', 'redirectToSlug'],
+          required: ['slug', 'name', 'mode', 'customDomain', 'redirectToSlug', 'externalFrontendUrl'],
           properties: {
             slug: { type: 'string' },
             name: { type: 'string' },
             mode: { type: 'string', enum: ['custom_domain', 'path'] },
             customDomain: { type: ['string', 'null'], description: 'The canonical address when the store has its own domain' },
             redirectToSlug: { type: ['string', 'null'] },
+            externalFrontendUrl: EXTERNAL_FRONTEND,
           },
         },
         StoreProfile: {
           type: 'object',
-          required: ['slug', 'name', 'description', 'logoUrl', 'primaryColor', 'contactEmail', 'contactPhone', 'customDomain', 'redirectToSlug', 'theme', 'testMode', 'onlinePayments'],
+          required: ['slug', 'name', 'description', 'logoUrl', 'primaryColor', 'contactEmail', 'contactPhone', 'customDomain', 'redirectToSlug', 'externalFrontendUrl', 'theme', 'testMode', 'onlinePayments'],
           properties: {
             slug: { type: 'string' },
             name: { type: 'string' },
@@ -254,6 +260,7 @@ export function buildPublicOpenApi(serverUrl: string | null): Json {
             contactPhone: { type: ['string', 'null'] },
             customDomain: { type: ['string', 'null'] },
             redirectToSlug: { type: ['string', 'null'] },
+            externalFrontendUrl: EXTERNAL_FRONTEND,
             theme: { oneOf: [ref('StoreTheme'), { type: 'null' }], description: 'The design chosen by the owner; null means use the default look' },
             testMode: { type: 'boolean', description: 'The store\'s payment gateway uses a sandbox key: every order placed now is a TEST order and no real payment happens. Show a visible "test mode" notice (e.g. a banner and on the checkout button).' },
             onlinePayments: { type: 'boolean', description: 'The store has a payment gateway: label the checkout button "Pagar" and send the buyer to the payment link. False: label it "Fazer pedido"; after checkout say the order is under review and the store will get in touch to arrange the payment.' },

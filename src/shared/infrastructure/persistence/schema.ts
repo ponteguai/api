@@ -32,9 +32,15 @@ export const stores = pgTable('stores', {
   primaryColor: text('primary_color'),
   contactEmail: text('contact_email'),
   contactPhone: text('contact_phone'),
+  externalFrontendUrl: text('external_frontend_url'),
   allowedOrigins: text('allowed_origins').array().notNull().default([]),
   notifyBuyersOnShipment: boolean('notify_buyers_on_shipment').notNull().default(true),
   notifyBuyersOnRefund: boolean('notify_buyers_on_refund').notNull().default(true),
+  notifyBuyersWhatsappOnOrder: boolean('notify_buyers_whatsapp_on_order').notNull().default(false),
+  notifyBuyersWhatsappOnShipment: boolean('notify_buyers_whatsapp_on_shipment').notNull().default(false),
+  notifyBuyersWhatsappOnRefund: boolean('notify_buyers_whatsapp_on_refund').notNull().default(false),
+  notifyBuyersWhatsappOnUnpaid: boolean('notify_buyers_whatsapp_on_unpaid').notNull().default(false),
+  handoffAlertPhone: text('handoff_alert_phone'),
   theme: jsonb('theme').$type<unknown>(),
   createdAt: createdAt(),
 });
@@ -46,6 +52,8 @@ export const customers = pgTable('customers', {
   phone: text('phone'),
   email: text('email'),
   kind: text('kind').notNull().default('retail'),
+  /** Set when the customer's personal data was erased (LGPD): the row stays, anonymized, for the orders that point to it. */
+  erasedAt: timestamp('erased_at', { withTimezone: true, mode: 'date' }),
   createdAt: createdAt(),
 });
 
@@ -78,6 +86,10 @@ export const orders = pgTable('orders', {
   refundedCents: cents('refunded_cents').notNull().default(0),
   /** Placed while the store's gateway credentials were a sandbox key: excluded from revenue and the fee base. Never changes. */
   isTest: boolean('is_test').notNull().default(false),
+  /** Where the order came from (storefront, agent, quote, manual); null for orders that predate the field. */
+  source: text('source'),
+  /** The WhatsApp conversation the order came out of (agent orders and approved quotes). */
+  conversationId: uuid('conversation_id'),
   createdAt: createdAt(),
   updatedAt: updatedAt(),
 });
@@ -441,14 +453,6 @@ export const notificationLedger = pgTable('notification_ledger', {
   outcome: text('outcome').notNull().default('pending'),
   createdAt: createdAt(),
   updatedAt: updatedAt(),
-});
-
-// One row per successful AI design generation, to count them per month for the plan limit. Constraints and RLS live in the migration.
-export const designRuns = pgTable('design_runs', {
-  id: uuid('id').primaryKey().defaultRandom(),
-  tenantId: uuid('tenant_id').notNull(),
-  storeId: uuid('store_id').notNull(),
-  createdAt: createdAt(),
 });
 
 // Append-only audit trail (UPDATE/DELETE are refused by the database). Constraints, RLS and the trigger live in the migration.

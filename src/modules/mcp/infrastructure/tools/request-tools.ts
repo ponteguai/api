@@ -34,7 +34,7 @@ export function requestTools(uc: McpUseCases): ToolDefinition[] {
       name: 'approve_order_request',
       title: 'Approve order request',
       description:
-        'Prices every requested item and approves the request: it creates a real order (pending payment) for the buyer, creating the customer from their phone if needed. Give exactly one unit price per item, in the same order as the request\'s items, in centavos of BRL. A request can be decided only once: approved or rejected requests fail with `business_rule_violation`. Check the prices with the user first: this cannot be undone with these tools.',
+        'Prices every requested item and approves the request: it creates a real order (pending payment) for the buyer, creating the customer from their phone if needed. Give exactly one unit price per item, in the same order as the request\'s items, in centavos of BRL. Unless `notifyCustomer` is false, the buyer is sent the quote on WhatsApp (items, total and the payment link when the store has a payment gateway); the answer says whether it went out (`customerNotification`). A request can be decided only once: approved or rejected requests fail with `business_rule_violation`. Check the prices with the user first: this cannot be undone with these tools.',
       mode: 'write',
       permission: 'orders:write',
       annotations: { destructiveHint: true },
@@ -42,8 +42,12 @@ export function requestTools(uc: McpUseCases): ToolDefinition[] {
       input: z.strictObject({
         requestId: uuidField('The order request'),
         unitPricesCents: z.array(z.number().int().min(0)).min(1).max(500).describe('One unit price in centavos of BRL per requested item, in the same order as the request\'s `items` (R$ 19,90 = 1990).'),
+        notifyCustomer: z.boolean().optional().describe('Send the quote to the buyer on WhatsApp (default true). Pass false when the user will tell the buyer themselves.'),
       }),
-      run: async ({ company }, input) => ({ order: presentOrderChange(await uc.approveOrderRequest.execute(company.id, input.requestId, { unitPricesCents: input.unitPricesCents })) }),
+      run: async ({ company }, input) => {
+        const approved = await uc.approveOrderRequest.execute(company.id, input.requestId, { unitPricesCents: input.unitPricesCents, notifyCustomer: input.notifyCustomer });
+        return { order: presentOrderChange(approved), customerNotification: approved.customerNotification };
+      },
     }),
     defineTool({
       name: 'reject_order_request',

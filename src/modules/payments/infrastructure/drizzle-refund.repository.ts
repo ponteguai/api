@@ -80,6 +80,10 @@ export class DrizzleRefundNotificationReader implements RefundNotificationReader
         buyerEmail: schema.customers.email,
         storeName: schema.stores.name,
         storeContactEmail: schema.stores.contactEmail,
+        externalFrontendUrl: schema.stores.externalFrontendUrl,
+        storeId: schema.stores.id,
+        buyerPhone: schema.customers.phone,
+        notifyWhatsapp: schema.stores.notifyBuyersWhatsappOnRefund,
         notifyBuyers: schema.stores.notifyBuyersOnRefund,
       })
       .from(schema.orders)
@@ -95,6 +99,10 @@ export class DrizzleRefundNotificationReader implements RefundNotificationReader
       buyerEmail: row.buyerEmail,
       storeName: row.storeName,
       storeContactEmail: row.storeContactEmail,
+      storeUrl: row.externalFrontendUrl,
+      storeId: row.storeId,
+      buyerPhone: row.buyerPhone,
+      notifyWhatsapp: row.notifyWhatsapp,
       notifyBuyers: row.notifyBuyers,
       totalCents: row.totalCents,
       refundedCents: row.refundedCents,

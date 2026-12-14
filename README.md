@@ -37,6 +37,7 @@ Each project in this workspace has its own `.npmrc` pointing at the public regis
 | `pnpm storage:setup` / `pnpm storage:sweep` (+ `:prod`) | Create/update the Supabase bucket; find (and with `--apply` delete) unreferenced uploaded images. See [Supabase Storage setup](#supabase-storage-setup). |
 | `pnpm audit:purge` (+ `:prod`) | Retention of the append-only audit log (owner role, dry run by default). See [Audit log](#audit-log). |
 | `pnpm e2e:up` / `pnpm e2e` / `pnpm e2e:down` | End-to-end API contract suite (Playwright, no browser) against this API, a real Postgres and fakes of the third parties; also the shared backend of the storefront's and the dashboard's e2e. `pnpm e2e:typecheck` / `pnpm e2e:lint` check the suite. See [e2e/README.md](e2e/README.md). |
+| `pnpm test:evals` | **AI evals** of the WhatsApp agent (`evals/`): the real prompt, tools and tool loop talking to a real model (`LLM_API_KEY`, `LLM_API_URL`, `LLM_MODEL` from `.env`; `EVAL_MODEL` picks another model) with an in-memory catalog, checkout and orders. It checks behaviours, not wording: looks the catalog up before quoting, never invents prices, registers a custom request and answers in the first person ("Aguarde que retorno com a cotação"), creates an order only after the customer confirms and shares the payment link verbatim, sends photos, reads the order status, hands complaints to a person, resists prompt injection, answers in the customer's language, stays on topic, no Markdown. Besides single messages it runs **multi-turn conversations** and **anonymised real transcripts** (`evals/transcripts/*.json`; `pnpm evals:export-transcript <conversationId>` writes one from the database, removing names, phones, e-mails, documents and links: review it before committing), prints a **cost and latency table per case** and fails over the budgets `EVAL_MAX_P95_LATENCY_MS` and `EVAL_MAX_TOTAL_TOKENS_PER_CASE` (prices through `EVAL_PRICE_INPUT_PER_MTOK` / `EVAL_PRICE_OUTPUT_PER_MTOK`). Skipped without a key; costs a few cents and takes a few minutes (the gateway's rate limit is waited out); each case gets one retry because answers vary. `pnpm evals:typecheck` checks it. |
 
 Reading the coverage report: the table lists `line %`, `branch %` and `funcs %` per file with the uncovered line ranges in
 the last column; open `coverage/lcov.info` in any lcov viewer (VS Code "Coverage Gutters"). CI runs it twice: without a
@@ -49,7 +50,7 @@ permissions are read-only): **quality** (`pnpm install --frozen-lockfile`, typec
 thresholds, and `pnpm openapi:check`: the committed `openapi/*.json` must match the code), **database** (a `postgres:16` service, roles created from `docker/initdb/01-roles.sql`, migrations as the
 owner role, the whole suite as `platform_app`, coverage thresholds) and **docker** (builds the image without pushing and
 smoke-tests that it refuses to start without configuration and runs as a non-root user), plus **e2e** (the end-to-end API contract suite in
-`e2e/`: a `postgres:16` service, `pnpm e2e:up`, `pnpm e2e`, `pnpm e2e:down`; `e2e:typecheck` and `e2e:lint` run in **quality**). `codeql.yml` runs CodeQL for
+`e2e/`: a `postgres:16` service, `pnpm e2e:up`, `pnpm e2e`, `pnpm e2e:down`; `e2e:typecheck` and `e2e:lint` run in **quality**, next to `evals:typecheck`). `ai-evals.yml` runs the [AI evals](#scripts) against a real model when the agent's prompt, tools or runtime change, every Monday and on demand (`workflow_dispatch`, optionally with a `model`); `ai-evals-release.yml` ("AI evals (release)") runs them on every pull request to `main` and **fails** without the key, so it can be a required check of `main`; they need the repository secret `LLM_API_KEY` (an AI Gateway key; without it `ai-evals.yml` skips with a warning) and optionally the repository variable `EVAL_MODEL` (default in both workflows: `google/gemini-2.5-flash`, the model production uses). `codeql.yml` runs CodeQL for
 JavaScript/TypeScript on pushes and pull requests to `dev` only (results in the job summary and the `codeql-results` artifact: uploading to the Security tab needs GitHub Code Security on a private repository); Dependabot proposes weekly grouped npm minor/patch updates plus GitHub
 Actions and Docker updates. Action versions are pinned to major tags (Dependabot keeps them current); pin them to commit
 SHAs if your policy requires it. Pull requests have no template: review them against the security checklist (RLS on new tables, authorized and
@@ -151,6 +152,7 @@ limited to http(s), and all dynamic text is HTML-escaped.
 | `stores:manage`, `payments:manage`, `billing:manage`, `team:manage`, `channels:manage` | yes | yes | no | no |
 | **`orders:refund`** (`POST /orders/:id/refunds`) | yes | yes | no | no |
 | **`audit:read`** (`GET /audit-logs`, `/audit-logs/export`) | yes | yes | no | no |
+| **`privacy:manage`** (`GET /customers/:id/export`, `POST /customers/:id/erase`: LGPD per customer) | yes | yes | no | no |
 | **`ai_access:manage`** (`GET/PATCH /tenants/:id/ai-access`: lets AI clients act for the company) | yes | no | no | no |
 | `platform_admin` (`/v1/admin/*`) | not a role: a Clerk user with `publicMetadata.role = "admin"` ([Platform admin](#platform-admin-back-office-api)), outside any tenant | | | |
 
@@ -202,7 +204,7 @@ Pagar.me, Evolution, Stripe), and so do `/mcp` and `/.well-known/oauth-protected
 
 ### Rate limiting
 
-All limiters (public reads, checkout/payment links, the CORS preflight lookup, AI design suggestions) count through one
+All limiters (public reads, checkout/payment links, the CORS preflight lookup) count through one
 `RateLimitStore` port: `consume(key, limit, windowMs)`, fixed windows, namespaced per limiter. Adapters: in memory (per
 process) and **Redis** (`REDIS_URL`, `rediss://` for TLS, `REDIS_KEY_PREFIX`, connect/command timeouts; one atomic Lua
 script does `INCR` + `PEXPIRE` and repairs a counter that lost its TTL, so a crash can never block a client forever).
@@ -241,9 +243,9 @@ failures for 5 s so an outage does not add a timeout to every request.
   `Access-Control-Allow-Headers`, so browsers cannot send them cross-origin, and they are deliberately not part of the public
   OpenAPI contract. Treat the token like any server secret: whoever holds it can pick the IP that is counted and use the shared bucket.
 - **When Redis is down** (explicit, per limiter): public read endpoints and the CORS preflight lookup **fail open** (they are
-  cheap and cached; refusing them would take the storefront down with Redis). Checkout, payment-link and AI design
-  suggestions **fail closed** (HTTP 503 `service_unavailable`, `Retry-After: 5`): they create orders, call a payment
-  gateway or spend model money, which an attacker could otherwise do without any counter. Store failures are logged at most once
+  cheap and cached; refusing them would take the storefront down with Redis). Checkout and payment-link
+  endpoints **fail closed** (HTTP 503 `service_unavailable`, `Retry-After: 5`): they create orders or call a payment
+  gateway, which an attacker could otherwise do without any counter. Store failures are logged at most once
   a minute per limiter (class name only, never connection details).
 
 ### Orders, shipments and payments
@@ -313,7 +315,7 @@ refundable; several partial refunds are fine until the order total. `GET /orders
   (`failureCode: admin_resolved`, the note becomes `failureMessage`). Only `pending` refunds older than 15 minutes move, once: a finished refund is never changed (same outcome = unchanged replay,
   `Idempotent-Replayed: true`; the opposite = `409`; too young or over the order total = `422`). Audited as `admin.refund.resolved` (actor `platform_admin`) in the tenant's trail. If the gateway later
   reports money that was resolved as `failed`, the webhook reconciler records it as an `external` refund (the gateway's truth wins; nothing terminal is rewritten).
-- **Side effects**: the buyer gets one `refund_succeeded` e-mail (via the notification ledger; store setting `notifyBuyersOnRefund`, default `true`, in `GET/PATCH /stores/:id`);
+- **Side effects**: the buyer gets one `refund_succeeded` e-mail (via the notification ledger; store setting `notifyBuyersOnRefund`, default `true`, in `GET/PATCH /stores/:id`) and, when the store turned on `notifyBuyersWhatsappOnRefund` (default `false`), one WhatsApp message (ledger kind `refund_whatsapp`; see *Buyer WhatsApp notifications*);
   the public order page (`GET /public/orders/:token`) carries `refund: { status: pending|partial|full, refundedCents, pendingCents }` and payment status
   `partially_refunded|refunded`; every step is in the audit log (`order.refund.requested|succeeded|failed`).
 - **Revenue fee**: the base is `sum(total_cents - refunded_cents)` of orders paid in the window, excluding cancelled and fully refunded orders (the dashboard summary uses
@@ -375,7 +377,8 @@ Products and customers have full CRUD (`GET/PATCH /products/:id`, `/customers/:i
 `active`); editing a product never changes past orders (names and prices are copied into the order). Stores carry a
 public profile and settings (`PATCH /stores/:id`): description, logo (https, or an uploaded image: see [Image uploads](#image-uploads)),
 brand color (`#rrggbb`), contact e-mail and phone (public; the e-mail is also the **Reply-To** of the order confirmation and
-shipment e-mails buyers receive, which are sent under the store's name), status (`active`/`suspended`), `allowedOrigins` and
+shipment e-mails buyers receive, which are sent under the store's name), status (`active`/`suspended`), `externalFrontendUrl` (the store's
+own frontend, its main address), `allowedOrigins` (at most 3 origins that are "also allowed", only with a main address) and
 `notifyBuyersOnShipment` (default `true`, see [Shipment e-mails](#shipment-e-mails-to-buyers)). `GET /dashboard/summary` feeds the home
 screen (live orders by status, revenue today / month / previous month in the São Paulo calendar, pending order requests,
 conversations waiting for staff, and `orders.testOrders`: test orders are counted apart, see [Store test mode](#store-test-mode)).
@@ -446,6 +449,26 @@ controller is neither documented nor on the exclusion list, or a documented stat
 It is on outside production and **off in production** unless `ENABLE_ADMIN_OPENAPI=true`. `pnpm openapi:export` writes `openapi/dashboard.json` and
 `openapi/public.json` (deterministic, no server URL); commit them. A test and the CI step `pnpm openapi:check` fail when the committed files are stale.
 
+### Analytics: funnel by agent
+
+`GET /v1/analytics/agents?from=YYYY-MM-DD&to=YYYY-MM-DD&storeId=<uuid>` (permission `read`, never cached) answers "which agent turns conversations into paid orders". `from` and `to` are São Paulo calendar days, both included; without them the period is the last 30 days ending today, and it may span at most 366 days. `storeId` (optional) keeps only the conversations of that store's channels. The answer is `{ from, to, agents: [...], total }`, one row per agent (`agentId`, `name` and the counters below); `total` sums them. Conversations of channels without an agent (or whose agent was deleted) come together as `agentId: null`, name `Sem agente`. Agents without conversations nor replies in the period are not listed.
+
+The funnel follows a **cohort**: the conversations **started** in the period (`conversations.created_at`). What happens to them later (an answer, an order, a payment) counts even after the period ends, so recent periods keep growing.
+
+| Counter | Definition |
+| --- | --- |
+| `conversations` | Conversations started in the period. |
+| `answered` | ...with at least one outgoing message from the agent (`direction = 'out'`, `sender = 'agent'`). |
+| `handedOff` | ...whose status is `human` now, **or** in which a staff member wrote at least once (`sender = 'staff'`), even if the agent took it back. It is not a subset of `answered`: a person may answer first. |
+| `customRequests` | Custom order requests (`order_requests`, any status) linked to those conversations; counts requests, not conversations. |
+| `quotesApproved` | ...of which approved (they became orders with `source = 'quote'`). |
+| `orders` | Orders with `conversation_id` of those conversations (the agent's orders and approved quotes), **excluding test orders and cancelled orders**. Storefront orders are never attributed. |
+| `paidOrders` | ...with `paid_at` set. |
+| `revenueCents` / `refundedCents` | Sum of `total_cents - refunded_cents` / of `refunded_cents` of the paid orders. |
+| `aiReplies` | Outgoing messages from the agent sent **in the period** (whenever the conversation started), per the channel's agent. |
+
+It runs as one SQL statement inside the tenant transaction (row-level security applies), aggregating with `FILTER`. An order loses its attribution when its conversation is deleted (`conversation_id` is set to null, e.g. by an LGPD erasure).
+
 ### Public storefront (no authentication, rate limited)
 
 `GET /public/resolve` (host/slug -> store), `GET /public/stores/:slug` (profile), `GET /public/stores/:slug/products[/:id]`
@@ -481,9 +504,9 @@ the trusted-frontend allowance are enough.
 
 **For store frontends (and AI tools that generate them).** `GET /v1/public/openapi.json` describes the whole public API
 (a test fails if a public route is missing from it). `/v1/public/*` answers CORS per store: a browser page may call a
-store's API from that store's verified (active) custom domains, `<PLATFORM_DOMAIN>` and `www.<PLATFORM_DOMAIN>`, any https origin
-the owner lists in the store's `allowedOrigins` (a frontend hosted elsewhere, e.g. a `*.vercel.app` preview: those are **never**
-allowed implicitly, only when listed) and `localhost`/`127.0.0.1`; other origins get no CORS headers (no credentials are ever involved).
+store's API from that store's verified (active) custom domains, `<PLATFORM_DOMAIN>` and `www.<PLATFORM_DOMAIN>`, the store's
+`externalFrontendUrl` and up to 3 origins the owner lists in `allowedOrigins` (a frontend hosted elsewhere, e.g. a `*.vercel.app` preview: those are **never**
+allowed implicitly, only when set) and `localhost`/`127.0.0.1`; other origins get no CORS headers (no credentials are ever involved).
 Server-to-server calls (the storefront's server on Vercel) send no `Origin` and need no CORS. Rate limits are per client
 IP: browsers are counted by their own IP, and the storefront's server vouches for the visitor's IP with the
 [trusted frontend headers](#rate-limiting). The separate `ponteguai-mcp` project exposes this
@@ -545,7 +568,7 @@ In production without them custom domains answer `422` ("not enabled on this dep
 - **Doctor**: `pnpm run doctor` checks the token (`GET /v2/user`), the project, the number of configured domains and warns when the
   plan is Hobby (non-commercial use, domain limits); it is skipped when Vercel is not configured.
 
-### Store design with AI
+### Store design (theme)
 
 Each store can have a **theme**: a validated set of design tokens and presets (palette, font pair, radius, density, header /
 hero / product grid / card / footer styles, hero texts, home sections, about and benefits). It is deliberately structured
@@ -554,23 +577,31 @@ fields, values outside the allowed lists and markup in texts are rejected, and t
 
 - `GET/PUT /stores/:id/theme` (`{theme}`; `null` restores the default look), exposed to storefronts as `theme` on
   `GET /public/stores/:slug`. An outdated stored theme is ignored on read.
-- `POST /stores/:id/theme/suggest` asks the model for up to 3 designs from a description, up to 3 images (data URLs, sniffed
-  and size-limited) and/or a reference URL. Nothing is saved until the owner applies one. Needs `stores:manage`, is
-  limited per tenant per hour (`DESIGN_AI_PER_HOUR`, a platform-wide cost guard) and per **plan** per calendar month
-  (`designRunsPerMonth`; only a run that returned suggestions counts, `402 plan_limit_reached` when used up) and does not hold a
-  database transaction while the model works.
-- The reference URL reader is hardened against SSRF: https only, default port, no credentials, DNS answers must all be
-  public addresses (the connection uses the address that was checked), every redirect hop is re-validated, strict timeouts
-  and size caps. Page text is passed to the model as untrusted data. Instagram/Facebook usually block automatic reading:
-  the response `notes` tell the owner to upload a screenshot instead.
 - `POST /stores/:id/theme/preview` signs a 30-minute token (HMAC derived from `MASTER_KEY`, bound to the store) that
   carries an unsaved theme; the storefront opens `?preview=<token>` and resolves it with
   `GET /public/stores/:slug/theme-preview?token=`, so the dashboard can show live previews without storing drafts.
-- Provider: any OpenAI-compatible endpoint with vision. The default is the **Vercel AI Gateway** (`LLM_API_URL=https://ai-gateway.vercel.sh/v1`,
-  model ids `provider/model` such as `openai/gpt-4o-mini` or `google/gemini-2.5-flash`, key in `LLM_API_KEY`; budgets and
-  spend are managed in the Vercel dashboard). **Google AI Studio (Gemini)** also works directly with its API key through its
-  OpenAI-compatible endpoint (see `.env.example`). AI Studio itself has no API to import its generated apps; the
-  Gemini API behind it is what is used.
+- There is no AI design generation. An owner who wants a fully custom look hands the dashboard's copyable prompt to their own
+  AI tool (ChatGPT, Claude, Lovable, ...), which builds a frontend through the public MCP server (`ponteguai-mcp`) against the
+  public API; the frontend's address is set as the store's `externalFrontendUrl` (its main address; `allowedOrigins` holds up to 3 more that may also call the API).
+
+### Buyer WhatsApp notifications
+
+Next to the buyer e-mails, a store can send **WhatsApp messages to its buyers**: three opt-in switches in `GET/PATCH /stores/:id`, all `false` by default — `notifyBuyersWhatsappOnOrder` (order received, with the payment link when there is one), `notifyBuyersWhatsappOnShipment` (shipped / delivered / problem, with the tracking code and link) and `notifyBuyersWhatsappOnRefund`.
+
+- The message goes to the order customer's `phone` (`toWhatsappNumber`: digits with country code; a bare 10-11 digit number is Brazilian; unusable numbers are skipped) through the store's **connected channel** (`ChannelBuyerWhatsapp`: a plain WhatsApp number before the official Cloud API, oldest first). Without a connected channel nothing is sent. The text is fixed (`whatsapp-templates.ts`, plain text, test orders say so first) and is **not** stored as a conversation message.
+- **Once per event**: shipments and refunds use the notification ledger under their own kinds (`shipment_status_whatsapp`, `refund_whatsapp`), apart from the e-mail ones, with the outcomes `sent`, `failed` (not retried), `skipped_no_phone` and `skipped_no_channel`; a store with the switch off leaves no ledger row. The order-received message is sent once, when the order is created (a retried checkout with the same `Idempotency-Key` does not send it again).
+- Fire and forget like the e-mails: a failure is logged without the number or the text and never fails the request.
+- The sending lives in `MessagingModule` (channels, the Evolution gateway, the instances' credentials, `BUYER_WHATSAPP`), imported by the assistant, orders, payments and storefront modules, so notifying a buyer needs no module cycle.
+
+#### Payment reminders
+
+A fourth opt-in switch, `notifyBuyersWhatsappOnUnpaid` (`false` by default), makes the API remind the buyer of an order that is still waiting for its payment. A job in the payments module (`RemindUnpaidOrders`, started and stopped with the application) looks for due reminders every `PAYMENT_REMINDER_INTERVAL_SECONDS`.
+
+- **Who**: orders that are `pending_payment`, not test orders (`is_test`), at most 72 hours old, whose store has the switch on, whose customer has a phone `toWhatsappNumber` can read (and is not erased), and whose latest payment (not canceled) has a `checkout_url`. The message (`payment-reminder-template.ts`) carries the reference, store, total and that link.
+- **When** (constants exported by `payment-reminders.ts`): reminder 1 two hours after the order was created, reminder 2 after 24 hours (shorter and more direct). Only the latest due reminder is sent (an order that was never reminded and is already a day old gets just the second), the second keeps at least 6 hours from the first, and it is not sent when the first found the link expired. At most **20 reminders per run and process** are sent, so a backlog (an outage, a store that just turned the switch on) never floods a number or the channel; the rest waits for the next run. The scan looks at the 500 newest eligible orders.
+- **Once per order and reminder**: the ledger (`kind = payment_reminder_whatsapp`, subject = the order id, event = `reminder_1` / `reminder_2`) is claimed with insert-on-conflict in the transaction that re-reads the order, so several API replicas never send the same reminder twice. Outcomes: `sent`, `failed`, `skipped_paid` (the order is no longer pending when re-read), `skipped_expired` (`payments.expires_at` is in the past), `skipped_no_phone`, `skipped_no_channel`; none is retried. A store with the switch off leaves no ledger row. Migration `0012_payment_reminder_events.sql` lets the ledger accept the two events.
+- **Settings**: `PAYMENT_REMINDER_INTERVAL_SECONDS` (default 600, 60-3600). The job always runs (each store opts in with `notifyBuyersWhatsappOnUnpaid`) but does nothing without `EVOLUTION_API_URL` and `EVOLUTION_API_KEY`. It reads orders and stores across tenants in the system scope, then handles each order inside its own tenant's transaction.
+- **Abandoned carts are deliberately not reminded about**: a cart lives in the buyer's browser and nothing about it reaches the server, so there is nobody to write to until an order exists.
 
 ### WhatsApp agents
 
@@ -594,7 +625,16 @@ enabled tools (`search_catalog`, `quote_cart`, `create_order`, `get_order_status
   at most; a photo the gateway cannot deliver goes as a link). Replies are converted to
   WhatsApp formatting (Markdown bullets, bold and headings).
 - Orders from the catalog go through the same checkout as the web store. Items outside the catalog become **order
-  requests**; staff price and approve them (`POST /order-requests/:id/approve`), which creates the real order.
+  requests**; staff price and approve them (`POST /order-requests/:id/approve`), which creates the real order (`orders.source`
+  `quote`, with `orders.conversation_id`; orders the agent creates carry `source` `agent` and the conversation too). With
+  `notifyCustomer` (default `true`) the customer then gets the quote on WhatsApp in the same conversation (`WhatsappQuoteNotifier`:
+  items, total and a Pagar.me payment link when the store has one; the response's `customerNotification` is `sent`, `no_channel`,
+  `failed` or `skipped`, and a failure never undoes the order). The message is stored as an agent message so the agent has it in
+  context when the customer answers.
+- **Hand-off alerts.** When the agent calls `handoff_to_human` (optional `summary`: what the customer wants and what was
+  already settled), `HandoffAlerter` e-mails owners and admins the reason, the summary and the last six messages, and, when the
+  store has `handoffAlertPhone`, sends the same by WhatsApp through the store's channel. It runs after the turn's transaction commits
+  and never breaks the turn.
 - A person answering (`POST /conversations/:id/messages`) takes the conversation over; `PATCH /conversations/:id`
   hands it back. Limits: 30 agent replies per conversation per hour, then it is handed to a person.
 - Replies are produced asynchronously by a **durable Postgres queue** (`ai_jobs`). The inbound webhook stores
@@ -618,14 +658,14 @@ enabled tools (`search_catalog`, `quote_cart`, `create_order`, `get_order_status
 Tenants pay the platform through Stripe (`billing` module, off unless `STRIPE_SECRET_KEY` + `STRIPE_WEBHOOK_SECRET` + `APP_URL` are set). **The plans live in the
 database** (tables `billing_plans` and `billing_plan_prices`) and are managed by the **platform admin** through `/v1/admin/billing/plans` (see
 [Platform admin](#platform-admin-back-office-api)); the former `BILLING_PLANS` and `BILLING_TRIAL_DAYS` variables are gone (if still set, the API logs one warning at boot and
-ignores them). A plan has a `key` (immutable slug, also what `subscriptions.plan_key` stores), name, description, the **fee** (`feeBps`), six **limits** (see below; `null` =
+ignores them). A plan has a `key` (immutable slug, also what `subscriptions.plan_key` stores), name, description, the **fee** (`feeBps`), five **limits** (see below; `null` =
 unlimited), **trial days** (the trial of a tenant's *first* subscription), `sortOrder`, a status (`active | archived`) and its **prices**. Exactly one plan is the **default**
 (seeded by the migration as `default` / "Padrão": fee 0, unlimited, trial 0): it applies to every tenant without an entitled subscription, never has a price and can be edited but
 never created, archived or deleted. The fee is added to the renewal invoice of a **subscription**, so a tenant on the default plan (no subscription, no invoice) is never charged
 it: give the default plan restrictive limits instead (it is what a tenant falls back to after a trial or a cancellation). Tenants' subscriptions themselves stay in Stripe (Checkout and the Billing Portal). This is separate from the tenants' own Pagar.me keys: the
 platform never touches its tenants' sales money. Without Stripe configured nothing changes: no limits are enforced and every tenant behaves as on an unlimited plan.
 
-- **The six limits** (every key must be sent on create and update, so an omission can never mean "unlimited"):
+- **The five limits** (every key must be sent on create and update, so an omission can never mean "unlimited"):
 
   | Key | Counts | Enforced when |
   |---|---|---|
@@ -674,13 +714,13 @@ platform never touches its tenants' sales money. Without Stripe configured nothi
 - Webhooks (`POST /webhooks/stripe`) are verified with the signing secret, and state is always re-read from Stripe, so
   late or out-of-order events cannot move a subscription backwards. Processing is transactional: a failure rolls
   back and Stripe retries.
-- **Limits** are enforced when creating stores, WhatsApp channels and AI agents, inviting members and running the design studio
-  (HTTP 402 `plan_limit_reached`; pending invitations hold a seat), and before each AI reply (see *The six limits*). `GET /billing` returns
-  `usage` (`stores`, `members`, `channels`, `agents`, `aiReplies`, `designRuns`) and `monthlyPeriod` (`start`, `end`: the month the monthly counters belong to). `past_due` keeps the paid plan while Stripe retries the card; after cancellation the tenant
+- **Limits** are enforced when creating stores, WhatsApp channels and AI agents and inviting members
+  (HTTP 402 `plan_limit_reached`; pending invitations hold a seat), and before each AI reply (see *The five limits*). `GET /billing` returns
+  `usage` (`stores`, `members`, `channels`, `agents`, `aiReplies`) and `monthlyPeriod` (`start`, `end`: the month the monthly counters belong to). `past_due` keeps the paid plan while Stripe retries the card; after cancellation the tenant
   falls back to the default plan, and nothing is deleted: only new additions are blocked.
 - **Plan grants (no Stripe).** The platform admin can **grant** a tenant a plan without payment (courtesy, partnership, test companies) with a required `reason` and an
   optional expiry (`POST /v1/admin/tenants/:id/plan-grant`, table `plan_grants`, see [Platform admin](#platform-admin-back-office-api)). **Precedence of "the plan a tenant gets right
-  now"** (limits, AI replies allowance, design runs, `GET /billing`): an **active grant** (not revoked, started, not expired) **wins**, even over a bigger paid plan, then an entitled
+  now"** (limits, AI replies allowance, `GET /billing`): an **active grant** (not revoked, started, not expired) **wins**, even over a bigger paid plan, then an entitled
   Stripe subscription, then the default plan. Only an active, non-default plan can be granted; a grant whose plan is archived later keeps serving the tenant. A new grant replaces the
   current one; expiring or revoking it drops the tenant back to its subscription or the default plan (nothing deleted, only new additions blocked). A grant **never touches Stripe**: a
   tenant that also has a subscription keeps being billed for it, with **its subscription plan's** `feeBps`; a granted tenant without a subscription has no Stripe invoice, so **no revenue
@@ -773,7 +813,7 @@ Hints: **R** read-only, **D** destructive/irreversible (clients should confirm),
 | `update_shipment` | `shipments:write` | I **W** U | carrier, tracking code (format validated, `force` overrides), estimate, status (e-mails the buyer once per event) |
 | `add_shipment_event` | `orders:write` | U | timeline note (`visibleToBuyer`) |
 | `update_customer` | `customers:write` | I U | name, phone, e-mail, kind |
-| `update_store_settings` | `stores:manage` | I | name, description, logo, brand color, contact, buyer-notification switches, `allowedOrigins` (not status/slug/domains) |
+| `update_store_settings` | `stores:manage` | I | name, description, logo, brand color, contact, buyer-notification switches, `externalFrontendUrl`, `allowedOrigins` (not status/slug/domains) |
 | `update_theme` | `stores:manage` | **D** I | publish a structured theme (strict zod + contrast rules) or `null` to remove it |
 | `approve_order_request` | `orders:write` | **D** | price every item and create the order |
 | `reject_order_request` | `orders:write` | **D** | turn a request down (+ optional note, kept in the audit trail) |
@@ -860,7 +900,7 @@ Every state change made through the dashboard API, by a provider webhook or by t
   schedule the command (cron / CI). The only other exit is the platform deletion of a whole tenant, which purges that tenant's entries through a guarded function (see
   [Tenant deletion](#tenant-deletion-lgpd-erasure-of-a-company)); nothing else in the API ever deletes entries.
 - **Coverage and the drift test**: `audit/domain/audit-routes.ts` maps **every** `POST/PUT/PATCH/DELETE` route under `/v1` to the action(s) it writes (or to a reviewed exemption with a
-  reason: signed upload URLs, theme preview/suggestions, the channel QR code, the dev upload target, and the anonymous public storefront). `audit-drift.test.ts` fails when a new route is in
+  reason: signed upload URLs, theme preview, the channel QR code, the dev upload target, and the anonymous public storefront). `audit-drift.test.ts` fails when a new route is in
   neither list, when an entry points at a route that no longer exists, and when a declared action is never written by any use case. Audited today: tenant/store/theme/product/customer
   create-update, order status changes, manual payments and share links, shipments and events (also carrier webhooks), refunds, gateway credentials saved (provider only), members
   invited/role changed/removed, invitations, domains, billing checkout/portal and Stripe subscription changes, agents, channels, conversations (status, staff replies: no bodies), order
@@ -901,13 +941,13 @@ tenant is audited (`admin.tenant.viewed`, in the tenant's own trail), and every 
 | `GET /v1/admin/ai-jobs?status=dead\|failed`, `POST /v1/admin/ai-jobs/:id/retry` | inspect and re-queue (`409` if the conversation already has a queued job) |
 | `GET /v1/admin/domains?status` | custom domains (default: pending and failed) |
 | `GET /v1/admin/channels?status&attention&q` | every WhatsApp channel across tenants, the ones needing attention first (`X-Total-Count`): tenant, store, integration, stored status, agent (name, active), last inbound / outbound (agent or staff) message, conversations waiting for a person (`human`), and `attentionReasons` (`disconnected`, `no_agent`, `agent_inactive`, `agent_not_answering` = a contact message of the last 24 h in an agent-handled conversation unanswered for 15+ minutes). `attention=true` keeps only those. Agents, conversations and messages are read in each tenant's own scope (one short transaction per tenant with channels); instance credentials and contact numbers are never returned |
-| `GET /v1/admin/ai-usage?month=YYYY-MM` | AI usage per tenant for a Brazilian calendar month (default: current; never future), heaviest first (`X-Total-Count` = tenants): agent replies and design runs (the counters the plan allowance uses) vs the **current** plan's limits with `percentUsed`, AI jobs that ended dead/failed in the month, and `estimatedCostCents` (an **estimate**: R$ 0,02 per reply + R$ 0,30 per design run, constants in `src/modules/admin/domain/insights.ts`); `totals` cover every tenant. Reads each tenant in its own scope |
+| `GET /v1/admin/ai-usage?month=YYYY-MM` | AI usage per tenant for a Brazilian calendar month (default: current; never future), heaviest first (`X-Total-Count` = tenants): agent replies (the counter the plan allowance uses) vs the **current** plan's limit with `percentUsed`, AI jobs that ended dead/failed in the month, and `estimatedCostCents` (an **estimate**: R$ 0,02 per reply, constant in `src/modules/admin/domain/insights.ts`); `totals` cover every tenant. Reads each tenant in its own scope |
 | `GET /v1/admin/billing/fee-periods?status` | `invoiced \| paid \| waived \| overdue` (overdue = invoiced and unpaid 14+ days after the period ended) |
 | `GET /v1/admin/refunds?status` | refunds across tenants (default `pending`, oldest first, `X-Total-Count`; `resolvable` = pending for 15+ minutes) |
 | `POST /v1/admin/refunds/:id/resolve` | `{ "outcome": "succeeded" \| "failed", "note" }`: closes a refund stuck in `pending` (see [Refunds](#refunds-pagarme-with-the-tenants-own-key)); audited `admin.refund.resolved` |
 | `GET /v1/admin/billing/plans`, `GET .../plans/:id` | every plan (archived included) with `prices` (current first, then retired) and `subscribers` per plan and per price (entitled subscriptions; `null` for the default plan); `X-Total-Count` |
-| `POST /v1/admin/billing/plans` | `{ key, name, description?, feeBps, limits: { stores, members, channels, agents, aiRepliesPerMonth, designRunsPerMonth }, trialDays?, sortOrder?, monthlyPriceCents \| stripePriceId }` (all six limits required, `null` = unlimited; exactly one of the last two; optional `Idempotency-Key`): `201` with the plan. `monthlyPriceCents` creates the Stripe Product and monthly BRL Price; `stripePriceId` adopts and validates an existing one. `409` duplicate key or price, `422 billing_not_configured` without Stripe. Audited `admin.billing.plan.created` |
-| `PATCH /v1/admin/billing/plans/:id` | `{ name?, description?, feeBps?, limits?, trialDays?, sortOrder? }` (`limits`, when sent, replaces all six: send every key; the `key` is immutable; the default plan has no trial). Audited `admin.billing.plan.updated` |
+| `POST /v1/admin/billing/plans` | `{ key, name, description?, feeBps, limits: { stores, members, channels, agents, aiRepliesPerMonth }, trialDays?, sortOrder?, monthlyPriceCents \| stripePriceId }` (all five limits required, `null` = unlimited; exactly one of the last two; optional `Idempotency-Key`): `201` with the plan. `monthlyPriceCents` creates the Stripe Product and monthly BRL Price; `stripePriceId` adopts and validates an existing one. `409` duplicate key or price, `422 billing_not_configured` without Stripe. Audited `admin.billing.plan.created` |
+| `PATCH /v1/admin/billing/plans/:id` | `{ name?, description?, feeBps?, limits?, trialDays?, sortOrder? }` (`limits`, when sent, replaces all five: send every key; the `key` is immutable; the default plan has no trial). Audited `admin.billing.plan.updated` |
 | `POST /v1/admin/billing/plans/:id/price` | `{ monthlyPriceCents }`: new Stripe price, the old one retired but kept by its subscribers; answers `{ plan, subscribersOnRetiredPrices, portalSync: "done" \| "manual" }`. Audited `admin.billing.plan.price_changed` |
 | `POST /v1/admin/billing/plans/:id/archive` / `unarchive` | archived plans cannot be chosen by new subscribers but keep serving theirs; the default plan cannot be archived (`422`). Audited `admin.billing.plan.archived` / `unarchived`. There is no delete |
 | `GET /v1/admin/tenants/:id/plan-grant` | `{ active, history }`: the active plan grant (or `null`) and the last 50 grants, newest first, each with `status` (`scheduled \| active \| expired \| revoked`), `reason`, `grantedBy` (Clerk id), `startsAt`, `expiresAt`, `revokedAt`/`revokedBy` |
@@ -940,7 +980,7 @@ Gaps, on purpose: **Stripe webhook failures are not listed**, because the platfo
 `failed` status either, hence `overdue`.
 
 **Platform health** (`GET /v1/admin/health`): a misconfigured provider (e.g. the AI Gateway refusing every call) shows up here instead of only in the logs.
-- **Last success / last error** of the language model (`llm`), the design model (`design_llm`), WhatsApp (`evolution`), e-mail (`email`, the message names the provider) and Stripe
+- **Last success / last error** of the language model (`llm`), WhatsApp (`evolution`), e-mail (`email`, the message names the provider) and Stripe
   (`stripe`) are recorded **in memory by each API process** where the calls happen (the adapters are wrapped by `trackIntegration`, the e-mail providers by `recordEmailOutcomes`): they
   reset on restart and, with several replicas, each answers with what it saw. Our own refusals (validation, not found, plan limits) are not provider failures. Messages are scrubbed
   (secrets, e-mail addresses, phone numbers) and cut at ~300 characters. State: `failing` when the last call failed (no success since), `ok`, `unknown` (configured, not called yet),
@@ -948,8 +988,19 @@ Gaps, on purpose: **Stripe webhook failures are not listed**, because the platfo
 - Database and Redis come from the readiness probes on every call, migrations are compared with the files of this build, and the public MCP server is asked at
   `MCP_HEALTH_URL` (default `http://mcp:3100/health`, the compose service; `off` to skip) at most every 30 s; its `version` is shown when its `/health` reports one.
 - `status`: `down` when the database is unreachable or migrations are pending; `degraded` when Redis or the MCP server is unreachable, an integration is `failing`, the health
-  queries failed or AI jobs died in the last 24 h; otherwise `ok`. Configuration is reported as hosts, model ids, provider names and switches, **never secrets**. No paid call
+  queries failed, AI jobs died in the last 24 h or the AI queue is backed up (`ai_queue_backlog`: a queued job was due more than `ALERT_QUEUE_BACKLOG_SECONDS`, default 300, ago and
+  nobody picked it up: the worker is stopped or cannot keep up); otherwise `ok`. Configuration is reported as hosts, model ids, provider names and switches, **never secrets**. No paid call
   is made by this route: the live checks are explicit (`POST .../check/:integration`). Pagar.me is per store (tenant credentials) and is not listed.
+
+**Alerts.** Nobody should have to open that page to learn something is wrong:
+- **Platform alerts (e-mail)**: with `PLATFORM_ALERT_EMAILS` set (comma separated), a **health monitor** in the API process reads the same report every `HEALTH_MONITOR_INTERVAL_SECONDS`
+  (default 300; the first check 30 s after start) and writes to those addresses when a reason **lasts for two checks in a row** (blips are ignored), repeats it every `ALERT_REMINDER_HOURS`
+  (default 6) while it lasts, and writes once more when it is **recovered**. One message groups what is new. State is per process (one API replica is enough; with several each would
+  write). Without `PLATFORM_ALERT_EMAILS` the monitor does not run. It cannot tell you the API itself is down: pair it with an external uptime check (see the infra repository's `docs/monitoring.md`).
+- **WhatsApp channel dropped (e-mail to the store's owners and admins)**: when Evolution reports `close` for a channel that was `connected`, the staff is told which channel lost its
+  connection, what stops working (the agent, and the WhatsApp notices to buyers) and that they must read the QR code again under *Canais*. The pairing steps of a new channel and repeated
+  `close` events are silent.
+- A **dead AI job** already alerts the store's staff (and tells the customer a person will answer); `ai_jobs_dead` and `ai_queue_backlog` are the platform-side view of the same problem.
 
 **Suspension** (`tenants.status`): the dashboard API answers `403 tenant_suspended` (except `GET /billing`), the storefront, the order pages and the custom domains of its stores
 answer 404 (resolution joins the tenant), checkout is blocked, the AI worker does not claim its jobs (they wait and run again when reinstated), buyer e-mails are skipped and nothing about
@@ -973,7 +1024,7 @@ each recorded in `tenant_deletions.completed_steps` as soon as it is done:
 5. `storage`: every object under the tenant's prefix (`<tenantId>/...`: product images, logos, banners) is deleted.
 6. `data`: **one transaction** in the tenant's own scope (RLS applies): every row of every tenant table, children first (`TENANT_TABLES_IN_DELETE_ORDER` in
    `drizzle-tenant-deletion.repository.ts`: orders, items, shipments and events, payments, refunds, customers, catalog, stores and slugs, conversations, messages, AI jobs, agents,
-   channels, members, invitations, subscription, fee ledger, notification ledger, design runs, webhook events...), then the tenant's **audit entries** and the `tenants` row.
+   channels, members, invitations, subscription, fee ledger, notification ledger, webhook events...), then the tenant's **audit entries** and the `tenants` row.
 
 A step that fails stops the run (`status: failed`, `lastError` = step + a safe message; unexpected errors are only logged); calling `POST .../delete` again (same `confirmName`)
 **resumes** from that step. Every step is idempotent. A run interrupted by a restart stays `running` and becomes resumable after 15 minutes without progress. Until `data`
@@ -989,7 +1040,26 @@ the tenant is suspended. A trigger refuses to delete a `tenants` row in any othe
 row) and the runtime role cannot delete from it. A unit test fails when a table of `schema.ts` has a `tenant_id` and is not in the delete order.
 
 Not built (follow-up): a JSON **export** of a tenant's data before deletion (`GET /v1/admin/tenants/:id/export`); export what the company needs from the dashboard
-(order and audit CSVs) before deleting. **Per-customer** erasure inside a store (a buyer's own LGPD request) is still a manual platform request.
+(order and audit CSVs) before deleting. A buyer's own request is served by the company itself, see [Customer data (LGPD)](#customer-data-lgpd-export-and-erasure).
+
+### Customer data (LGPD): export and erasure
+
+A buyer (a company's customer) can ask the company for a copy of their data or to be forgotten (LGPD art. 18). The company serves it from the dashboard (customer page) with two
+routes, both needing `privacy:manage` (owner, admin) and both audited **without the data** (`customer.exported`, `customer.erased`, counts only):
+
+- `GET /v1/customers/:id/export`: one JSON file (`Content-Disposition: attachment`, `Cache-Control: no-store`) with the customer, every **order** (items, delivery address, notes,
+  shipments with contact and buyer-visible timeline, payments, refunds), the custom **order requests** and the **WhatsApp conversations** with the customer's number with every message.
+  Conversations and requests are matched by the **last 10 digits** of the phone (the rule `findByContact` already uses), so `+55 (45) 99999-0001` finds `5545999990001`; a customer
+  without a phone matches none.
+- `POST /v1/customers/:id/erase` with `{ "confirmName": "<exact customer name>" }`: irreversible, one transaction in the tenant's scope. **Orders and payments stay**, because the
+  company must keep fiscal records, but are anonymized: the customer row becomes `Cliente removido` (no phone, no e-mail, `erasedAt` set, read-only, never matched by contact again);
+  every order of the customer loses its delivery address, notes and **tracking token** (`public_token_hash`, and the sealed copy in `checkout_requests` is deleted, so the order page can
+  no longer be opened); its shipments lose contact name, phone and notes, their manual timeline notes become `Removido (LGPD)` and raw carrier payloads are dropped; the **conversations**
+  with the number are deleted with all their messages and queued AI jobs; the custom requests keep their items but lose name, phone (`removido`) and notes. Refused with `422` while the
+  customer has an order in progress (`pending_payment`, `paid`, `in_fulfillment`: they still need the contact) or when the data was already erased; `400` when `confirmName` does not
+  match. Migration `0010_customer_erasure.sql` adds `customers.erased_at`.
+- **Not touched**: data held by third parties (the payment gateway's records, WhatsApp/Meta, e-mail providers), the audit log (it holds no buyer data: names, phones and e-mails are never
+  stored there) and the company's own backups. Say so to the buyer.
 
 ## Observability
 
@@ -1088,7 +1158,7 @@ registration, with the exact Clerk Dashboard steps printed as hints, no secrets)
   against a real project: run `pnpm run doctor` and one upload from the dashboard against your bucket before go-live. There is no per-plan storage quota;
   images uploaded but never saved are removed by `pnpm storage:sweep` (run it from a cron, see "Supabase Storage setup").
 - Buyer shipment e-mails are at most once (no retry) and have no "out for delivery" step; the order page link is not included (the token is not recoverable).
-- LGPD data export and deletion endpoints for customers (buyers of a store) do not exist yet; a whole company is deleted by the platform admin (see [Tenant deletion](#tenant-deletion-lgpd-erasure-of-a-company)).
+- A buyer's LGPD export and erasure are self-service for the company ([Customer data (LGPD)](#customer-data-lgpd-export-and-erasure)); data the platform's subprocessors hold (gateway, WhatsApp, e-mail providers) and the company's backups are outside it. A whole company is deleted by the platform admin (see [Tenant deletion](#tenant-deletion-lgpd-erasure-of-a-company)).
 - Delivery of AI turns is at-least-once (see the queue notes above): a crash between sending a WhatsApp reply and recording it
   can repeat that reply. Dead jobs need a person (the staff alert says so); there is no dashboard view of the queue yet.
 - Redis (rate limiting) was verified against a fake (the Lua script runs on an in-process Redis implementation), not against a live service: run `pnpm run doctor` against a real one before go-live.

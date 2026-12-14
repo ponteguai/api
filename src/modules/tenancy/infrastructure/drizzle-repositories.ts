@@ -72,6 +72,11 @@ export class DrizzleStoreRepository implements StoreRepository {
     return modes;
   }
 
+  async hasDomains(storeId: string): Promise<boolean> {
+    const rows = await this.db.tx.select({ id: schema.storeDomains.id }).from(schema.storeDomains).where(eq(schema.storeDomains.storeId, storeId)).limit(1);
+    return rows.length > 0;
+  }
+
   async update(store: Store): Promise<void> {
     const { tx } = this.db;
     const previous = await this.findById(store.id);
@@ -87,9 +92,15 @@ export class DrizzleStoreRepository implements StoreRepository {
           primaryColor: store.primaryColor,
           contactEmail: store.contactEmail,
           contactPhone: store.contactPhone,
+          externalFrontendUrl: store.externalFrontendUrl,
           allowedOrigins: store.allowedOrigins,
           notifyBuyersOnShipment: store.notifyBuyersOnShipment,
           notifyBuyersOnRefund: store.notifyBuyersOnRefund,
+          notifyBuyersWhatsappOnOrder: store.notifyBuyersWhatsappOnOrder,
+          notifyBuyersWhatsappOnShipment: store.notifyBuyersWhatsappOnShipment,
+          notifyBuyersWhatsappOnRefund: store.notifyBuyersWhatsappOnRefund,
+          notifyBuyersWhatsappOnUnpaid: store.notifyBuyersWhatsappOnUnpaid,
+          handoffAlertPhone: store.handoffAlertPhone,
         })
         .where(eq(schema.stores.id, store.id));
 

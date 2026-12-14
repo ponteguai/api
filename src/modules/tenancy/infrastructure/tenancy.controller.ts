@@ -11,9 +11,15 @@ const settingsFields = {
   primaryColor: z.string().nullable().optional(),
   contactEmail: z.string().nullable().optional(),
   contactPhone: z.string().nullable().optional(),
+  externalFrontendUrl: z.string().nullable().optional(),
   allowedOrigins: z.array(z.string()).optional(),
   notifyBuyersOnShipment: z.boolean().optional(),
   notifyBuyersOnRefund: z.boolean().optional(),
+  notifyBuyersWhatsappOnOrder: z.boolean().optional(),
+  notifyBuyersWhatsappOnShipment: z.boolean().optional(),
+  notifyBuyersWhatsappOnRefund: z.boolean().optional(),
+  notifyBuyersWhatsappOnUnpaid: z.boolean().optional(),
+  handoffAlertPhone: z.string().nullable().optional(),
 };
 export const createStoreBody = z.object({ name: z.string(), slug: z.string() }).strict();
 export const updateStoreBody = z

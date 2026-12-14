@@ -3,6 +3,8 @@ import type { z } from 'zod';
 import type { TenantTransactionRunner } from '../../../shared/application/tenant-transaction-runner.port';
 import type { EntitlementChecker } from '../../../shared/application/entitlements.port';
 import type { StaffAlerts } from '../../../shared/application/staff-alerts.port';
+import type { BuyerWhatsapp } from '../../../shared/application/buyer-whatsapp.port';
+import { HandoffAlerter } from './handoff-alert';
 import { DomainError } from '../../../shared/domain/errors';
 import { isUuid } from '../../../shared/domain/validation';
 import type { CustomerRepository } from '../../customers/application/ports';
@@ -58,6 +60,8 @@ export interface ToolContext {
   conversationId: string;
   contactPhone: string;
   contactName: string | null;
+  /** The store's staff number for handoff alerts on WhatsApp, when it has one. */
+  handoffAlertPhone?: string | null;
 }
 
 export interface ToolboxDeps {
@@ -70,6 +74,10 @@ export interface ToolboxDeps {
   conversations: ConversationRepository;
   /** Warns the store's owners and admins (e-mail). Optional; failures never affect the conversation. */
   alerts?: StaffAlerts;
+  /** Sends the handoff alert to the store's staff number on WhatsApp. Optional. */
+  whatsapp?: BuyerWhatsapp;
+  /** Dashboard base URL for the links in the alerts. */
+  appUrl?: string | null;
   clock?: Clock;
   log: (message: string, error?: unknown) => void;
 }
@@ -107,6 +115,7 @@ export class AgentToolbox {
   /** Photos to send after the reply, grouped by product, in the order the model asked for them. */
   readonly photos: ProductPhotos[] = [];
   private readonly clock: Clock;
+  private readonly handoffAlerter: HandoffAlerter;
 
   constructor(
     private readonly deps: ToolboxDeps,
@@ -114,6 +123,7 @@ export class AgentToolbox {
     private readonly enabled: readonly AgentTool[],
   ) {
     this.clock = deps.clock ?? defaultClock;
+    this.handoffAlerter = new HandoffAlerter({ runner: deps.runner, conversations: deps.conversations, alerts: deps.alerts, whatsapp: deps.whatsapp, appUrl: deps.appUrl, log: deps.log });
   }
 
   async execute(call: LlmToolCall): Promise<string> {
@@ -236,6 +246,7 @@ export class AgentToolbox {
       items: resolved,
       customer: { name: args.customerName ?? this.ctx.contactName ?? 'Cliente WhatsApp', phone: this.ctx.contactPhone },
       idempotencyKey,
+      origin: { source: 'agent', conversationId: this.ctx.conversationId },
     });
     return {
       orderReference: result.reference,
@@ -244,7 +255,7 @@ export class AgentToolbox {
       paymentLink: result.checkoutUrl,
       note: result.checkoutUrl
         ? 'Share the payment link with the customer.'
-        : 'The order was registered but the payment link is not available yet; tell the customer a team member will send it.',
+        : 'The order was registered but the payment link is not available yet; tell the customer you will send it shortly.',
     };
   }
 
@@ -340,17 +351,21 @@ export class AgentToolbox {
       actionPath: '/order-requests',
       actionLabel: 'Ver solicitações',
     });
-    return { registered: true, reference: request.id.slice(0, 8).toUpperCase(), note: 'A team member will confirm availability and price. Do not promise either.' };
+    return { registered: true, reference: request.id.slice(0, 8).toUpperCase(), note: 'The request was created. Tell the customer, in the first person, that you registered it and that they should wait while you return with the quote ("Aguarde que retorno com a cotação"). Do not say anyone from the team will answer, and do not promise a price or availability.' };
   }
 
   private async handoff(args: Args<'handoff_to_human'>) {
     await this.deps.runner.run(this.ctx.tenantId, () => this.deps.conversations.setStatus(this.ctx.conversationId, 'human'));
     this.handedOff = true;
-    void this.deps.alerts?.notify(this.ctx.tenantId, {
-      title: 'Atendimento humano solicitado',
-      lines: [`Cliente: ${contactLabel(this.ctx)}`, `Motivo: ${args.reason}`],
-      actionPath: '/conversations',
-      actionLabel: 'Abrir conversas',
+    void this.handoffAlerter.notify({
+      tenantId: this.ctx.tenantId,
+      storeId: this.ctx.storeId,
+      conversationId: this.ctx.conversationId,
+      contactName: this.ctx.contactName,
+      contactPhone: this.ctx.contactPhone,
+      handoffAlertPhone: this.ctx.handoffAlertPhone,
+      reason: args.reason,
+      summary: args.summary,
     });
     return { transferred: true, note: 'Tell the customer a person will continue the conversation.' };
   }
@@ -367,6 +382,10 @@ export interface RunAgentTurnDeps {
   gateway: MessagingGateway;
   toolbox: (ctx: ToolContext, enabled: readonly AgentTool[]) => AgentToolbox;
   alerts?: StaffAlerts;
+  /** Sends the handoff alert to the store's staff number on WhatsApp. Optional. */
+  whatsapp?: BuyerWhatsapp;
+  /** Dashboard base URL for the links in the alerts. */
+  appUrl?: string | null;
   /** Plan limit on the agent's replies per month. Absent: no limit. */
   entitlements?: Pick<EntitlementChecker, 'aiRepliesAvailable'>;
   /** Opens the channel's own WhatsApp credential (shared Evolution behind a gatekeeper). Absent: channels have none. */
@@ -380,15 +399,17 @@ interface TurnContext {
   instanceName: string;
   agent: Agent;
   history: ChatMessage[];
-  store: { id: string; name: string; slug: string };
+  store: { id: string; name: string; slug: string; handoffAlertPhone: string | null };
 }
 
 /** One AI turn: reads the conversation, lets the model use its tools, and delivers the reply. */
 export class RunAgentTurn {
   private readonly clock: Clock;
+  private readonly handoffAlerter: HandoffAlerter;
 
   constructor(private readonly deps: RunAgentTurnDeps) {
     this.clock = deps.clock ?? defaultClock;
+    this.handoffAlerter = new HandoffAlerter({ runner: deps.runner, conversations: deps.conversations, alerts: deps.alerts, whatsapp: deps.whatsapp, appUrl: deps.appUrl, log: deps.log });
   }
 
   async execute(tenantId: string, conversationId: string): Promise<void> {
@@ -423,6 +444,7 @@ export class RunAgentTurn {
         conversationId,
         contactPhone: conversation.contactPhone,
         contactName: conversation.contactName,
+        handoffAlertPhone: store.handoffAlertPhone,
       },
       agent.enabledTools,
     );
@@ -538,7 +560,7 @@ export class RunAgentTurn {
 
     const store = await stores.findById(channel.storeId);
     if (!store) return null;
-    return { conversation, instanceName: channel.instanceName, agent, history, store: { id: store.id, name: store.name, slug: store.slug } };
+    return { conversation, instanceName: channel.instanceName, agent, history, store: { id: store.id, name: store.name, slug: store.slug, handoffAlertPhone: store.handoffAlertPhone ?? null } };
   }
 
   /** Delivers a message unless a person took the conversation over while the model was thinking. */
@@ -548,12 +570,12 @@ export class RunAgentTurn {
     text: string,
     options: { handoff?: string; allowHandedOff?: boolean } = {},
   ): Promise<void> {
-    await this.deps.runner.run(tenantId, async () => {
+    const alert = await this.deps.runner.run(tenantId, async () => {
       const conversation = await this.deps.conversations.findById(conversationId);
-      if (!conversation) return;
-      if (conversation.status !== 'ai' && !options.allowHandedOff) return;
+      if (!conversation) return null;
+      if (conversation.status !== 'ai' && !options.allowHandedOff) return null;
       const channel = await this.deps.channels.findById(conversation.channelId);
-      if (!channel) return;
+      if (!channel) return null;
 
       const body = text.trim().slice(0, MAX_REPLY_LENGTH);
       const sent = await this.deps.gateway.sendText(channel.instanceName, conversation.contactPhone, body, await this.deps.tokens?.open(channel));
@@ -569,15 +591,20 @@ export class RunAgentTurn {
         createdAt: now,
       });
       await this.deps.conversations.touch(conversationId, now);
-      if (options.handoff) {
-        await this.deps.conversations.setStatus(conversationId, 'human');
-        void this.deps.alerts?.notify(tenantId, {
-          title: 'Atendimento humano necessário',
-          lines: [`Cliente: ${contactLabel(conversation)}`, `Motivo: ${options.handoff}`],
-          actionPath: '/conversations',
-          actionLabel: 'Abrir conversas',
-        });
-      }
+      if (!options.handoff) return null;
+      await this.deps.conversations.setStatus(conversationId, 'human');
+      const store = await this.deps.stores.findById(channel.storeId);
+      return {
+        tenantId,
+        storeId: channel.storeId,
+        conversationId,
+        contactName: conversation.contactName,
+        contactPhone: conversation.contactPhone,
+        handoffAlertPhone: store?.handoffAlertPhone ?? null,
+        reason: options.handoff,
+      };
     });
+    // After the commit: the alert reads the conversation in its own transaction
+    if (alert) void this.handoffAlerter.notify(alert);
   }
 }

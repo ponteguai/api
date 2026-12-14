@@ -29,7 +29,6 @@ const toPlan = (row: typeof schema.billingPlans.$inferSelect, prices: PlanPrice[
     channels: row.limits.channels ?? null,
     agents: row.limits.agents ?? null,
     aiRepliesPerMonth: row.limits.aiRepliesPerMonth ?? null,
-    designRunsPerMonth: row.limits.designRunsPerMonth ?? null,
   },
   trialDays: row.trialDays,
   isDefault: row.isDefault,

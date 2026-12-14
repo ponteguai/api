@@ -8,6 +8,8 @@ import { CreateProduct, GetCatalogFacets, GetProduct, ListProducts, UpdateProduc
 import { DrizzleProductRepository } from '../../../modules/catalog/infrastructure/drizzle-product.repository';
 import { CreateCustomer, GetCustomer, ListCustomers, UpdateCustomer } from '../../../modules/customers/application/use-cases';
 import { DrizzleCustomerRepository } from '../../../modules/customers/infrastructure/drizzle-customer.repository';
+import { DrizzleCustomerPrivacyRepository } from '../../../modules/customers/infrastructure/drizzle-customer-privacy.repository';
+import { EraseCustomerData, ExportCustomerData } from '../../../modules/customers/application/privacy-use-cases';
 import { ResolvePublicCors } from '../../../modules/domains/application/cors-use-cases';
 import { DrizzleSummaryReader } from '../../../modules/dashboard/infrastructure/drizzle-summary.reader';
 import { GetPublicStore } from '../../../modules/storefront/application/use-cases';
@@ -758,7 +760,7 @@ describe('database: RLS and repositories', { skip: url ? false : 'TEST_DATABASE_
       assert.ok(verified.verifiedAt);
 
       const storefront = await resolve().execute({ host: hostname });
-      assert.deepEqual(storefront, { slug: store.slug, name: store.name, mode: 'custom_domain', customDomain: hostname, redirectToSlug: null });
+      assert.deepEqual(storefront, { slug: store.slug, name: store.name, mode: 'custom_domain', customDomain: hostname, redirectToSlug: null, externalFrontendUrl: null });
       assert.ok(!('tenantId' in storefront) && !('storeId' in storefront), 'public responses must not expose internal ids');
 
       const viaPath = await resolve().execute({ host: PLATFORM, slug: store.slug });
@@ -770,6 +772,31 @@ describe('database: RLS and repositories', { skip: url ? false : 'TEST_DATABASE_
       await new RemoveStoreDomain(db, domainsRepo(), provisioner).execute(tenant.id, store.id, added.id);
       assert.equal(await resolve().execute({ host: hostname }), null);
       assert.ok(!vercel.domains.has(hostname), 'the hostname was detached from the Vercel project');
+    });
+
+    it('a store has either an external frontend (main address) or a custom domain, never both', async () => {
+      const tenant = await createTenant('Exclusive Co');
+      const store = await createStore(tenant.id);
+      const update = new UpdateStore(db, new DrizzleStoreRepository(db));
+      const main = 'https://loja.exemplo.com.br';
+
+      await update.execute(tenant.id, store.id, { externalFrontendUrl: main, allowedOrigins: ['https://outra.exemplo.com.br'] });
+      await assert.rejects(addDomain().execute(tenant.id, store.id, host()), BusinessRuleError, 'no custom domain with an external frontend');
+      assert.deepEqual(await resolve().execute({ host: PLATFORM, slug: store.slug }).then((found) => [found?.externalFrontendUrl, found?.customDomain]), [main, null]);
+
+      await update.execute(tenant.id, store.id, { externalFrontendUrl: null });
+      const cleared = await db.run(tenant.id, () => new DrizzleStoreRepository(db).findById(store.id));
+      assert.deepEqual(cleared?.allowedOrigins, [], 'the extra origins go with the main address');
+      const hostname = host();
+      const added = await addDomain().execute(tenant.id, store.id, hostname);
+      await assert.rejects(update.execute(tenant.id, store.id, { externalFrontendUrl: main }), BusinessRuleError, 'no external frontend with a custom domain');
+
+      // A domain that was active before the main address was set (legacy data) stops serving the store
+      vercel.dnsConfigured.add(hostname);
+      await verifyDomain().execute(tenant.id, store.id, added.id);
+      assert.equal((await resolve().execute({ host: hostname }))?.slug, store.slug);
+      await db.run(tenant.id, () => db.tx.execute(sql`update stores set external_frontend_url = ${main} where id = ${store.id}`));
+      assert.equal(await resolve().execute({ host: hostname }), null);
     });
 
     it('keeps the domain (and the Vercel attachment) when Vercel cannot release it, so it can be removed again', async () => {
@@ -825,7 +852,7 @@ describe('database: RLS and repositories', { skip: url ? false : 'TEST_DATABASE_
       assert.equal(renamed.slug, newSlug);
 
       assert.deepEqual(await resolve().execute({ host: PLATFORM, slug: oldSlug }), {
-        slug: newSlug, name: 'Loja Renomeada', mode: 'path', customDomain: null, redirectToSlug: newSlug,
+        slug: newSlug, name: 'Loja Renomeada', mode: 'path', customDomain: null, redirectToSlug: newSlug, externalFrontendUrl: null,
       });
       assert.equal((await resolve().execute({ host: PLATFORM, slug: newSlug }))?.redirectToSlug, null);
 
@@ -1567,6 +1594,69 @@ describe('database: RLS and repositories', { skip: url ? false : 'TEST_DATABASE_
       assert.equal(inactive.llm.requests.length, 0);
     });
 
+    it('exports and erases the personal data of a customer (LGPD), keeping the orders anonymized', async () => {
+      const ctx = await setup({ withAgent: false });
+      const store = ctx.store;
+      const customerRepo = new DrizzleCustomerRepository(db);
+      const customer = await createCustomer(ctx.tenant.id);
+      await new UpdateCustomer(db, customerRepo).execute(ctx.tenant.id, customer.id, { name: 'Maria Souza', phone: '+55 (45) 99999-0001', email: 'maria@example.com' });
+      const other = await createCustomer(ctx.tenant.id);
+
+      // Conversations with the customer's number (other formatting) and with somebody else
+      await ctx.deliver(ctx.inbound(PHONE, 'Oi, sou a Maria'));
+      await ctx.deliver(ctx.inbound('5545999990002', 'Outra pessoa'));
+      await db.run(ctx.tenant.id, () =>
+        db.tx.insert(schema.orderRequests).values({ tenantId: ctx.tenant.id, storeId: store.id, contactPhone: PHONE, contactName: 'Maria', items: [{ description: 'Capinha', quantity: 2 }], notes: 'urgente' }),
+      );
+
+      const address = { recipientName: 'Maria Souza', postalCode: '01310-100', street: 'Av. Paulista', number: '1000', complement: null, neighborhood: 'Bela Vista', city: 'São Paulo', state: 'sp' };
+      const item = [{ description: 'Lote', quantity: 1, unitPriceCents: 1_000 }];
+      const paid = await new CreateOrder(db, orders(), new DrizzleOrderingCatalog(db)).execute(ctx.tenant.id, { storeId: store.id, customerId: customer.id, items: item, shippingAddress: address, notes: 'Portão azul' });
+      await new MarkOrderPaid(db, orders()).execute(ctx.tenant.id, paid.id);
+      const detail = await new GetOrder(db, orders()).execute(ctx.tenant.id, paid.id);
+      await new AddShipment(db, orders()).execute(ctx.tenant.id, paid.id, { items: [{ orderItemId: detail.items[0]!.id, quantity: 1 }], contactName: 'Maria Souza', contactPhone: '+55 45 99999-0001', notes: 'Deixar com o porteiro' });
+      const othersOrder = await createOrder.run(ctx.tenant.id, { storeId: store.id, customerId: other.id, items: item, shippingAddress: address });
+
+      const privacy = new DrizzleCustomerPrivacyRepository(db);
+      const exporter = new ExportCustomerData(db, customerRepo, privacy);
+      const eraser = new EraseCustomerData(db, customerRepo, privacy);
+
+      const data = await exporter.execute(ctx.tenant.id, customer.id);
+      assert.deepEqual([data.customer.name, data.customer.email], ['Maria Souza', 'maria@example.com']);
+      assert.deepEqual(data.orders.map((order) => [order.id, order.notes, (order.shippingAddress as { city: string }).city]), [[paid.id, 'Portão azul', 'São Paulo']]);
+      assert.equal(data.orders[0]!.shipments[0]!.contactPhone, '+55 45 99999-0001');
+      assert.deepEqual(data.conversations.map((conversation) => conversation.messages.map((message) => message.text)), [['Oi, sou a Maria']], 'only the conversation with this number');
+      assert.deepEqual(data.orderRequests.map((request) => request.notes), ['urgente']);
+
+      await assert.rejects(eraser.execute(ctx.tenant.id, customer.id, 'Maria Souza'), BusinessRuleError, 'an order is still in progress');
+      // Delivering the only shipment completes the order
+      const shipment = (await new GetOrder(db, orders()).execute(ctx.tenant.id, paid.id)).shipments[0]!;
+      const updateShipment = new UpdateShipment(db, orders());
+      await updateShipment.execute(ctx.tenant.id, paid.id, shipment.id, { status: 'posted', carrier: 'Correios', trackingCode: 'BR123456789BR', force: true });
+      await updateShipment.execute(ctx.tenant.id, paid.id, shipment.id, { status: 'delivered' });
+      assert.equal((await new GetOrder(db, orders()).execute(ctx.tenant.id, paid.id)).status, 'completed');
+      await assert.rejects(eraser.execute(ctx.tenant.id, customer.id, 'Maria'), ValidationError, 'the exact name is required');
+
+      const result = await eraser.execute(ctx.tenant.id, customer.id, 'Maria Souza');
+      assert.deepEqual(result.erased, { orders: 1, shipments: 1, orderRequests: 1, conversations: 1, messages: 1 });
+
+      const after = await new GetCustomer(db, customerRepo).execute(ctx.tenant.id, customer.id);
+      assert.deepEqual([after.name, after.phone, after.email, after.erasedAt !== null], ['Cliente removido', null, null, true]);
+      const kept = await new GetOrder(db, orders()).execute(ctx.tenant.id, paid.id);
+      assert.deepEqual([kept.totalCents, kept.shippingAddress, kept.notes], [1_000, null, null], 'the sale stays, the person goes');
+      assert.deepEqual([kept.shipments[0]!.contactName, kept.shipments[0]!.contactPhone, kept.shipments[0]!.notes], [null, null, null]);
+      assert.equal(await ctx.conversationOf(PHONE), undefined);
+      assert.ok(await ctx.conversationOf('5545999990002'), "somebody else's conversation is untouched");
+      const [request] = await db.run(ctx.tenant.id, () => db.tx.select().from(schema.orderRequests));
+      assert.deepEqual([request!.contactName, request!.notes], [null, null]);
+      assert.equal((await new GetOrder(db, orders()).execute(ctx.tenant.id, othersOrder.id)).shippingAddress?.city, 'São Paulo', "another customer's order is untouched");
+
+      await assert.rejects(eraser.execute(ctx.tenant.id, customer.id, 'Cliente removido'), BusinessRuleError, 'only once');
+      await assert.rejects(exporter.execute(ctx.tenant.id, customer.id), BusinessRuleError, 'nothing left to export');
+      await assert.rejects(new UpdateCustomer(db, customerRepo).execute(ctx.tenant.id, customer.id, { name: 'Outra' }), BusinessRuleError, 'read-only');
+      assert.equal(await db.run(ctx.tenant.id, () => customerRepo.findByContact({ email: 'maria@example.com', phone: '+55 45 99999-0001' })), null, 'not found by the old contact data');
+    });
+
     it('turns custom requests into real orders only after staff price and approve them', async () => {
       const ctx = await setup();
       ctx.llm.enqueue(
@@ -1588,6 +1678,9 @@ describe('database: RLS and repositories', { skip: url ? false : 'TEST_DATABASE_
       assert.equal(order.totalCents, 3 * 4_990);
       assert.equal(order.items[0]!.productId, null);
       assert.equal(order.status, 'pending_payment');
+      const [origin] = await db.run(ctx.tenant.id, () => db.tx.select({ source: schema.orders.source, conversationId: schema.orders.conversationId }).from(schema.orders));
+      assert.equal(origin!.source, 'quote');
+      assert.equal(origin!.conversationId, (await ctx.conversationOf(PHONE))!.id, 'the order remembers the conversation that asked for it');
       await assert.rejects(approve.execute(ctx.tenant.id, pending!.id, { unitPricesCents: [4_990] }), BusinessRuleError, 'single approval');
       assert.equal((await requests.execute(ctx.tenant.id, { status: 'approved' })).items[0]!.orderId, order.id);
 
@@ -1653,7 +1746,7 @@ describe('database: RLS and repositories', { skip: url ? false : 'TEST_DATABASE_
       const recipients = ctx.mail.sent.map((m) => m.to).sort();
       assert.deepEqual(recipients, [ctx.tenant.owner.email, 'admin@example.com'].sort(), 'owners and admins only, one message each');
       const [alert] = ctx.mail.sent;
-      assert.equal(alert!.subject, 'Atendimento humano solicitado');
+      assert.equal(alert!.subject, 'Atendimento humano necessário');
       assert.ok(alert!.html.includes('Maria (+5545999990001)') && alert!.html.includes('&lt;img src=x'), 'the model\'s words are escaped');
       assert.ok(!alert!.html.includes('<img'));
       assert.ok(alert!.text.includes('https://app.example.com/conversations'));
@@ -2004,9 +2097,10 @@ describe('database: RLS and repositories', { skip: url ? false : 'TEST_DATABASE_
         primaryColor: '#AA00BB',
         contactEmail: 'Contato@Loja.com',
         contactPhone: '+55 45 99999-0000',
-        allowedOrigins: ['https://vitrine.example.com'],
+        externalFrontendUrl: 'https://vitrine.example.com',
+        allowedOrigins: ['https://extra.example.com'],
       });
-      assert.deepEqual([updated.primaryColor, updated.contactEmail, updated.allowedOrigins], ['#aa00bb', 'contato@loja.com', ['https://vitrine.example.com']]);
+      assert.deepEqual([updated.primaryColor, updated.contactEmail, updated.externalFrontendUrl, updated.allowedOrigins], ['#aa00bb', 'contato@loja.com', 'https://vitrine.example.com', ['https://extra.example.com']]);
       await assert.rejects(storeSettings(tenant.id, store.id, { logoUrl: 'http://x.com/a.png' }), ValidationError);
       await assert.rejects(storeSettings(tenant.id, store.id, {}), ValidationError);
       await assert.rejects(storeSettings(tenant.id, store.id, { status: 'banished' }), ValidationError);
@@ -2023,11 +2117,12 @@ describe('database: RLS and repositories', { skip: url ? false : 'TEST_DATABASE_
         contactPhone: '+55 45 99999-0000',
         customDomain: null,
         redirectToSlug: null,
+        externalFrontendUrl: 'https://vitrine.example.com',
         theme: null,
         testMode: false,
         onlinePayments: false,
       });
-      assert.ok(!JSON.stringify(profile).includes(tenant.id) && !JSON.stringify(profile).includes('vitrine.example.com'));
+      assert.ok(!JSON.stringify(profile).includes(tenant.id) && !('allowedOrigins' in profile), 'the extra origins stay private: only the main address is public, as the external frontend');
 
       const renamed = `novo-${randomUUID().slice(0, 6)}`;
       await storeSettings(tenant.id, store.id, { slug: renamed });
@@ -2035,7 +2130,7 @@ describe('database: RLS and repositories', { skip: url ? false : 'TEST_DATABASE_
 
       await storeSettings(tenant.id, store.id, { status: 'suspended' });
       await assert.rejects(profileOf(renamed), NotFoundError);
-      await storeSettings(tenant.id, store.id, { status: 'active', allowedOrigins: [], description: null });
+      await storeSettings(tenant.id, store.id, { status: 'active', externalFrontendUrl: null, description: null });
       assert.equal((await profileOf(renamed)).description, null);
     });
 
@@ -2043,10 +2138,12 @@ describe('database: RLS and repositories', { skip: url ? false : 'TEST_DATABASE_
       const [a, b] = await Promise.all([createTenant('Cors A'), createTenant('Cors B')]);
       const storeA = await createStore(a.id);
       const storeB = await createStore(b.id);
-      await storeSettings(a.id, storeA.id, { allowedOrigins: ['https://vitrine-a.example.com'] });
+      await storeSettings(a.id, storeA.id, { externalFrontendUrl: 'https://vitrine-a.example.com', allowedOrigins: ['https://extra-a.example.com'] });
       const cors = new ResolvePublicCors(db, new DrizzleStorefrontDirectory(db), 'plat.example.com', 0);
 
       assert.equal(await cors.allowedOrigin('https://vitrine-a.example.com', storeA.slug), 'https://vitrine-a.example.com');
+      assert.equal(await cors.allowedOrigin('https://extra-a.example.com', storeA.slug), 'https://extra-a.example.com', 'an "also allowed" origin');
+      assert.equal(await cors.allowedOrigin('https://extra-a.example.com'), 'https://extra-a.example.com');
       assert.equal(await cors.allowedOrigin('https://vitrine-a.example.com', storeB.slug), null);
       assert.equal(await cors.allowedOrigin('https://vitrine-a.example.com'), 'https://vitrine-a.example.com', 'order pages find the store through the origin');
       assert.equal(await cors.allowedOrigin('https://nao-listada.example.com'), null);
@@ -2054,8 +2151,9 @@ describe('database: RLS and repositories', { skip: url ? false : 'TEST_DATABASE_
       assert.equal(await cors.allowedOrigin(`https://${storeB.slug}.plat.example.com`, storeB.slug), null, 'platform subdomains are not store addresses');
       assert.equal(await cors.allowedOrigin(`https://${storeB.slug}.plat.example.com`), null);
 
-      await storeSettings(a.id, storeA.id, { allowedOrigins: [] });
-      assert.equal(await cors.allowedOrigin('https://vitrine-a.example.com', storeA.slug), null, 'removing the origin revokes access');
+      await storeSettings(a.id, storeA.id, { externalFrontendUrl: null });
+      assert.equal(await cors.allowedOrigin('https://vitrine-a.example.com', storeA.slug), null, 'removing the main address revokes access');
+      assert.equal(await cors.allowedOrigin('https://extra-a.example.com', storeA.slug), null, 'and the extra origins with it');
     });
 
     it('stores the delivery address on orders: at creation, by staff, and in the public view', async () => {
@@ -2119,7 +2217,7 @@ describe('database: RLS and repositories', { skip: url ? false : 'TEST_DATABASE_
         sections: ['featured', 'benefits', 'contact'], about: null, benefits: [{ title: 'Envio rápido', text: 'Postamos em até 2 dias.' }],
       };
 
-      assert.deepEqual(await new GetStoreTheme(db, themes()).execute(a.id, store.id), { theme: null, aiEnabled: false });
+      assert.deepEqual(await new GetStoreTheme(db, themes()).execute(a.id, store.id), { theme: null });
       const saved = await new SaveStoreTheme(db, themes()).execute(a.id, store.id, theme);
       assert.equal(saved.theme?.fontPair, 'elegant');
       assert.equal((await new GetStoreTheme(db, themes()).execute(a.id, store.id)).theme?.layout.hero, 'split');
@@ -2188,7 +2286,7 @@ describe('database: RLS and repositories', { skip: url ? false : 'TEST_DATABASE_
   describe('billing (Stripe subscriptions and the revenue fee)', () => {
     const at = (iso: string) => new Date(iso);
     const PLANS = testCatalog([
-      planFixture('free', { isDefault: true, name: 'Free', feeBps: 300, limits: { stores: 1, members: 2, agents: 1, aiRepliesPerMonth: 2, designRunsPerMonth: 2 } }),
+      planFixture('free', { isDefault: true, name: 'Free', feeBps: 300, limits: { stores: 1, members: 2, agents: 1, aiRepliesPerMonth: 2 } }),
       planFixture('pro', { name: 'Pro', feeBps: 100, limits: { stores: 5, members: 10 }, prices: [priceFixture('price_pro', 19_900)] }),
     ]).catalog;
     const subscriptions = () => new DrizzleSubscriptionRepository(db);
@@ -2502,7 +2600,7 @@ describe('database: RLS and repositories', { skip: url ? false : 'TEST_DATABASE_
         new CreateStore(db, new DrizzleStoreRepository(db), undefined, undefined, entitlements()).execute(tenantId, { name: 'Loja', slug: `l-${randomUUID().slice(0, 8)}` });
       const invite = (actor: Actor, email: string) => new InviteMember(db, memberships(), invitations(), undefined, undefined, entitlements()).execute(actor, { email, role: 'operator' });
 
-      it('counts the AI usage from the database: agents, this month\'s AI replies and design runs', async () => {
+      it('counts the AI usage from the database: agents and this month\'s AI replies', async () => {
         const tenant = await createTenant('AI limits');
         const store = await addStore(tenant.id);
         const usage = new DrizzleUsageRepository(db);
@@ -2522,17 +2620,11 @@ describe('database: RLS and repositories', { skip: url ? false : 'TEST_DATABASE_
           const message = (direction: 'in' | 'out', sender: 'contact' | 'agent' | 'staff', createdAt = new Date()) =>
             ({ tenantId: tenant.id, conversationId: conversation!.id, direction, sender, body: 'oi', createdAt });
           await db.tx.insert(schema.messages).values([message('in', 'contact'), message('out', 'agent'), message('out', 'staff'), message('out', 'agent', lastMonth)]);
-          await db.tx.insert(schema.designRuns).values({ tenantId: tenant.id, storeId: store.id, createdAt: lastMonth });
         });
 
         const monthStart = usageMonthStart(new Date());
-        assert.deepEqual(await db.run(tenant.id, async () => [await usage.countChannels(), await usage.countAgents(), await usage.countAgentReplies(monthStart), await usage.countDesignRuns(monthStart)]), [1, 1, 1, 0]);
+        assert.deepEqual(await db.run(tenant.id, async () => [await usage.countChannels(), await usage.countAgents(), await usage.countAgentReplies(monthStart)]), [1, 1, 1]);
         assert.equal(await entitlements().aiRepliesAvailable(tenant.id), true, '1 of 2 used');
-
-        await entitlements().recordDesignRun(tenant.id, store.id);
-        await entitlements().assertCanRunDesign(tenant.id);
-        await entitlements().recordDesignRun(tenant.id, store.id);
-        await assert.rejects(entitlements().assertCanRunDesign(tenant.id), PlanLimitError);
 
         await db.run(tenant.id, async () => {
           const [conversation] = await db.tx.select().from(schema.conversations);
@@ -2541,22 +2633,7 @@ describe('database: RLS and repositories', { skip: url ? false : 'TEST_DATABASE_
         assert.equal(await entitlements().aiRepliesAvailable(tenant.id), false, '2 of 2 used');
 
         const overview = await new GetBillingOverview(true, db, subscriptions(), fees(), new DrizzleRevenueRepository(db), usage, PLANS, new DrizzlePlanGrantRepository(db)).execute(tenant.id);
-        assert.deepEqual(overview.usage, { stores: 1, members: 1, channels: 1, agents: 1, aiReplies: 2, designRuns: 2 });
-      });
-
-      it('keeps one tenant\'s AI usage out of another\'s counts (row level security)', async () => {
-        const a = await createTenant('AI usage A');
-        const b = await createTenant('AI usage B');
-        const store = await addStore(a.id);
-        await entitlements().recordDesignRun(a.id, store.id);
-        const usage = new DrizzleUsageRepository(db);
-        const since = usageMonthStart(new Date());
-        assert.equal(await db.run(a.id, () => usage.countDesignRuns(since)), 1);
-        assert.equal(await db.run(b.id, () => usage.countDesignRuns(since)), 0);
-        await assert.rejects(
-          db.run(b.id, () => usage.recordDesignRun(b.id, store.id, new Date())),
-          'a tenant cannot record a design run against another tenant\'s store (composite foreign key)',
-        );
+        assert.deepEqual(overview.usage, { stores: 1, members: 1, channels: 1, agents: 1, aiReplies: 2 });
       });
 
       it('lets a tenant without a subscription create only what the default plan allows, even concurrently', async () => {
@@ -2616,7 +2693,7 @@ describe('database: RLS and repositories', { skip: url ? false : 'TEST_DATABASE_
 
       const overview = await new GetBillingOverview(true, db, subscriptions(), fees(), new DrizzleRevenueRepository(db), new DrizzleUsageRepository(db), PLANS, new DrizzlePlanGrantRepository(db)).execute(tenant.id);
       assert.equal(overview.currentPlan.key, 'free');
-      assert.deepEqual(overview.usage, { stores: 0, members: 1, channels: 0, agents: 0, aiReplies: 0, designRuns: 0 });
+      assert.deepEqual(overview.usage, { stores: 0, members: 1, channels: 0, agents: 0, aiReplies: 0 });
       assert.equal(overview.upcomingFee, null);
     });
   });

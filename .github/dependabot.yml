@@ -12,6 +12,9 @@ updates:
       # TypeScript 6+/7 is not compatible with the Nest CLI and this tsconfig yet: bump it deliberately
       - dependency-name: typescript
         update-types: [version-update:semver-major]
+      # The runtime is Node 22 (LTS): the types must not get ahead of it
+      - dependency-name: "@types/node"
+        update-types: [version-update:semver-major]
 
   - package-ecosystem: github-actions
     directory: /
@@ -25,3 +28,7 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    ignore:
+      # Production runs the Node 22 LTS image; odd (non-LTS) majors such as 25 are not for production
+      - dependency-name: node
+        update-types: [version-update:semver-major]

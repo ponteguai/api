@@ -18,6 +18,8 @@ export interface StoreRepository {
   update(store: Store): Promise<void>;
   /** Mode of each store's payment gateway credentials (`test` / `live`); stores without credentials are `none`. */
   paymentsModes(storeIds: readonly string[]): Promise<Map<string, PaymentsMode>>;
+  /** The store has a custom domain (any status). A store with a custom domain cannot also have an external frontend. */
+  hasDomains(storeId: string): Promise<boolean>;
 }
 
 export const TENANT_REPOSITORY = Symbol('TenantRepository');

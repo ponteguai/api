@@ -59,6 +59,14 @@ function button(url: string, label: string): string {
   return `<p style="margin:24px 0"><a href="${escapeHtml(url)}" style="background:#0b5fff;color:#ffffff;text-decoration:none;padding:12px 20px;border-radius:6px;display:inline-block">${escapeHtml(label)}</a></p>`;
 }
 
+const STORE_LINK_LABEL = 'Ir para a loja';
+
+/** The "go to the store" call to action of buyer e-mails: only for stores with their own frontend (the first allowed origin). */
+function storeLink(storeUrl: string | null | undefined): { html: string; text: string } {
+  const url = safeUrl(storeUrl);
+  return url ? { html: button(url, STORE_LINK_LABEL), text: `${STORE_LINK_LABEL}: ${url}` } : { html: '', text: '' };
+}
+
 export function renderTeamInvitation(input: {
   tenantName: string;
   inviterName: string | null;
@@ -97,11 +105,14 @@ export function renderOrderConfirmation(input: {
   lines: OrderEmailLine[];
   total: string;
   paymentUrl: string | null;
+  /** The store's own frontend, when it has one: adds a "go to the store" button. */
+  storeUrl?: string | null;
   /** The order is a test order: the subject gets `[TESTE] ` and the body starts by saying so. */
   test?: boolean;
 }): RenderedEmail {
   const subject = subjectFor(`Pedido ${input.reference} recebido - ${input.storeName}`, input.test);
   const url = safeUrl(input.paymentUrl);
+  const store = storeLink(input.storeUrl);
   const rows = input.lines
     .map(
       (line) =>
@@ -117,7 +128,7 @@ export function renderOrderConfirmation(input: {
       `<p>Obrigado por comprar na ${escapeHtml(input.storeName)}.</p>
 <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="border-top:1px solid #e4e7eb;border-bottom:1px solid #e4e7eb">${rows}
 <tr><td style="padding:8px 0"><strong>Total</strong></td><td align="right"><strong>${escapeHtml(input.total)}</strong></td></tr></table>
-<p>${escapeHtml(pay)}</p>${url ? button(url, 'Pagar agora') : ''}`,
+<p>${escapeHtml(pay)}</p>${url ? button(url, 'Pagar agora') : ''}${store.html}`,
       input.test,
     ),
     text: [
@@ -127,6 +138,7 @@ export function renderOrderConfirmation(input: {
       `Total: ${input.total}`,
       pay,
       url ? `Pagar agora: ${url}` : '',
+      store.text,
     ]
       .filter(Boolean)
       .join('\n'),
@@ -216,6 +228,8 @@ export interface ShipmentEmailInput {
   estimatedDelivery: string | null;
   /** Where the buyer can answer (the store's contact), shown as a hint. */
   contactEmail: string | null;
+  /** The store's own frontend, when it has one: adds a "go to the store" button. */
+  storeUrl?: string | null;
   /** Test order: `[TESTE] ` subject prefix and a notice at the top of the body. */
   test?: boolean;
 }
@@ -242,6 +256,7 @@ export function renderShipmentUpdate(input: ShipmentEmailInput): RenderedEmail {
   };
   const { subject, title, intro } = copy[input.event];
   const url = safeUrl(input.trackingUrl);
+  const store = storeLink(input.storeUrl);
   const outro = input.contactEmail ? `Dúvidas? Responda este e-mail ou escreva para ${input.contactEmail}.` : 'Dúvidas? Responda este e-mail.';
 
   const details: [string, string][] = [];
@@ -258,7 +273,7 @@ export function renderShipmentUpdate(input: ShipmentEmailInput): RenderedEmail {
       title,
       `<p>${escapeHtml(greeting)}</p><p>${escapeHtml(intro)}</p>${itemRows ? `<ul style="padding-left:20px">${itemRows}</ul>` : ''}${
         detailRows ? `<table role="presentation" cellspacing="0" cellpadding="0">${detailRows}</table>` : ''
-      }${url && input.event === 'shipped' ? button(url, 'Rastrear encomenda') : ''}<p style="color:#52606d;font-size:14px">${escapeHtml(outro)}</p>`,
+      }${url && input.event === 'shipped' ? button(url, 'Rastrear encomenda') : ''}${store.html}<p style="color:#52606d;font-size:14px">${escapeHtml(outro)}</p>`,
       input.test,
     ),
     text: [
@@ -268,6 +283,7 @@ export function renderShipmentUpdate(input: ShipmentEmailInput): RenderedEmail {
       ...input.items.map((item) => `- ${item.quantity} x ${item.description}`),
       ...details.map(([label, value]) => `${label}: ${value}`),
       url && input.event === 'shipped' ? `Rastrear encomenda: ${url}` : '',
+      store.text,
       outro,
     ]
       .filter(Boolean)
@@ -284,6 +300,8 @@ export interface RefundEmailInput {
   /** The order was refunded in full. */
   full: boolean;
   contactEmail: string | null;
+  /** The store's own frontend, when it has one: adds a "go to the store" button. */
+  storeUrl?: string | null;
   /** Test order: `[TESTE] ` subject prefix and a notice at the top of the body. */
   test?: boolean;
 }
@@ -295,14 +313,15 @@ export function renderRefundSucceeded(input: RefundEmailInput): RenderedEmail {
     ? `O valor total do seu pedido ${input.reference} na ${input.storeName} (${input.amount}) foi estornado.`
     : `Um estorno parcial de ${input.amount} do seu pedido ${input.reference} na ${input.storeName} foi realizado.`;
   const timing = 'O prazo para o valor aparecer na sua fatura ou conta depende do meio de pagamento e do seu banco.';
+  const store = storeLink(input.storeUrl);
   const outro = input.contactEmail ? `Dúvidas? Responda este e-mail ou escreva para ${input.contactEmail}.` : 'Dúvidas? Responda este e-mail.';
   return {
     subject: subjectFor(`Estorno do pedido ${input.reference} - ${input.storeName}`, input.test),
     html: layout(
       `Estorno do pedido ${input.reference}`,
-      `<p>${escapeHtml(greeting)}</p><p>${escapeHtml(intro)}</p><p>${escapeHtml(timing)}</p><p style="color:#52606d;font-size:14px">${escapeHtml(outro)}</p>`,
+      `<p>${escapeHtml(greeting)}</p><p>${escapeHtml(intro)}</p>      <p>${escapeHtml(timing)}</p>${store.html}<p style="color:#52606d;font-size:14px">${escapeHtml(outro)}</p>`,
       input.test,
     ),
-    text: [input.test ? TEST_ORDER_NOTICE : '', greeting, intro, timing, outro].filter(Boolean).join('\n'),
+          text: [input.test ? TEST_ORDER_NOTICE : '', greeting, intro, timing, store.text, outro].filter(Boolean).join('\n'),
   };
 }

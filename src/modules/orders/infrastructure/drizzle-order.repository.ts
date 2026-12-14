@@ -4,14 +4,14 @@ import { ValidationError } from '../../../shared/domain/errors';
 import { isForeignKeyViolation } from '../../../shared/infrastructure/persistence/pg-errors';
 import * as schema from '../../../shared/infrastructure/persistence/schema';
 import { TenantDatabase } from '../../../shared/infrastructure/persistence/tenant-database';
-import type { OrderListFilter, OrderRepository, OrderSummary, OrderingCatalog, ProductPricing } from '../application/ports';
+import type { OrderListFilter, OrderOrigin, OrderRepository, OrderSummary, OrderingCatalog, ProductPricing } from '../application/ports';
 import { Order, type OrderStatus, type Shipment, type ShipmentStatus } from '../domain/order';
 
 @Injectable()
 export class DrizzleOrderRepository implements OrderRepository {
   constructor(@Inject(TenantDatabase) private readonly db: TenantDatabase) {}
 
-  async insert(order: Order): Promise<void> {
+  async insert(order: Order, origin?: OrderOrigin): Promise<void> {
     const snapshot = order.toSnapshot();
     const { tx } = this.db;
     try {
@@ -26,6 +26,8 @@ export class DrizzleOrderRepository implements OrderRepository {
         shippingAddress: snapshot.shippingAddress,
         paidAt: snapshot.paidAt,
         isTest: snapshot.isTest,
+        source: origin?.source ?? null,
+        conversationId: origin?.conversationId ?? null,
         createdAt: snapshot.createdAt,
         updatedAt: snapshot.updatedAt,
       });

@@ -84,11 +84,18 @@ export interface RefundNotificationContext {
   buyerEmail: string | null;
   storeName: string;
   storeContactEmail: string | null;
+  /** The store's own frontend (its first allowed origin), when it has one: the e-mail links to it. */
+  storeUrl: string | null;
   notifyBuyers: boolean;
   totalCents: number;
   refundedCents: number;
   /** The order was placed in test mode: the e-mail is marked as a test. */
   isTest: boolean;
+  storeId: string;
+  /** The buyer's phone as typed, for the WhatsApp message. */
+  buyerPhone: string | null;
+  /** The store sends WhatsApp messages on refunds. */
+  notifyWhatsapp: boolean;
 }
 
 export interface RefundNotificationReader {

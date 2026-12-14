@@ -70,6 +70,11 @@ export class DrizzleStoreDomainRepository implements StoreDomainRepository {
     return rows.map(toDomain);
   }
 
+  async externalFrontendUrl(storeId: string): Promise<string | null> {
+    const [row] = await this.db.tx.select({ url: schema.stores.externalFrontendUrl }).from(schema.stores).where(eq(schema.stores.id, storeId));
+    return row?.url ?? null;
+  }
+
   async delete(id: string): Promise<void> {
     await this.db.tx.delete(schema.storeDomains).where(eq(schema.storeDomains.id, id));
   }
@@ -117,7 +122,7 @@ export class DrizzleStorefrontDirectory implements StorefrontDirectory {
       .select({ store: schema.stores, tenantStatus: schema.tenants.status })
       .from(schema.stores)
       .innerJoin(schema.tenants, eq(schema.tenants.id, schema.stores.tenantId))
-      .where(sql`${origin} = any(${schema.stores.allowedOrigins})`)
+      .where(sql`(${schema.stores.externalFrontendUrl} = ${origin} or ${origin} = any(${schema.stores.allowedOrigins}))`)
       .limit(1);
     return row ? this.toResolved(row.store, null, row.tenantStatus) : null;
   }
@@ -138,9 +143,15 @@ export class DrizzleStorefrontDirectory implements StorefrontDirectory {
         primaryColor: store.primaryColor,
         contactEmail: store.contactEmail,
         contactPhone: store.contactPhone,
+        externalFrontendUrl: store.externalFrontendUrl,
         allowedOrigins: store.allowedOrigins,
         notifyBuyersOnShipment: store.notifyBuyersOnShipment,
         notifyBuyersOnRefund: store.notifyBuyersOnRefund,
+        notifyBuyersWhatsappOnOrder: store.notifyBuyersWhatsappOnOrder,
+        notifyBuyersWhatsappOnShipment: store.notifyBuyersWhatsappOnShipment,
+        notifyBuyersWhatsappOnRefund: store.notifyBuyersWhatsappOnRefund,
+        notifyBuyersWhatsappOnUnpaid: store.notifyBuyersWhatsappOnUnpaid,
+        handoffAlertPhone: store.handoffAlertPhone,
       },
     };
   }

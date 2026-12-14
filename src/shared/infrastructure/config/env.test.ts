@@ -112,6 +112,11 @@ describe('loadEnv', () => {
     assert.deepEqual(deprecatedEnvWarnings({}), []);
   });
 
+  it('warns that the DESIGN_* variables of the removed AI design generation are ignored', () => {
+    assert.match(deprecatedEnvWarnings({ ...base, DESIGN_LLM_MODEL: 'openai/gpt-4o', DESIGN_AI_PER_HOUR: '10' })[0]!, /^DESIGN_LLM_MODEL and DESIGN_AI_PER_HOUR ignored/);
+    assert.doesNotThrow(() => loadEnv({ ...base, DESIGN_LLM_MODEL: 'no-provider', DESIGN_AI_PER_HOUR: 'many' }));
+  });
+
   it('warns that APP_VERSION and GIT_SHA no longer set the release (it is the version of package.json)', () => {
     assert.match(deprecatedEnvWarnings({ ...base, APP_VERSION: '1.4.0', GIT_SHA: 'abc123' })[0]!, /^APP_VERSION and GIT_SHA ignored: .*package\.json/);
     assert.match(deprecatedEnvWarnings({ ...base, GIT_SHA: 'abc123' })[0]!, /^GIT_SHA ignored/);
@@ -126,8 +131,6 @@ describe('loadEnv', () => {
     assert.equal(loadEnv({ ...base, LLM_API_KEY: 'llm' }).LLM_API_KEY, 'llm');
 
     assert.throws(() => loadEnv({ ...base, LLM_MODEL: 'gpt-4o-mini' }), /LLM_MODEL must be a Vercel AI Gateway model id/);
-    assert.throws(() => loadEnv({ ...base, DESIGN_LLM_MODEL: 'gemini-2.5-flash' }), /DESIGN_LLM_MODEL must be a Vercel AI Gateway model id/);
-    assert.equal(loadEnv({ ...base, DESIGN_LLM_MODEL: 'google/gemini-2.5-flash' }).DESIGN_LLM_MODEL, 'google/gemini-2.5-flash');
     // Any other OpenAI-compatible endpoint keeps its own model names
     const direct = loadEnv({ ...base, LLM_API_URL: 'https://generativelanguage.googleapis.com/v1beta/openai', LLM_MODEL: 'gemini-2.5-flash' });
     assert.equal(direct.LLM_MODEL, 'gemini-2.5-flash');

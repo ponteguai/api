@@ -183,15 +183,6 @@ export class DrizzleUsageRepository implements UsageRepository {
       .where(and(eq(messages.direction, 'out'), eq(messages.sender, 'agent'), gte(messages.createdAt, since)));
     return Number(row?.value ?? 0);
   }
-
-  async countDesignRuns(since: Date): Promise<number> {
-    const [row] = await this.db.tx.select({ value: sql<string>`count(*)` }).from(schema.designRuns).where(gte(schema.designRuns.createdAt, since));
-    return Number(row?.value ?? 0);
-  }
-
-  async recordDesignRun(tenantId: string, storeId: string, now: Date): Promise<void> {
-    await this.db.tx.insert(schema.designRuns).values({ tenantId, storeId, createdAt: now });
-  }
 }
 
 @Injectable()

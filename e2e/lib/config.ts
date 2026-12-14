@@ -24,7 +24,6 @@ export const PORTS = {
   dashboard: port('E2E_DASHBOARD_PORT', 3303),
   /** Second API instance with real Clerk keys, started only with E2E_WITH_CLERK=1 (the dashboard's e2e talks to it). */
   apiClerk: port('E2E_API_CLERK_PORT', 3307),
-  llm: port('E2E_LLM_PORT', 3304),
   pagarme: port('E2E_PAGARME_PORT', 3305),
   edge: port('E2E_EDGE_PORT', 3306),
   smtp: port('E2E_SMTP_PORT', 3308),
@@ -85,7 +84,6 @@ export const urls = {
   apiForStorefront: `http://localhost:${PORTS.edge}`,
   storefront: `http://localhost:${PORTS.storefront}`,
   dashboard: `http://localhost:${PORTS.dashboard}`,
-  llm: `http://localhost:${PORTS.llm}`,
   pagarme: `http://localhost:${PORTS.pagarme}`,
   /** HTTP view of the fake SMTP server: every e-mail the API sent. */
   smtpInbox: `http://localhost:${PORTS.smtpInbox}`,

@@ -25,6 +25,7 @@ export const AUDITED_ROUTES: Record<string, readonly AuditAction[]> = {
   'PATCH /v1/products/{productId}': [A.productUpdated],
   'POST /v1/customers': [A.customerCreated],
   'PATCH /v1/customers/{customerId}': [A.customerUpdated],
+  'POST /v1/customers/{customerId}/erase': [A.customerErased],
 
   'POST /v1/orders': [A.orderCreated],
   'PATCH /v1/orders/{orderId}': [A.orderUpdated],
@@ -78,7 +79,6 @@ export const AUDITED_ROUTES: Record<string, readonly AuditAction[]> = {
 export const AUDIT_EXEMPT_ROUTES: Record<string, string> = {
   'POST /v1/stores/{storeId}/uploads': 'issues a short-lived signed URL and stores nothing: the image is audited when a product or logo references it',
   'POST /v1/stores/{storeId}/theme/preview': 'signs a preview link of an unsaved design; nothing is saved',
-  'POST /v1/stores/{storeId}/theme/suggest': 'asks the model for suggestions; nothing is saved (publishing is audited)',
   'POST /v1/channels/{channelId}/connect': 'asks the provider for a fresh QR code and refreshes the connection status it reports; no configuration changes',
   'POST /v1/admin/health/check/{integration}': 'platform admin live check of an integration (one cheap provider call); nothing is saved, only the in-memory last success / last error',
   'PUT /v1/dev-uploads/*key': 'development-only upload target (the signed URL is the authorization)',
