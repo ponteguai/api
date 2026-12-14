@@ -7,10 +7,15 @@
 
 alter table stores add column external_frontend_url text;
 
+-- `stores` has FORCE ROW LEVEL SECURITY and a migration has no tenant scope: unless the migration role bypasses RLS, the
+-- update below would match no row and the constraint added after it would fail on every store that has origins. So the
+-- policy is relaxed for this statement only (same as the store_domains update in 0001).
+alter table stores no force row level security;
 update stores
    set external_frontend_url = allowed_origins[1],
        allowed_origins = allowed_origins[2:4]
  where cardinality(allowed_origins) > 0;
+alter table stores force row level security;
 
 alter table stores drop constraint if exists stores_allowed_origins_check;
 alter table stores add constraint stores_allowed_origins_check check (cardinality(allowed_origins) <= 3);

@@ -3,6 +3,13 @@
 All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [SemVer](https://semver.org/).
 
+## [0.5.1] - 2026-12-14
+
+### Fixed
+
+- **Migration `0009_store_external_frontend_url.sql` failed on a database that already had stores** (`check constraint "stores_extra_origins_need_main_check" of relation "stores" is violated by some row`), which stopped the 0.5.0 deploy. `stores` has `FORCE ROW LEVEL SECURITY` and a migration runs without a tenant scope, so for a migration role that does not bypass RLS the `update` that moves each store's first origin to `external_frontend_url` matched no row, and the constraint added after it failed. The migration now relaxes the policy for that statement only (as `0001` already does for `store_domains`) and forces it again. CI and local databases migrate as a superuser, which bypasses RLS, so it never showed there; the new `migrations-with-data.integration.test.ts` runs 0009 as a non-bypass table owner over stores that have origins, and fails on the old file.
+- **If you deployed 0.5.0 and it stopped at 0009:** the failed migration was rolled back as a whole, so the database is at `0008` (`0007` and `0008` were applied). Deploy 0.5.1; it applies `0009` to `0012`. Until then the running version (0.4.0) has no `design_runs` table, so the AI design suggestions fail; nothing else is affected.
+
 ## [0.5.0] - 2026-12-12
 
 Deploy: four migrations run before this version starts (automatically through `deploy.yml`): `0007_remove_ai_design.sql` (drops the `design_runs` table and the `designRunsPerMonth` key of the plan limits, constraint included), `0008_whatsapp_buyer_notifications.sql` (three `stores` switches, default off, and the notification ledger's new kinds and outcomes; additive) and `0009_store_external_frontend_url.sql` (the store's main address: see below; it moves each store's first allowed origin to the new column and **keeps at most the next three** as "also allowed", dropping the rest), and `0010_customer_erasure.sql` (`customers.erased_at`; additive). The environment variables `DESIGN_LLM_MODEL` and `DESIGN_AI_PER_HOUR` are no longer read (the startup warns when they are set); `LLM_API_KEY`, `LLM_API_URL` and `LLM_MODEL` now serve the WhatsApp agents only. Dashboard 0.4.0 must ship with this version (it no longer sends or reads the design limit, and it has the WhatsApp switches).
