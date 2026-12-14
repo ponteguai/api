@@ -33,7 +33,7 @@ test.describe('public resolution (path mode only under the platform domain)', ()
     for (const host of [platform, `www.${platform}`]) {
       const response = await resolve(stack.urls.apiPlatform, { host, slug: shop.slug });
       expect(response.status, host).toBe(200);
-      expect(await response.json()).toEqual({ slug: shop.slug, name: shop.store.name, mode: 'path', customDomain: null, redirectToSlug: null });
+      expect(await response.json()).toEqual({ slug: shop.slug, name: shop.store.name, mode: 'path', customDomain: null, redirectToSlug: null, externalFrontendUrl: null });
     }
 
     // Not a store, with or without a slug that does exist: the old `<slug>.<platform>` address and anything below the platform domain
@@ -149,7 +149,7 @@ test.describe('custom domains (Vercel)', () => {
 
     const resolved = await resolve(stack.urls.apiPlatform, { host: hostname });
     expect(resolved.status).toBe(200);
-    expect(await resolved.json()).toEqual({ slug: shop.slug, name: shop.store.name, mode: 'custom_domain', customDomain: hostname, redirectToSlug: null });
+    expect(await resolved.json()).toEqual({ slug: shop.slug, name: shop.store.name, mode: 'custom_domain', customDomain: hostname, redirectToSlug: null, externalFrontendUrl: null });
     // The slug does not matter for a custom domain: the host decides
     expect(await (await resolve(stack.urls.apiPlatform, { host: hostname, slug: 'outra-loja' })).json()).toMatchObject({ slug: shop.slug, mode: 'custom_domain' });
     // The main API (no platform domain) classifies the same host the same way: that is what the storefront asks
