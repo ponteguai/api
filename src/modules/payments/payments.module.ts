@@ -63,7 +63,7 @@ const logger = new Logger('Payments');
       inject: [ENV, TENANT_TRANSACTION_RUNNER, PAYMENT_REMINDER_READER, NOTIFICATION_LEDGER, BUYER_WHATSAPP],
       useFactory: (env: Env, runner: Runner, reader: PaymentReminderReader, ledger: NotificationLedger, whatsapp: BuyerWhatsapp): PaymentReminderScheduler => {
         // Without Evolution there is no channel to send from
-        const available = env.PAYMENT_REMINDERS_ENABLED === 'true' && Boolean(env.EVOLUTION_API_URL && env.EVOLUTION_API_KEY);
+        const available = Boolean(env.EVOLUTION_API_URL && env.EVOLUTION_API_KEY);
         const job = available ? new RemindUnpaidOrders(runner, reader, ledger, whatsapp, (message) => logger.warn(message)) : null;
         return new PaymentReminderScheduler(job, env.PAYMENT_REMINDER_INTERVAL_SECONDS * 1000);
       },
