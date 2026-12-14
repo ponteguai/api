@@ -16,7 +16,7 @@ on:
   workflow_dispatch:
     inputs:
       model:
-        description: "Gateway model id to evaluate (default: the repository variable EVAL_MODEL, else openai/gpt-4o-mini)"
+        description: "Gateway model id to evaluate (default: the repository variable EVAL_MODEL, else google/gemini-2.5-flash, the production model)"
         required: false
 
 permissions:
@@ -53,5 +53,5 @@ jobs:
       - name: Run evals
         env:
           LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
-          EVAL_MODEL: ${{ inputs.model || vars.EVAL_MODEL }}
+          EVAL_MODEL: ${{ inputs.model || vars.EVAL_MODEL || 'google/gemini-2.5-flash' }}
         run: pnpm test:evals
