@@ -1,6 +1,8 @@
 name: AI evals (release)
 
-# Gate for release PRs (dev -> main): the WhatsApp agent against a real model, on every PR to main, whatever it changed.
+# Gate for release PRs (dev -> main): the core WhatsApp agent evals (the behaviour cases and the cost/latency budgets, a few
+# minutes) against a real model, on every PR to main, whatever it changed. The slower multi-turn and transcript evals run
+# in ai-evals.yml, weekly and on demand (`pnpm test:evals:full`).
 # Unlike ai-evals.yml, a missing key fails the job instead of skipping the evals. Mark "AI evals (release)" as a required
 # status check of the main branch to make it block the merge.
 on:
@@ -23,7 +25,7 @@ jobs:
   evals:
     name: AI evals (release)
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
         with:
@@ -44,7 +46,7 @@ jobs:
             echo "::error::The LLM_API_KEY secret is missing: a release cannot go out without the AI evals."
             exit 1
           fi
-      - name: Run evals (behaviour, conversations, transcripts, cost and latency budgets)
+      - name: Run the core evals (behaviour cases and cost and latency budgets)
         env:
           LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
           EVAL_MODEL: ${{ inputs.model || vars.EVAL_MODEL || 'google/gemini-2.5-flash' }}

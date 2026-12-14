@@ -1,7 +1,9 @@
 name: AI evals
 
 # Real model calls through the AI Gateway (costs a few cents per run): the WhatsApp agent against a real model, with an
-# in-memory store. Only when the agent's prompt, tools or runtime change, plus weekly to catch model drift.
+# in-memory store. On pull requests that touch the agent's prompt, tools or runtime it runs the core suite (the behaviour
+# cases and the budgets); weekly (to catch model drift) and on demand it runs the full suite, which adds the multi-turn
+# conversations and the transcript replays (slow: the gateway's rate limit is waited out).
 on:
   pull_request:
     branches: [dev]
@@ -30,7 +32,7 @@ jobs:
   evals:
     name: AI evals
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
         with:
@@ -50,8 +52,9 @@ jobs:
           if [ -z "$LLM_API_KEY" ]; then
             echo "::warning::The LLM_API_KEY secret is missing (or this is a fork/Dependabot PR): the evals are skipped."
           fi
-      - name: Run evals
+      - name: Run evals (core on pull requests, full on the weekly and manual runs)
         env:
           LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
           EVAL_MODEL: ${{ inputs.model || vars.EVAL_MODEL || 'google/gemini-2.5-flash' }}
-        run: pnpm test:evals
+          EVAL_SCRIPT: ${{ github.event_name == 'pull_request' && 'test:evals' || 'test:evals:full' }}
+        run: pnpm "$EVAL_SCRIPT"
