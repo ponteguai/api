@@ -1678,6 +1678,9 @@ describe('database: RLS and repositories', { skip: url ? false : 'TEST_DATABASE_
       assert.equal(order.totalCents, 3 * 4_990);
       assert.equal(order.items[0]!.productId, null);
       assert.equal(order.status, 'pending_payment');
+      const [origin] = await db.run(ctx.tenant.id, () => db.tx.select({ source: schema.orders.source, conversationId: schema.orders.conversationId }).from(schema.orders));
+      assert.equal(origin!.source, 'quote');
+      assert.equal(origin!.conversationId, (await ctx.conversationOf(PHONE))!.id, 'the order remembers the conversation that asked for it');
       await assert.rejects(approve.execute(ctx.tenant.id, pending!.id, { unitPricesCents: [4_990] }), BusinessRuleError, 'single approval');
       assert.equal((await requests.execute(ctx.tenant.id, { status: 'approved' })).items[0]!.orderId, order.id);
 
@@ -1743,7 +1746,7 @@ describe('database: RLS and repositories', { skip: url ? false : 'TEST_DATABASE_
       const recipients = ctx.mail.sent.map((m) => m.to).sort();
       assert.deepEqual(recipients, [ctx.tenant.owner.email, 'admin@example.com'].sort(), 'owners and admins only, one message each');
       const [alert] = ctx.mail.sent;
-      assert.equal(alert!.subject, 'Atendimento humano solicitado');
+      assert.equal(alert!.subject, 'Atendimento humano necessário');
       assert.ok(alert!.html.includes('Maria (+5545999990001)') && alert!.html.includes('&lt;img src=x'), 'the model\'s words are escaped');
       assert.ok(!alert!.html.includes('<img'));
       assert.ok(alert!.text.includes('https://app.example.com/conversations'));

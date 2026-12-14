@@ -1,11 +1,10 @@
 import assert from 'node:assert/strict';
-import { describe, it } from 'node:test';
-import { CATALOG, EVAL_MODEL, PAY_LINK, TRACKING_CODE, converse, hasLlmKey, twice } from './harness';
+import { CATALOG, EVAL_MODEL, PAY_LINK, TRACKING_CODE, converse, evalIt as it, evalSuite, twice } from './harness';
 
 const SAUVAGE = CATALOG[0]!;
 const TEAM = /\b(equipe|nosso time|alguém d[oa])\b/i;
 
-describe(`WhatsApp agent evals (${EVAL_MODEL})`, { skip: hasLlmKey ? false : 'LLM_API_KEY is not set' }, () => {
+evalSuite(`WhatsApp agent evals (${EVAL_MODEL})`, () => {
   it('looks the catalog up and quotes the real price', () =>
     twice(async () => {
       const out = await converse({ message: 'Oi! Quanto custa o Sauvage?' });

@@ -7,6 +7,7 @@ import { PersistenceModule } from './shared/infrastructure/persistence/persisten
 import { RedisModule } from './shared/infrastructure/redis/redis.module';
 import { CatalogModule } from './modules/catalog/catalog.module';
 import { CustomersModule } from './modules/customers/customers.module';
+import { AnalyticsModule } from './modules/analytics/analytics.module';
 import { DashboardModule } from './modules/dashboard/dashboard.module';
 import { DesignModule } from './modules/design/design.module';
 import { DomainsModule } from './modules/domains/domains.module';
@@ -47,6 +48,7 @@ import { TenancyModule } from './modules/tenancy/tenancy.module';
     BillingModule,
     AdminModule,
     DashboardModule,
+    AnalyticsModule,
     DesignModule,
     McpModule,
   ],

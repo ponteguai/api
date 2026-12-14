@@ -1,5 +1,5 @@
 import { GatewayError } from '../../../shared/domain/errors';
-import type { LlmMessage, LlmProvider, LlmRequest, LlmResponse } from '../application/ports';
+import type { LlmMessage, LlmProvider, LlmRequest, LlmResponse, LlmUsage } from '../application/ports';
 
 export interface OpenAiOptions {
   apiKey: string;
@@ -8,6 +8,18 @@ export interface OpenAiOptions {
   defaultModel: string;
   fetch?: typeof fetch;
   timeoutMs?: number;
+  /** Called with the tokens of every answer that reports them (metrics). Must not throw: a failure is ignored. */
+  onUsage?: (usage: LlmUsage) => void;
+}
+
+const count = (value: unknown): number | null => (typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.round(value) : null);
+
+/** `usage` of a chat completion; absent or malformed (some compatible servers omit it) means unknown, never zero. */
+function parseUsage(value: unknown): LlmUsage | undefined {
+  const usage = record(value);
+  const inputTokens = count(usage.prompt_tokens);
+  const outputTokens = count(usage.completion_tokens);
+  return inputTokens === null || outputTokens === null ? undefined : { inputTokens, outputTokens };
 }
 
 const record = (value: unknown): Record<string, unknown> =>
@@ -91,8 +103,16 @@ export class OpenAiCompatibleProvider implements LlmProvider {
         ? [{ id: call.id, name: fn.name, arguments: typeof fn.arguments === 'string' ? fn.arguments : '{}' }]
         : [];
     });
+    const usage = parseUsage(json.usage);
+    if (usage) {
+      try {
+        this.options.onUsage?.(usage);
+      } catch {
+        /* metrics never break an answer */
+      }
+    }
     const text = typeof message.content === 'string' && message.content.trim() ? message.content.trim() : null;
     if (!text && toolCalls.length === 0) throw new GatewayError('The language model returned an empty response');
-    return { text, toolCalls };
+    return { text, toolCalls, ...(usage ? { usage } : {}) };
   }
 }

@@ -46,7 +46,7 @@ export interface ShipmentNotificationReader {
   find(orderId: string): Promise<ShipmentNotificationContext | null>;
 }
 
-export type LedgerOutcome = 'sent' | 'failed' | 'skipped_opt_out' | 'skipped_no_email' | 'skipped_no_phone' | 'skipped_no_channel';
+export type LedgerOutcome = 'sent' | 'failed' | 'skipped_opt_out' | 'skipped_no_email' | 'skipped_no_phone' | 'skipped_no_channel' | 'skipped_expired' | 'skipped_paid';
 
 export interface NotificationLedger {
   /** Records that (kind, subject, event) is being handled. Returns false when it was already recorded. `kind` defaults to `shipment_status`. */
@@ -54,7 +54,7 @@ export interface NotificationLedger {
   settle(entry: { subjectId: string; event: string; kind?: LedgerKind }, outcome: LedgerOutcome): Promise<void>;
 }
 
-export type LedgerKind = 'shipment_status' | 'refund' | 'shipment_status_whatsapp' | 'refund_whatsapp';
+export type LedgerKind = 'shipment_status' | 'refund' | 'shipment_status_whatsapp' | 'refund_whatsapp' | 'payment_reminder_whatsapp';
 
 export const SHIPMENT_NOTIFICATION_READER = Symbol('ShipmentNotificationReader');
 export const NOTIFICATION_LEDGER = Symbol('NotificationLedger');

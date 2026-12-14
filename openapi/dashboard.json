@@ -3026,6 +3026,74 @@
         ]
       }
     },
+    "/v1/analytics/agents": {
+      "get": {
+        "operationId": "getAgentFunnel",
+        "tags": [
+          "Dashboard"
+        ],
+        "summary": "Funnel from conversation to order to payment, by WhatsApp agent",
+        "description": "Follows the conversations **started** in the period (`from`/`to`, inclusive `YYYY-MM-DD` days on the São Paulo calendar; default the last 30 days, at most 366 days; `storeId` limits it to one store's channels): conversations -> answered by the agent -> handed to a person; custom requests and approved quotes; orders linked to those conversations (placed by the agent or created from an approved quote, never test or cancelled orders) -> paid -> revenue net of refunds. Orders and payments are counted whenever they happen, so recent conversations are still maturing. `aiReplies` counts the agent's messages sent in the period. Conversations of channels without an agent come as `agentId: null`, name \"Sem agente\".\n\nNever cached.",
+        "parameters": [
+          {
+            "name": "from",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 10
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 10
+            }
+          },
+          {
+            "name": "storeId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 36
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentFunnel"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidInput"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        },
+        "security": [
+          {
+            "clerkBearer": [],
+            "tenantHeader": []
+          }
+        ],
+        "x-required-permission": "read",
+        "x-permission-granted-to": "any member of the tenant"
+      }
+    },
     "/v1/audit-logs": {
       "get": {
         "operationId": "listAuditLogs",
@@ -4515,7 +4583,10 @@
           }
         ],
         "x-required-permission": "privacy:manage",
-        "x-permission-granted-to": "owner, admin"
+        "x-permission-granted-to": "owner, admin",
+        "x-audit-actions": [
+          "customer.erased"
+        ]
       }
     },
     "/v1/customers/{customerId}/export": {
@@ -4856,7 +4927,8 @@
         "tags": [
           "WhatsApp"
         ],
-        "summary": "Price and approve a request (creates the order)",
+        "summary": "Price and approve a request (creates the order and sends the quote to the customer)",
+        "description": "Staff price every requested item (`unitPricesCents`, one per item). Approving creates the real order (pending payment, `source: quote`, linked to the conversation for the analytics). Unless `notifyCustomer` is `false`, the customer who asked for it on WhatsApp is then sent the quote (items, total and, when the store has a payment gateway, a payment link) from the store's connected channel, and the message is kept in the conversation. The answer is the order plus `customerNotification`: `sent`, `no_channel` (no connected channel), `failed` (the send failed: tell the customer yourself) or `skipped` (not asked for, or no usable phone). The approval never fails because of the message.",
         "parameters": [
           {
             "name": "requestId",
@@ -4880,6 +4952,9 @@
                     "items": {
                       "type": "number"
                     }
+                  },
+                  "notifyCustomer": {
+                    "type": "boolean"
                   }
                 },
                 "required": [
@@ -4896,7 +4971,28 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Order"
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Order"
+                    },
+                    {
+                      "type": "object",
+                      "required": [
+                        "customerNotification"
+                      ],
+                      "properties": {
+                        "customerNotification": {
+                          "type": "string",
+                          "enum": [
+                            "sent",
+                            "no_channel",
+                            "failed",
+                            "skipped"
+                          ]
+                        }
+                      }
+                    }
+                  ]
                 }
               }
             }
@@ -6971,6 +7067,15 @@
                   },
                   "notifyBuyersWhatsappOnRefund": {
                     "type": "boolean"
+                  },
+                  "notifyBuyersWhatsappOnUnpaid": {
+                    "type": "boolean"
+                  },
+                  "handoffAlertPhone": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
                   }
                 },
                 "additionalProperties": false
@@ -8795,6 +8900,8 @@
           "notifyBuyersWhatsappOnOrder",
           "notifyBuyersWhatsappOnShipment",
           "notifyBuyersWhatsappOnRefund",
+          "notifyBuyersWhatsappOnUnpaid",
+          "handoffAlertPhone",
           "paymentsMode",
           "theme",
           "createdAt"
@@ -8887,6 +8994,17 @@
           "notifyBuyersWhatsappOnRefund": {
             "type": "boolean",
             "description": "WhatsApp the buyer when a refund of their order succeeded (default false)"
+          },
+          "notifyBuyersWhatsappOnUnpaid": {
+            "type": "boolean",
+            "description": "WhatsApp the buyer a reminder (after about 2 hours and again after a day) while an order with a valid payment link stays unpaid (default false). Needs a phone on the order and a connected channel of the store"
+          },
+          "handoffAlertPhone": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A staff number that gets a WhatsApp message, from the store's connected channel, when the agent hands a conversation over to a person. Private: never shown to buyers"
           },
           "paymentsMode": {
             "type": "string",
@@ -11531,6 +11649,165 @@
           },
           "conversationsWithStaff": {
             "type": "integer"
+          }
+        }
+      },
+      "AgentFunnelCounts": {
+        "type": "object",
+        "required": [
+          "conversations",
+          "answered",
+          "handedOff",
+          "customRequests",
+          "quotesApproved",
+          "orders",
+          "paidOrders",
+          "revenueCents",
+          "refundedCents",
+          "aiReplies"
+        ],
+        "properties": {
+          "conversations": {
+            "type": "integer",
+            "description": "Conversations started in the period (`created_at`, São Paulo calendar days)"
+          },
+          "answered": {
+            "type": "integer",
+            "description": "Of those, conversations in which the agent sent at least one message"
+          },
+          "handedOff": {
+            "type": "integer",
+            "description": "Of those, conversations with a person now (`status` human) or in which staff wrote at least once; not a subset of `answered`"
+          },
+          "customRequests": {
+            "type": "integer",
+            "description": "Custom order requests (any status) raised in those conversations"
+          },
+          "quotesApproved": {
+            "type": "integer",
+            "description": "Of the custom requests, the ones staff approved (they became orders)"
+          },
+          "orders": {
+            "type": "integer",
+            "description": "Orders linked to those conversations (placed by the agent or created from an approved quote); test and cancelled orders are left out"
+          },
+          "paidOrders": {
+            "type": "integer",
+            "description": "Of those orders, the ones already paid"
+          },
+          "revenueCents": {
+            "type": "integer",
+            "description": "Total of the paid orders minus what was refunded, in cents"
+          },
+          "refundedCents": {
+            "type": "integer",
+            "description": "Refunded cents of the paid orders"
+          },
+          "aiReplies": {
+            "type": "integer",
+            "description": "Messages the agent sent in the period, whenever the conversation started"
+          }
+        }
+      },
+      "AgentFunnelAgent": {
+        "type": "object",
+        "required": [
+          "agentId",
+          "name",
+          "conversations",
+          "answered",
+          "handedOff",
+          "customRequests",
+          "quotesApproved",
+          "orders",
+          "paidOrders",
+          "revenueCents",
+          "refundedCents",
+          "aiReplies"
+        ],
+        "properties": {
+          "agentId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "null groups the conversations of channels without an agent"
+          },
+          "name": {
+            "type": "string",
+            "description": "\"Sem agente\" when there is no agent"
+          },
+          "conversations": {
+            "type": "integer",
+            "description": "Conversations started in the period (`created_at`, São Paulo calendar days)"
+          },
+          "answered": {
+            "type": "integer",
+            "description": "Of those, conversations in which the agent sent at least one message"
+          },
+          "handedOff": {
+            "type": "integer",
+            "description": "Of those, conversations with a person now (`status` human) or in which staff wrote at least once; not a subset of `answered`"
+          },
+          "customRequests": {
+            "type": "integer",
+            "description": "Custom order requests (any status) raised in those conversations"
+          },
+          "quotesApproved": {
+            "type": "integer",
+            "description": "Of the custom requests, the ones staff approved (they became orders)"
+          },
+          "orders": {
+            "type": "integer",
+            "description": "Orders linked to those conversations (placed by the agent or created from an approved quote); test and cancelled orders are left out"
+          },
+          "paidOrders": {
+            "type": "integer",
+            "description": "Of those orders, the ones already paid"
+          },
+          "revenueCents": {
+            "type": "integer",
+            "description": "Total of the paid orders minus what was refunded, in cents"
+          },
+          "refundedCents": {
+            "type": "integer",
+            "description": "Refunded cents of the paid orders"
+          },
+          "aiReplies": {
+            "type": "integer",
+            "description": "Messages the agent sent in the period, whenever the conversation started"
+          }
+        }
+      },
+      "AgentFunnel": {
+        "type": "object",
+        "required": [
+          "from",
+          "to",
+          "agents",
+          "total"
+        ],
+        "properties": {
+          "from": {
+            "type": "string",
+            "format": "date",
+            "description": "First day of the period (São Paulo calendar)"
+          },
+          "to": {
+            "type": "string",
+            "format": "date",
+            "description": "Last day of the period, included"
+          },
+          "agents": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AgentFunnelAgent"
+            },
+            "description": "Agents with conversations started or replies sent in the period, most conversations first"
+          },
+          "total": {
+            "$ref": "#/components/schemas/AgentFunnelCounts"
           }
         }
       },

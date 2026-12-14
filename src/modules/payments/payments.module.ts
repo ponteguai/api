@@ -37,6 +37,9 @@ import {
   DrizzleWebhookEventRepository,
 } from './infrastructure/drizzle-gateway-credential.repository';
 import { DrizzleRefundNotificationReader, DrizzleRefundRepository } from './infrastructure/drizzle-refund.repository';
+import { PAYMENT_REMINDER_READER, RemindUnpaidOrders, type PaymentReminderReader } from './application/payment-reminders';
+import { DrizzlePaymentReminderReader } from './infrastructure/drizzle-payment-reminders';
+import { PaymentReminderScheduler } from './infrastructure/payment-reminder.scheduler';
 import { PaymentCredentialsController } from './infrastructure/payment-credentials.controller';
 import { OrderPaymentsController, PagarmeWebhookController } from './infrastructure/payments.controllers';
 import { PagarmeGateway } from './infrastructure/pagarme-gateway';
@@ -54,6 +57,17 @@ const logger = new Logger('Payments');
     { provide: WEBHOOK_EVENT_REPOSITORY, useClass: DrizzleWebhookEventRepository },
     { provide: REFUND_REPOSITORY, useClass: DrizzleRefundRepository },
     { provide: REFUND_NOTIFICATION_READER, useClass: DrizzleRefundNotificationReader },
+    { provide: PAYMENT_REMINDER_READER, useClass: DrizzlePaymentReminderReader },
+    {
+      provide: PaymentReminderScheduler,
+      inject: [ENV, TENANT_TRANSACTION_RUNNER, PAYMENT_REMINDER_READER, NOTIFICATION_LEDGER, BUYER_WHATSAPP],
+      useFactory: (env: Env, runner: Runner, reader: PaymentReminderReader, ledger: NotificationLedger, whatsapp: BuyerWhatsapp): PaymentReminderScheduler => {
+        // Without Evolution there is no channel to send from
+        const available = env.PAYMENT_REMINDERS_ENABLED === 'true' && Boolean(env.EVOLUTION_API_URL && env.EVOLUTION_API_KEY);
+        const job = available ? new RemindUnpaidOrders(runner, reader, ledger, whatsapp, (message) => logger.warn(message)) : null;
+        return new PaymentReminderScheduler(job, env.PAYMENT_REMINDER_INTERVAL_SECONDS * 1000);
+      },
+    },
     {
       provide: REFUND_NOTIFIER,
       inject: [TENANT_TRANSACTION_RUNNER, REFUND_NOTIFICATION_READER, NOTIFICATION_LEDGER, EMAIL_SENDER, BUYER_WHATSAPP],

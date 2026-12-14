@@ -60,9 +60,16 @@ export interface LlmRequest {
   tools: ToolSpec[];
 }
 
+export interface LlmUsage {
+  inputTokens: number;
+  outputTokens: number;
+}
+
 export interface LlmResponse {
   text: string | null;
   toolCalls: LlmToolCall[];
+  /** Tokens billed for this call, when the provider reports them. */
+  usage?: LlmUsage;
 }
 
 export interface LlmProvider {

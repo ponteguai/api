@@ -3,6 +3,7 @@ import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { after, before, describe, it } from 'node:test';
 import { GatewayError } from '../../../shared/domain/errors';
+import { MetricsService } from '../../../shared/infrastructure/observability/metrics';
 import { InMemoryAiJobQueue } from './in-memory-ai-job-queue';
 import { EvolutionGateway } from './evolution-gateway';
 import { OpenAiCompatibleProvider } from './openai-provider';
@@ -140,6 +141,37 @@ describe('OpenAiCompatibleProvider', () => {
     assert.deepEqual(wire[1], { role: 'assistant', content: null, tool_calls: [{ id: 'call_1', type: 'function', function: { name: 'search_catalog', arguments: '{"query":"iphone"}' } }] });
     assert.deepEqual(wire[2], { role: 'tool', tool_call_id: 'call_1', content: '[{"name":"iPhone"}]' });
     assert.equal(fake.state.last.body.tools, undefined, 'no tools, no tool_choice');
+  });
+
+  it('reports the tokens of an answer (to the callback and in the response), and nothing when the provider omits them', async () => {
+    const seen: { inputTokens: number; outputTokens: number }[] = [];
+    const counting = new OpenAiCompatibleProvider({ apiKey: 'sk-test', baseUrl: `${fake.state.baseUrl}/v1`, defaultModel: 'm', timeoutMs: 2_000, onUsage: (usage) => seen.push(usage) });
+    const ask = () => counting.complete({ model: null, temperature: 0, tools: [], messages: [{ role: 'user', content: 'oi' }] });
+
+    fake.state.reply = { status: 200, body: { choices: [{ message: { content: 'Olá' } }], usage: { prompt_tokens: 120, completion_tokens: 7, total_tokens: 127 } } };
+    assert.deepEqual((await ask()).usage, { inputTokens: 120, outputTokens: 7 });
+    assert.deepEqual(seen, [{ inputTokens: 120, outputTokens: 7 }]);
+
+    fake.state.reply = { status: 200, body: { choices: [{ message: { content: 'Olá' } }], usage: { prompt_tokens: 'many' } } };
+    assert.equal((await ask()).usage, undefined);
+    fake.state.reply = { status: 200, body: { choices: [{ message: { content: 'Olá' } }] } };
+    assert.equal('usage' in (await ask()), false);
+    assert.equal(seen.length, 1, 'unknown usage is not reported as zero');
+
+    const throwing = new OpenAiCompatibleProvider({ apiKey: 'k', baseUrl: `${fake.state.baseUrl}/v1`, defaultModel: 'm', onUsage: () => { throw new Error('boom'); } });
+    fake.state.reply = { status: 200, body: { choices: [{ message: { content: 'Olá' } }], usage: { prompt_tokens: 1, completion_tokens: 1 } } };
+    assert.equal((await throwing.complete({ model: null, temperature: 0, tools: [], messages: [] })).text, 'Olá', 'a failing callback never breaks the answer');
+  });
+
+  it('feeds the token counters of the metrics', async () => {
+    const metrics = new MetricsService();
+    const counting = new OpenAiCompatibleProvider({ apiKey: 'k', baseUrl: `${fake.state.baseUrl}/v1`, defaultModel: 'm', onUsage: (usage) => metrics.observeLlmUsage(usage) });
+    fake.state.reply = { status: 200, body: { choices: [{ message: { content: 'Olá' } }], usage: { prompt_tokens: 30, completion_tokens: 4 } } };
+    await counting.complete({ model: null, temperature: 0, tools: [], messages: [] });
+    await counting.complete({ model: null, temperature: 0, tools: [], messages: [] });
+    const text = await metrics.render();
+    assert.match(text, /ponteguai_llm_tokens_total\{direction="input"\} 60/);
+    assert.match(text, /ponteguai_llm_tokens_total\{direction="output"\} 8/);
   });
 
   it('fails clearly on provider errors and empty answers', async () => {

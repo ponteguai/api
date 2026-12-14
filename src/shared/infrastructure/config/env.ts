@@ -131,6 +131,10 @@ const schema = z
     HEALTH_MONITOR_INTERVAL_SECONDS: z.coerce.number().int().min(30).max(3_600).default(300),
     ALERT_QUEUE_BACKLOG_SECONDS: z.coerce.number().int().min(60).max(3_600).default(300),
     ALERT_REMINDER_HOURS: z.coerce.number().int().min(1).max(168).default(6),
+    // WhatsApp reminders to buyers of unpaid orders (only for stores that turned them on, and only when WhatsApp is configured):
+    // the job looks for due reminders every PAYMENT_REMINDER_INTERVAL_SECONDS; PAYMENT_REMINDERS_ENABLED=false stops it in this process.
+    PAYMENT_REMINDERS_ENABLED: z.enum(['true', 'false']).default('true'),
+    PAYMENT_REMINDER_INTERVAL_SECONDS: z.coerce.number().int().min(60).max(3_600).default(600),
     // Transactional e-mail. Providers are tried in EMAIL_PROVIDERS order (default: brevo, mailjet, resend, sendpulse, smtp);
     // those without credentials are skipped.
     EMAIL_FROM: z.string().email().optional(),

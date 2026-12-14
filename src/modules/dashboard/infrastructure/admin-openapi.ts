@@ -51,6 +51,8 @@ import * as tenancyHttp from '../../tenancy/infrastructure/tenancy.controller';
 import { AiAccessController } from '../../tenancy/infrastructure/ai-access.controller';
 import * as aiAccessHttp from '../../tenancy/infrastructure/ai-access.controller';
 import { DashboardController } from './dashboard.controller';
+import { AnalyticsController } from '../../analytics/infrastructure/analytics.controller';
+import * as analyticsHttp from '../../analytics/infrastructure/analytics.controller';
 
 type Json = Record<string, unknown>;
 
@@ -77,6 +79,7 @@ export const ADMIN_CONTROLLERS: readonly ControllerClass[] = [
   OrderRequestsController,
   BillingController,
   DashboardController,
+  AnalyticsController,
   AuditLogsController,
   AdminController,
   AdminPlansController,
@@ -138,6 +141,19 @@ const planLimits = (): Json =>
   });
 const ORDER_STATUSES = ['pending_payment', 'paid', 'in_fulfillment', 'completed', 'cancelled'];
 const SHIPMENT_STATUSES = ['pending', 'posted', 'in_transit', 'delivered', 'failed', 'cancelled'];
+
+const agentFunnelCounts: Record<string, Json> = {
+  conversations: { ...int, description: 'Conversations started in the period (`created_at`, São Paulo calendar days)' },
+  answered: { ...int, description: 'Of those, conversations in which the agent sent at least one message' },
+  handedOff: { ...int, description: 'Of those, conversations with a person now (`status` human) or in which staff wrote at least once; not a subset of `answered`' },
+  customRequests: { ...int, description: 'Custom order requests (any status) raised in those conversations' },
+  quotesApproved: { ...int, description: 'Of the custom requests, the ones staff approved (they became orders)' },
+  orders: { ...int, description: 'Orders linked to those conversations (placed by the agent or created from an approved quote); test and cancelled orders are left out' },
+  paidOrders: { ...int, description: 'Of those orders, the ones already paid' },
+  revenueCents: { ...int, description: 'Total of the paid orders minus what was refunded, in cents' },
+  refundedCents: { ...int, description: 'Refunded cents of the paid orders' },
+  aiReplies: { ...int, description: 'Messages the agent sent in the period, whenever the conversation started' },
+};
 
 const publicSchemas = (buildPublicOpenApi(null) as { components: { schemas: Record<string, Json> } }).components.schemas;
 
@@ -565,6 +581,18 @@ function schemas(): Record<string, Json> {
       revenue: { ...object({ todayCents: int, monthCents: int, previousMonthCents: int }), description: 'Live orders only, net of refunds; test orders never count' },
       pendingOrderRequests: int,
       conversationsWithStaff: int,
+    }),
+    AgentFunnelCounts: object(agentFunnelCounts),
+    AgentFunnelAgent: object({
+      agentId: { ...nullable(uuid), description: 'null groups the conversations of channels without an agent' },
+      name: { ...text, description: '"Sem agente" when there is no agent' },
+      ...agentFunnelCounts,
+    }),
+    AgentFunnel: object({
+      from: { ...text, format: 'date', description: 'First day of the period (São Paulo calendar)' },
+      to: { ...text, format: 'date', description: 'Last day of the period, included' },
+      agents: { ...array(ref('AgentFunnelAgent')), description: 'Agents with conversations started or replies sent in the period, most conversations first' },
+      total: ref('AgentFunnelCounts'),
     }),
     StoreThemeState: object({ theme: nullable(ref('StoreTheme')) }),
     AiAccess: object({
@@ -1041,7 +1069,16 @@ export const ADMIN_OPERATIONS: Record<string, Doc> = {
   'POST /v1/conversations/{conversationId}/messages': { id: 'sendStaffMessage', tag: 'WhatsApp', summary: 'Answer as a person (takes the conversation over from the agent)', body: assistantHttp.staffMessageBody, status: 201, response: ref('ChatMessage') },
   'PATCH /v1/conversations/{conversationId}': { id: 'setConversationStatus', tag: 'WhatsApp', summary: 'Hand a conversation to the agent, a person, or close it', body: assistantHttp.conversationStatusBody, status: 204 },
   'GET /v1/order-requests': { id: 'listOrderRequests', tag: 'WhatsApp', summary: 'Off-catalog orders proposed by the agents', query: assistantHttp.pageQuery, response: list('OrderRequest'), paginated: true },
-  'POST /v1/order-requests/{requestId}/approve': { id: 'approveOrderRequest', tag: 'WhatsApp', summary: 'Price and approve a request (creates the order)', body: assistantHttp.approveOrderRequestBody, status: 201, response: ref('Order') },
+  'POST /v1/order-requests/{requestId}/approve': {
+    id: 'approveOrderRequest',
+    tag: 'WhatsApp',
+    summary: 'Price and approve a request (creates the order and sends the quote to the customer)',
+    description:
+      'Staff price every requested item (`unitPricesCents`, one per item). Approving creates the real order (pending payment, `source: quote`, linked to the conversation for the analytics). Unless `notifyCustomer` is `false`, the customer who asked for it on WhatsApp is then sent the quote (items, total and, when the store has a payment gateway, a payment link) from the store\'s connected channel, and the message is kept in the conversation. The answer is the order plus `customerNotification`: `sent`, `no_channel` (no connected channel), `failed` (the send failed: tell the customer yourself) or `skipped` (not asked for, or no usable phone). The approval never fails because of the message.',
+    body: assistantHttp.approveOrderRequestBody,
+    status: 201,
+    response: { allOf: [ref('Order'), object({ customerNotification: enumOf('sent', 'no_channel', 'failed', 'skipped') })] },
+  },
   'POST /v1/order-requests/{requestId}/reject': { id: 'rejectOrderRequest', tag: 'WhatsApp', summary: 'Reject a request', status: 204 },
 
   'GET /v1/billing': { id: 'getBilling', tag: 'Billing', summary: 'Plan, usage and the fee accumulated so far', response: ref('BillingOverview') },
@@ -1050,6 +1087,16 @@ export const ADMIN_OPERATIONS: Record<string, Doc> = {
   'POST /v1/billing/portal': { id: 'openBillingPortal', tag: 'Billing', summary: 'Stripe Billing Portal URL', response: ref('RedirectUrl') },
 
   'GET /v1/dashboard/summary': { id: 'getDashboardSummary', tag: 'Dashboard', summary: 'Counters and revenue for the home screen', response: ref('DashboardSummary'), notes: 'Never cached.' },
+  'GET /v1/analytics/agents': {
+    id: 'getAgentFunnel',
+    tag: 'Dashboard',
+    summary: 'Funnel from conversation to order to payment, by WhatsApp agent',
+    description:
+      'Follows the conversations **started** in the period (`from`/`to`, inclusive `YYYY-MM-DD` days on the São Paulo calendar; default the last 30 days, at most 366 days; `storeId` limits it to one store\'s channels): conversations -> answered by the agent -> handed to a person; custom requests and approved quotes; orders linked to those conversations (placed by the agent or created from an approved quote, never test or cancelled orders) -> paid -> revenue net of refunds. Orders and payments are counted whenever they happen, so recent conversations are still maturing. `aiReplies` counts the agent\'s messages sent in the period. Conversations of channels without an agent come as `agentId: null`, name "Sem agente".',
+    query: analyticsHttp.agentFunnelQuery,
+    response: ref('AgentFunnel'),
+    notes: 'Never cached.',
+  },
 
   'GET /v1/audit-logs': {
     id: 'listAuditLogs',

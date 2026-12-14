@@ -1,6 +1,7 @@
 import { Inject, Logger, Module, type BeforeApplicationShutdown, type OnApplicationBootstrap } from '@nestjs/common';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { hostname } from 'node:os';
+import { BUYER_WHATSAPP, type BuyerWhatsapp } from '../../shared/application/buyer-whatsapp.port';
 import { INTEGRATION_STATUS, type IntegrationStatusRecorder } from '../../shared/application/integration-status.port';
 import { STAFF_ALERTS, type StaffAlerts } from '../../shared/application/staff-alerts.port';
 import { ENTITLEMENT_CHECKER, type EntitlementChecker } from '../../shared/application/entitlements.port';
@@ -15,6 +16,8 @@ import { IdentityModule } from '../identity/identity.module';
 import { AUDIT_LOGGER, type AuditLogger } from '../audit/application/audit';
 import { ORDER_REPOSITORY, type OrderRepository } from '../orders/application/ports';
 import { OrdersModule } from '../orders/orders.module';
+import { CreatePaymentLink } from '../payments/application/payment-use-cases';
+import { PaymentsModule } from '../payments/payments.module';
 import { STORE_CATALOG_REPOSITORY, type StoreCatalogRepository } from '../storefront/application/ports';
 import { StorefrontCheckout } from '../storefront/application/use-cases';
 import { StorefrontModule } from '../storefront/storefront.module';
@@ -22,6 +25,7 @@ import { STORE_REPOSITORY, type StoreRepository } from '../tenancy/application/p
 import { TenancyModule } from '../tenancy/tenancy.module';
 import { AgentToolbox, RunAgentTurn } from './application/agent-runtime';
 import { AiJobWorker } from './application/ai-job-worker';
+import { WhatsappQuoteNotifier, type QuoteNotifier } from './application/quote-notifier';
 import { type InstanceTokens, INSTANCE_TOKENS } from './application/instance-tokens';
 import { MessagingModule } from './messaging.module';
 import { HandleEvolutionWebhook } from './application/inbound-use-cases';
@@ -79,6 +83,7 @@ import { OpenAiCompatibleProvider } from './infrastructure/openai-provider';
 
 type Runner = TenantTransactionRunner;
 const AI_JOB_WORKER = Symbol('AiJobWorker');
+const QUOTE_NOTIFIER = Symbol('QuoteNotifier');
 const logger = new Logger('Assistant');
 // Never log message contents or phone numbers. Connection failures often have an empty message: keep the class and code.
 const describeError = (error: unknown): string => {
@@ -89,7 +94,7 @@ const describeError = (error: unknown): string => {
 const log = (message: string, error?: unknown) => logger.error(error === undefined ? message : `${message}: ${describeError(error)}`);
 
 @Module({
-  imports: [IdentityModule, StorefrontModule, OrdersModule, CustomersModule, TenancyModule, MessagingModule],
+  imports: [IdentityModule, StorefrontModule, OrdersModule, CustomersModule, TenancyModule, MessagingModule, PaymentsModule],
   controllers: [AgentsController, ChannelsController, ConversationsController, OrderRequestsController, EvolutionWebhookController],
   providers: [
     { provide: AGENT_REPOSITORY, useClass: DrizzleAgentRepository },
@@ -101,7 +106,7 @@ const log = (message: string, error?: unknown) => logger.error(error === undefin
       useFactory: (env: Env, metrics: MetricsService, status: IntegrationStatusRecorder): LlmProvider | null =>
         env.LLM_API_KEY
           ? trackIntegration(
-              new OpenAiCompatibleProvider({ apiKey: env.LLM_API_KEY, baseUrl: env.LLM_API_URL, defaultModel: env.LLM_MODEL, fetch: metrics.instrumentFetch('llm') }),
+              new OpenAiCompatibleProvider({ apiKey: env.LLM_API_KEY, baseUrl: env.LLM_API_URL, defaultModel: env.LLM_MODEL, fetch: metrics.instrumentFetch('llm'), onUsage: (usage) => metrics.observeLlmUsage(usage) }),
               'llm',
               status,
             )
@@ -118,7 +123,7 @@ const log = (message: string, error?: unknown) => logger.error(error === undefin
       inject: [
         TENANT_TRANSACTION_RUNNER, AGENT_REPOSITORY, CHANNEL_REPOSITORY, CONVERSATION_REPOSITORY, STORE_REPOSITORY,
         LLM_PROVIDER, MESSAGING_GATEWAY, STORE_CATALOG_REPOSITORY, StorefrontCheckout, CUSTOMER_REPOSITORY, ORDER_REPOSITORY, ORDER_REQUEST_REPOSITORY, STAFF_ALERTS,
-        ENTITLEMENT_CHECKER, INSTANCE_TOKENS,
+        ENTITLEMENT_CHECKER, INSTANCE_TOKENS, BUYER_WHATSAPP, ENV,
       ],
       useFactory: (
         runner: Runner,
@@ -136,11 +141,13 @@ const log = (message: string, error?: unknown) => logger.error(error === undefin
         alerts: StaffAlerts,
         entitlements: EntitlementChecker,
         tokens: InstanceTokens,
+        whatsapp: BuyerWhatsapp,
+        env: Env,
       ) =>
         new RunAgentTurn({
-          runner, agents, channels, conversations, stores, llm, gateway, log, alerts, entitlements, tokens,
+          runner, agents, channels, conversations, stores, llm, gateway, log, alerts, entitlements, tokens, whatsapp, appUrl: env.APP_URL ?? null,
           toolbox: (ctx, enabled) =>
-            new AgentToolbox({ runner, catalog, checkout, customers, orders, orderRequests, conversations, alerts, log }, ctx, enabled),
+            new AgentToolbox({ runner, catalog, checkout, customers, orders, orderRequests, conversations, alerts, whatsapp, appUrl: env.APP_URL ?? null, log }, ctx, enabled),
         }),
     },
     {
@@ -230,9 +237,16 @@ const log = (message: string, error?: unknown) => logger.error(error === undefin
       useFactory: (r: Runner, o: OrderRequestRepository) => new ListOrderRequests(r, o),
     },
     {
+      provide: QUOTE_NOTIFIER,
+      inject: [TENANT_TRANSACTION_RUNNER, STORE_REPOSITORY, CreatePaymentLink, BUYER_WHATSAPP, CONVERSATION_REPOSITORY],
+      useFactory: (r: Runner, stores: StoreRepository, links: CreatePaymentLink, whatsapp: BuyerWhatsapp, conversations: ConversationRepository): QuoteNotifier =>
+        new WhatsappQuoteNotifier(r, stores, links, whatsapp, conversations, log, { newId: randomUUID, now: () => new Date() }),
+    },
+    {
       provide: ApproveOrderRequest,
-      inject: [TENANT_TRANSACTION_RUNNER, ORDER_REQUEST_REPOSITORY, CUSTOMER_REPOSITORY, ORDER_REPOSITORY, AUDIT_LOGGER],
-      useFactory: (r: Runner, o: OrderRequestRepository, c: CustomerRepository, orders: OrderRepository, audit: AuditLogger) => new ApproveOrderRequest(r, o, c, orders, undefined, audit),
+      inject: [TENANT_TRANSACTION_RUNNER, ORDER_REQUEST_REPOSITORY, CUSTOMER_REPOSITORY, ORDER_REPOSITORY, AUDIT_LOGGER, QUOTE_NOTIFIER],
+      useFactory: (r: Runner, o: OrderRequestRepository, c: CustomerRepository, orders: OrderRepository, audit: AuditLogger, quotes: QuoteNotifier) =>
+        new ApproveOrderRequest(r, o, c, orders, undefined, audit, quotes),
     },
     {
       provide: GetOrderRequest,

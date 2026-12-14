@@ -69,7 +69,7 @@ export const pageQuery = z.object({
 });
 export const staffMessageBody = z.object({ text: z.string() }).strict();
 export const conversationStatusBody = z.object({ status: z.string() }).strict();
-export const approveOrderRequestBody = z.object({ unitPricesCents: z.array(z.number()) }).strict();
+export const approveOrderRequestBody = z.object({ unitPricesCents: z.array(z.number()), notifyCustomer: z.boolean().optional() }).strict();
 
 @Controller('agents')
 @UseGuards(TenantAccessGuard)

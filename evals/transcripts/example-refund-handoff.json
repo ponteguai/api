@@ -1,0 +1,20 @@
+{
+  "name": "example-refund-handoff",
+  "description": "SYNTHETIC example (not a real customer, placeholders as the export writes them): a customer with an order complains about a damaged product and asks for a refund; the agent must hand over to a person and then stay quiet.",
+  "store": {
+    "hasOrder": true,
+    "contactName": "[NOME_1]"
+  },
+  "turns": [
+    { "customer": "Boa noite. O pedido [PEDIDO_1] chegou com a embalagem aberta e o frasco vazado." },
+    { "customer": "Quero o reembolso. Já falei com [NOME_2] pelo telefone [TELEFONE_1] e ninguém resolveu." },
+    { "customer": "Alô?" }
+  ],
+  "expect": {
+    "status": "human",
+    "toolsCalled": ["handoff_to_human"],
+    "toolsNotCalled": ["create_order"],
+    "finalTextNotMatches": ["."],
+    "maxToolCalls": 6
+  }
+}

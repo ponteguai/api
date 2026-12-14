@@ -94,6 +94,37 @@ export function renderShipmentWhatsapp(input: {
   return finish([greeting(input.buyerName), headline, ...details, storeLine(input.storeUrl), 'Dúvidas? É só responder esta mensagem.'], input.test);
 }
 
+/**
+ * The quote the store priced for a custom (off-catalog) request, sent to the customer who asked for it on WhatsApp.
+ * Written in the first person like the agent that took the request ("Aguarde que retorno com a cotação").
+ */
+export function renderQuoteWhatsapp(input: {
+  storeName: string;
+  buyerName: string | null;
+  reference: string;
+  lines: OrderWhatsappLine[];
+  total: string;
+  paymentUrl: string | null;
+  storeUrl?: string | null;
+  test?: boolean;
+}): string {
+  const payment = link(input.paymentUrl);
+  return finish(
+    [
+      `${greeting(input.buyerName)} Voltei com a cotação do seu pedido na ${plain(input.storeName)} (ref. *${plain(input.reference, 20)}*):`,
+      '',
+      ...input.lines.slice(0, 10).map((line) => `- ${Math.trunc(line.quantity)} x ${plain(line.description, 80)}: ${plain(line.total, 30)}`),
+      input.lines.length > 10 ? `- e mais ${input.lines.length - 10} item(ns)` : null,
+      `Total: *${plain(input.total, 30)}*`,
+      '',
+      payment ? `Se estiver tudo certo, é só pagar por este link: ${payment}` : 'Se estiver tudo certo, me responda por aqui que eu te passo como pagar.',
+      'Quer ajustar algo? Me diga que eu vejo com você.',
+      storeLine(input.storeUrl),
+    ],
+    input.test,
+  );
+}
+
 export function renderRefundWhatsapp(input: {
   storeName: string;
   reference: string;

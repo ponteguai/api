@@ -1,0 +1,51 @@
+name: AI evals (release)
+
+# Gate for release PRs (dev -> main): the WhatsApp agent against a real model, on every PR to main, whatever it changed.
+# Unlike ai-evals.yml, a missing key fails the job instead of skipping the evals. Mark "AI evals (release)" as a required
+# status check of the main branch to make it block the merge.
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      model:
+        description: "Gateway model id to evaluate (default: the repository variable EVAL_MODEL, else openai/gpt-4o-mini)"
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ai-evals-release-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  evals:
+    name: AI evals (release)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12.5.1 # keep in sync with PNPM_VERSION in the Dockerfile
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Require the AI Gateway key
+        env:
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+        run: |
+          if [ -z "$LLM_API_KEY" ]; then
+            echo "::error::The LLM_API_KEY secret is missing: a release cannot go out without the AI evals."
+            exit 1
+          fi
+      - name: Run evals (behaviour, conversations, transcripts, cost and latency budgets)
+        env:
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          EVAL_MODEL: ${{ inputs.model || vars.EVAL_MODEL }}
+        run: pnpm test:evals

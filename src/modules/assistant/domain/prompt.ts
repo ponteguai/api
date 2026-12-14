@@ -34,7 +34,7 @@ export function buildSystemPrompt(input: PromptInput): string {
       ? 'When search_catalog does not find what the customer wants, do not just say it is unavailable: offer to register a custom request (wholesale and large quantities included). When the customer agrees, register it with request_custom_order, which creates the request, and then tell the customer, in the first person, that you registered it and that they should wait while you come back with the quote (for example: "Anotei seu pedido! Aguarde que retorno com a cotação."). Never say someone from the team will answer, and never state a price or availability yourself.'
       : '',
     has('handoff_to_human')
-      ? 'Hand the conversation to a person for complaints, refunds, payment problems or when you cannot help.'
+      ? 'Hand the conversation to a person for complaints, refunds, payment problems or when you cannot help. When you do, write the reason and a short summary for that person (what the customer wants, what you already did or said), so they do not have to ask the customer again.'
       : '',
     `Current date and time: ${input.now.toISOString()}.`,
   ].filter(Boolean);

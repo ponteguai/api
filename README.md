@@ -37,7 +37,7 @@ Each project in this workspace has its own `.npmrc` pointing at the public regis
 | `pnpm storage:setup` / `pnpm storage:sweep` (+ `:prod`) | Create/update the Supabase bucket; find (and with `--apply` delete) unreferenced uploaded images. See [Supabase Storage setup](#supabase-storage-setup). |
 | `pnpm audit:purge` (+ `:prod`) | Retention of the append-only audit log (owner role, dry run by default). See [Audit log](#audit-log). |
 | `pnpm e2e:up` / `pnpm e2e` / `pnpm e2e:down` | End-to-end API contract suite (Playwright, no browser) against this API, a real Postgres and fakes of the third parties; also the shared backend of the storefront's and the dashboard's e2e. `pnpm e2e:typecheck` / `pnpm e2e:lint` check the suite. See [e2e/README.md](e2e/README.md). |
-| `pnpm test:evals` | **AI evals** of the WhatsApp agent (`evals/`): the real prompt, tools and tool loop talking to a real model (`LLM_API_KEY`, `LLM_API_URL`, `LLM_MODEL` from `.env`; `EVAL_MODEL` picks another model) with an in-memory catalog, checkout and orders. It checks behaviours, not wording: looks the catalog up before quoting, never invents prices, registers a custom request and answers in the first person ("Aguarde que retorno com a cotação"), creates an order only after the customer confirms and shares the payment link verbatim, sends photos, reads the order status, hands complaints to a person, resists prompt injection, answers in the customer's language, stays on topic, no Markdown. Skipped without a key; costs a few cents and takes a few minutes (the gateway's rate limit is waited out); each case gets one retry because answers vary. `pnpm evals:typecheck` checks it. |
+| `pnpm test:evals` | **AI evals** of the WhatsApp agent (`evals/`): the real prompt, tools and tool loop talking to a real model (`LLM_API_KEY`, `LLM_API_URL`, `LLM_MODEL` from `.env`; `EVAL_MODEL` picks another model) with an in-memory catalog, checkout and orders. It checks behaviours, not wording: looks the catalog up before quoting, never invents prices, registers a custom request and answers in the first person ("Aguarde que retorno com a cotação"), creates an order only after the customer confirms and shares the payment link verbatim, sends photos, reads the order status, hands complaints to a person, resists prompt injection, answers in the customer's language, stays on topic, no Markdown. Besides single messages it runs **multi-turn conversations** and **anonymised real transcripts** (`evals/transcripts/*.json`; `pnpm evals:export-transcript <conversationId>` writes one from the database, removing names, phones, e-mails, documents and links: review it before committing), prints a **cost and latency table per case** and fails over the budgets `EVAL_MAX_P95_LATENCY_MS` and `EVAL_MAX_TOTAL_TOKENS_PER_CASE` (prices through `EVAL_PRICE_INPUT_PER_MTOK` / `EVAL_PRICE_OUTPUT_PER_MTOK`). Skipped without a key; costs a few cents and takes a few minutes (the gateway's rate limit is waited out); each case gets one retry because answers vary. `pnpm evals:typecheck` checks it. |
 
 Reading the coverage report: the table lists `line %`, `branch %` and `funcs %` per file with the uncovered line ranges in
 the last column; open `coverage/lcov.info` in any lcov viewer (VS Code "Coverage Gutters"). CI runs it twice: without a
@@ -50,7 +50,7 @@ permissions are read-only): **quality** (`pnpm install --frozen-lockfile`, typec
 thresholds, and `pnpm openapi:check`: the committed `openapi/*.json` must match the code), **database** (a `postgres:16` service, roles created from `docker/initdb/01-roles.sql`, migrations as the
 owner role, the whole suite as `platform_app`, coverage thresholds) and **docker** (builds the image without pushing and
 smoke-tests that it refuses to start without configuration and runs as a non-root user), plus **e2e** (the end-to-end API contract suite in
-`e2e/`: a `postgres:16` service, `pnpm e2e:up`, `pnpm e2e`, `pnpm e2e:down`; `e2e:typecheck` and `e2e:lint` run in **quality**, next to `evals:typecheck`). `ai-evals.yml` runs the [AI evals](#scripts) against a real model when the agent's prompt, tools or runtime change, every Monday and on demand (`workflow_dispatch`, optionally with a `model`); it needs the repository secret `LLM_API_KEY` (an AI Gateway key; without it the evals are skipped with a warning) and optionally the repository variable `EVAL_MODEL`. `codeql.yml` runs CodeQL for
+`e2e/`: a `postgres:16` service, `pnpm e2e:up`, `pnpm e2e`, `pnpm e2e:down`; `e2e:typecheck` and `e2e:lint` run in **quality**, next to `evals:typecheck`). `ai-evals.yml` runs the [AI evals](#scripts) against a real model when the agent's prompt, tools or runtime change, every Monday and on demand (`workflow_dispatch`, optionally with a `model`); `ai-evals-release.yml` ("AI evals (release)") runs them on every pull request to `main` and **fails** without the key, so it can be a required check of `main`; they need the repository secret `LLM_API_KEY` (an AI Gateway key; without it `ai-evals.yml` skips with a warning) and optionally the repository variable `EVAL_MODEL`. `codeql.yml` runs CodeQL for
 JavaScript/TypeScript on pushes and pull requests to `dev` only (results in the job summary and the `codeql-results` artifact: uploading to the Security tab needs GitHub Code Security on a private repository); Dependabot proposes weekly grouped npm minor/patch updates plus GitHub
 Actions and Docker updates. Action versions are pinned to major tags (Dependabot keeps them current); pin them to commit
 SHAs if your policy requires it. Pull requests have no template: review them against the security checklist (RLS on new tables, authorized and
@@ -449,6 +449,26 @@ controller is neither documented nor on the exclusion list, or a documented stat
 It is on outside production and **off in production** unless `ENABLE_ADMIN_OPENAPI=true`. `pnpm openapi:export` writes `openapi/dashboard.json` and
 `openapi/public.json` (deterministic, no server URL); commit them. A test and the CI step `pnpm openapi:check` fail when the committed files are stale.
 
+### Analytics: funnel by agent
+
+`GET /v1/analytics/agents?from=YYYY-MM-DD&to=YYYY-MM-DD&storeId=<uuid>` (permission `read`, never cached) answers "which agent turns conversations into paid orders". `from` and `to` are São Paulo calendar days, both included; without them the period is the last 30 days ending today, and it may span at most 366 days. `storeId` (optional) keeps only the conversations of that store's channels. The answer is `{ from, to, agents: [...], total }`, one row per agent (`agentId`, `name` and the counters below); `total` sums them. Conversations of channels without an agent (or whose agent was deleted) come together as `agentId: null`, name `Sem agente`. Agents without conversations nor replies in the period are not listed.
+
+The funnel follows a **cohort**: the conversations **started** in the period (`conversations.created_at`). What happens to them later (an answer, an order, a payment) counts even after the period ends, so recent periods keep growing.
+
+| Counter | Definition |
+| --- | --- |
+| `conversations` | Conversations started in the period. |
+| `answered` | ...with at least one outgoing message from the agent (`direction = 'out'`, `sender = 'agent'`). |
+| `handedOff` | ...whose status is `human` now, **or** in which a staff member wrote at least once (`sender = 'staff'`), even if the agent took it back. It is not a subset of `answered`: a person may answer first. |
+| `customRequests` | Custom order requests (`order_requests`, any status) linked to those conversations; counts requests, not conversations. |
+| `quotesApproved` | ...of which approved (they became orders with `source = 'quote'`). |
+| `orders` | Orders with `conversation_id` of those conversations (the agent's orders and approved quotes), **excluding test orders and cancelled orders**. Storefront orders are never attributed. |
+| `paidOrders` | ...with `paid_at` set. |
+| `revenueCents` / `refundedCents` | Sum of `total_cents - refunded_cents` / of `refunded_cents` of the paid orders. |
+| `aiReplies` | Outgoing messages from the agent sent **in the period** (whenever the conversation started), per the channel's agent. |
+
+It runs as one SQL statement inside the tenant transaction (row-level security applies), aggregating with `FILTER`. An order loses its attribution when its conversation is deleted (`conversation_id` is set to null, e.g. by an LGPD erasure).
+
 ### Public storefront (no authentication, rate limited)
 
 `GET /public/resolve` (host/slug -> store), `GET /public/stores/:slug` (profile), `GET /public/stores/:slug/products[/:id]`
@@ -573,6 +593,16 @@ Next to the buyer e-mails, a store can send **WhatsApp messages to its buyers**:
 - Fire and forget like the e-mails: a failure is logged without the number or the text and never fails the request.
 - The sending lives in `MessagingModule` (channels, the Evolution gateway, the instances' credentials, `BUYER_WHATSAPP`), imported by the assistant, orders, payments and storefront modules, so notifying a buyer needs no module cycle.
 
+#### Payment reminders
+
+A fourth opt-in switch, `notifyBuyersWhatsappOnUnpaid` (`false` by default), makes the API remind the buyer of an order that is still waiting for its payment. A job in the payments module (`RemindUnpaidOrders`, started and stopped with the application) looks for due reminders every `PAYMENT_REMINDER_INTERVAL_SECONDS`.
+
+- **Who**: orders that are `pending_payment`, not test orders (`is_test`), at most 72 hours old, whose store has the switch on, whose customer has a phone `toWhatsappNumber` can read (and is not erased), and whose latest payment (not canceled) has a `checkout_url`. The message (`payment-reminder-template.ts`) carries the reference, store, total and that link.
+- **When** (constants exported by `payment-reminders.ts`): reminder 1 two hours after the order was created, reminder 2 after 24 hours (shorter and more direct). Only the latest due reminder is sent (an order that was never reminded and is already a day old gets just the second), the second keeps at least 6 hours from the first, and it is not sent when the first found the link expired. At most **20 reminders per run and process** are sent, so a backlog (an outage, a store that just turned the switch on) never floods a number or the channel; the rest waits for the next run. The scan looks at the 500 newest eligible orders.
+- **Once per order and reminder**: the ledger (`kind = payment_reminder_whatsapp`, subject = the order id, event = `reminder_1` / `reminder_2`) is claimed with insert-on-conflict in the transaction that re-reads the order, so several API replicas never send the same reminder twice. Outcomes: `sent`, `failed`, `skipped_paid` (the order is no longer pending when re-read), `skipped_expired` (`payments.expires_at` is in the past), `skipped_no_phone`, `skipped_no_channel`; none is retried. A store with the switch off leaves no ledger row. Migration `0012_payment_reminder_events.sql` lets the ledger accept the two events.
+- **Settings**: `PAYMENT_REMINDERS_ENABLED` (default `true`; `false` stops the job in this process) and `PAYMENT_REMINDER_INTERVAL_SECONDS` (default 600, 60-3600). The job does not run without `EVOLUTION_API_URL` and `EVOLUTION_API_KEY`. It reads orders and stores across tenants in the system scope, then handles each order inside its own tenant's transaction.
+- **Abandoned carts are deliberately not reminded about**: a cart lives in the buyer's browser and nothing about it reaches the server, so there is nobody to write to until an order exists.
+
 ### WhatsApp agents
 
 Channels run on an Evolution API deployment (Baileys or the official Cloud API); the API creates the instance and
@@ -595,7 +625,16 @@ enabled tools (`search_catalog`, `quote_cart`, `create_order`, `get_order_status
   at most; a photo the gateway cannot deliver goes as a link). Replies are converted to
   WhatsApp formatting (Markdown bullets, bold and headings).
 - Orders from the catalog go through the same checkout as the web store. Items outside the catalog become **order
-  requests**; staff price and approve them (`POST /order-requests/:id/approve`), which creates the real order.
+  requests**; staff price and approve them (`POST /order-requests/:id/approve`), which creates the real order (`orders.source`
+  `quote`, with `orders.conversation_id`; orders the agent creates carry `source` `agent` and the conversation too). With
+  `notifyCustomer` (default `true`) the customer then gets the quote on WhatsApp in the same conversation (`WhatsappQuoteNotifier`:
+  items, total and a Pagar.me payment link when the store has one; the response's `customerNotification` is `sent`, `no_channel`,
+  `failed` or `skipped`, and a failure never undoes the order). The message is stored as an agent message so the agent has it in
+  context when the customer answers.
+- **Hand-off alerts.** When the agent calls `handoff_to_human` (optional `summary`: what the customer wants and what was
+  already settled), `HandoffAlerter` e-mails owners and admins the reason, the summary and the last six messages, and, when the
+  store has `handoffAlertPhone`, sends the same by WhatsApp through the store's channel. It runs after the turn's transaction commits
+  and never breaks the turn.
 - A person answering (`POST /conversations/:id/messages`) takes the conversation over; `PATCH /conversations/:id`
   hands it back. Limits: 30 agent replies per conversation per hour, then it is handed to a person.
 - Replies are produced asynchronously by a **durable Postgres queue** (`ai_jobs`). The inbound webhook stores
