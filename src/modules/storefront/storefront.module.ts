@@ -156,6 +156,6 @@ const logger = new Logger('Notifications');
       useFactory: (runner: Runner, orders: OrderRepository, access: OrderAccessRepository, audit: AuditLogger) => new CreateOrderShareLink(runner, orders, access, audit),
     },
   ],
-  exports: [StorefrontCheckout, STORE_CATALOG_REPOSITORY, ListStoreProducts],
+  exports: [StorefrontCheckout, STORE_CATALOG_REPOSITORY, ListStoreProducts, OrderAccess],
 })
 export class StorefrontModule {}

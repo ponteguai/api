@@ -43,6 +43,7 @@ export function buildPublicOpenApi(serverUrl: string | null): Json {
       { name: 'Catalog', description: 'Published products and prices' },
       { name: 'Cart and checkout', description: 'Quote a cart and place an order' },
       { name: 'Orders', description: 'Follow an order with the token returned at checkout' },
+      { name: 'Reviews', description: 'The buyer rates an order after it was delivered' },
     ],
     paths: {
       '/v1/public/resolve': {
@@ -214,9 +215,60 @@ export function buildPublicOpenApi(serverUrl: string | null): Json {
           },
         },
       },
+      '/v1/public/orders/{token}/review': {
+        get: {
+          operationId: 'getOrderReview',
+          tags: ['Reviews'],
+          summary: 'The review page of an order, from its tracking token',
+          description: 'Who the buyer rates, whether the order can be rated yet (`canReview`: something was delivered) and what they already said. Use it on the tracking page. Never cached.',
+          parameters: [tokenParameter],
+          responses: { '200': { description: 'The review form', content: json(ref('ReviewForm')) }, '404': errorResponse('Unknown token'), '429': errorResponse('Too many requests') },
+        },
+        post: {
+          operationId: 'rateOrder',
+          tags: ['Reviews'],
+          summary: 'Rate an order, from its tracking token',
+          description: 'One review per order: rating again replaces what the buyer said. Only after the order was delivered. Returns the updated form.',
+          parameters: [tokenParameter],
+          requestBody: { required: true, content: json(ref('ReviewRequest')) },
+          responses: {
+            '200': { description: 'Saved', content: json(ref('ReviewForm')) },
+            '400': errorResponse('The rating is not a whole number from 1 to 5, or the comment is too long'),
+            '404': errorResponse('Unknown token'),
+            '422': errorResponse('The order has not been delivered yet'),
+            '429': errorResponse('Too many requests'),
+          },
+        },
+      },
+      '/v1/public/reviews/{code}': {
+        get: {
+          operationId: 'getReviewByCode',
+          tags: ['Reviews'],
+          summary: 'The review page behind a review link',
+          description: 'The store sends buyers a link to `<store address>/avaliar/<code>` by e-mail and WhatsApp after delivery. Build that page: it needs no order token. Never cached.',
+          parameters: [{ $ref: '#/components/parameters/reviewCode' }],
+          responses: { '200': { description: 'The review form', content: json(ref('ReviewForm')) }, '404': errorResponse('Unknown or tampered code'), '429': errorResponse('Too many requests') },
+        },
+        post: {
+          operationId: 'rateByCode',
+          tags: ['Reviews'],
+          summary: 'Rate an order from a review link',
+          description: 'Same as `rateOrder`, for the code of a review link.',
+          parameters: [{ $ref: '#/components/parameters/reviewCode' }],
+          requestBody: { required: true, content: json(ref('ReviewRequest')) },
+          responses: {
+            '200': { description: 'Saved', content: json(ref('ReviewForm')) },
+            '400': errorResponse('The rating is not a whole number from 1 to 5, or the comment is too long'),
+            '404': errorResponse('Unknown or tampered code'),
+            '422': errorResponse('The order has not been delivered yet'),
+            '429': errorResponse('Too many requests'),
+          },
+        },
+      },
     },
     components: {
       parameters: {
+        reviewCode: { name: 'code', in: 'path', required: true, description: 'The code of a review link: the order id, a dot and a signature', schema: { type: 'string', maxLength: 80 } },
         slug: { name: 'slug', in: 'path', required: true, description: 'The store slug', schema: { type: 'string', pattern: '^[a-z0-9][a-z0-9-]{1,38}[a-z0-9]$' } },
         token: { name: 'token', in: 'path', required: true, description: 'Order access token returned by checkout (43 URL-safe characters)', schema: { type: 'string', minLength: 43, maxLength: 43 } },
       },
@@ -247,9 +299,26 @@ export function buildPublicOpenApi(serverUrl: string | null): Json {
             externalFrontendUrl: EXTERNAL_FRONTEND,
           },
         },
+        PublicBanner: {
+          type: 'object',
+          description: 'A home-page banner. Draw `imageUrl` (wide screens) or `mobileImageUrl` (phones, when not null) as a cover image. With a `title`, draw the text and the button over it (`tone` says whether the picture is dark or light, `position` the side for the text); without text the picture already carries it and the whole banner is the link, named by `alt`. A banner with a `link` and no `ctaLabel` is a link as a whole.',
+          required: ['id', 'imageUrl', 'mobileImageUrl', 'alt', 'title', 'text', 'ctaLabel', 'link', 'tone', 'position'],
+          properties: {
+            id: { type: 'string' },
+            imageUrl: { type: 'string', format: 'uri', description: 'About 1920 px wide' },
+            mobileImageUrl: { type: ['string', 'null'], format: 'uri', description: 'About 4:5; null: use imageUrl' },
+            alt: { type: 'string' },
+            title: { type: ['string', 'null'] },
+            text: { type: ['string', 'null'] },
+            ctaLabel: { type: ['string', 'null'], description: 'Button label; only with a link' },
+            link: { type: ['string', 'null'], description: 'An https address (open in a new tab) or an internal page of the store, a path such as `/perfumes`. Null: not clickable' },
+            tone: { type: 'string', enum: ['dark', 'light'], description: 'dark: light text over a dark picture; light: dark text over a light picture' },
+            position: { type: 'string', enum: ['left', 'right'], description: 'The side the text sits on, on wide screens' },
+          },
+        },
         StoreProfile: {
           type: 'object',
-          required: ['slug', 'name', 'description', 'logoUrl', 'primaryColor', 'contactEmail', 'contactPhone', 'customDomain', 'redirectToSlug', 'externalFrontendUrl', 'theme', 'testMode', 'onlinePayments'],
+          required: ['slug', 'name', 'description', 'logoUrl', 'primaryColor', 'contactEmail', 'contactPhone', 'customDomain', 'redirectToSlug', 'externalFrontendUrl', 'theme', 'banners', 'testMode', 'onlinePayments'],
           properties: {
             slug: { type: 'string' },
             name: { type: 'string' },
@@ -262,6 +331,11 @@ export function buildPublicOpenApi(serverUrl: string | null): Json {
             redirectToSlug: { type: ['string', 'null'] },
             externalFrontendUrl: EXTERNAL_FRONTEND,
             theme: { oneOf: [ref('StoreTheme'), { type: 'null' }], description: 'The design chosen by the owner; null means use the default look' },
+            banners: {
+              type: 'array',
+              items: ref('PublicBanner'),
+              description: 'Banners of the home page, in display order: only those switched on and inside their schedule right now (usually zero to six). Show them before the products, e.g. as a carousel. Cached answers can lag a schedule change by the cache lifetime.',
+            },
             testMode: { type: 'boolean', description: 'The store\'s payment gateway uses a sandbox key: every order placed now is a TEST order and no real payment happens. Show a visible "test mode" notice (e.g. a banner and on the checkout button).' },
             onlinePayments: { type: 'boolean', description: 'The store has a payment gateway: label the checkout button "Pagar" and send the buyer to the payment link. False: label it "Fazer pedido"; after checkout say the order is under review and the store will get in touch to arrange the payment.' },
           },
@@ -429,6 +503,35 @@ export function buildPublicOpenApi(serverUrl: string | null): Json {
           properties: {
             acceptedMethods: { type: 'array', items: { type: 'string', enum: ['credit_card', 'pix', 'boleto'] } },
             maxInstallments: { type: 'integer', minimum: 1, maximum: 12 },
+          },
+        },
+        ReviewRequest: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['rating'],
+          properties: {
+            rating: { type: 'integer', minimum: 1, maximum: 5, description: 'Stars, 1 (poor) to 5 (excellent)' },
+            comment: { type: ['string', 'null'], maxLength: 1000, description: 'Optional, plain text; blank means no comment' },
+          },
+        },
+        ReviewForm: {
+          type: 'object',
+          required: ['store', 'reference', 'canReview', 'review'],
+          description: 'What the buyer sees on the review page. Render `canReview: false` as "you can rate after the delivery"; with `review` set, show what they said and offer to change it.',
+          properties: {
+            store: { type: 'object', required: ['name', 'slug'], properties: { name: { type: 'string' }, slug: { type: 'string' } } },
+            reference: { type: 'string', description: 'Short order reference shown to the buyer' },
+            canReview: { type: 'boolean', description: 'False until something was delivered (and always for cancelled orders)' },
+            review: {
+              oneOf: [
+                {
+                  type: 'object',
+                  required: ['rating', 'comment', 'updatedAt'],
+                  properties: { rating: { type: 'integer', minimum: 1, maximum: 5 }, comment: { type: ['string', 'null'] }, updatedAt: { type: 'string', format: 'date-time' } },
+                },
+                { type: 'null' },
+              ],
+            },
           },
         },
         PublicOrder: {

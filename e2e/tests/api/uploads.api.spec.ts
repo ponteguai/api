@@ -51,6 +51,51 @@ test.describe('image uploads (local storage adapter)', () => {
     expect(profile.logoUrl).toBe(ticket.publicUrl);
   });
 
+  test('home banners use uploaded pictures, and the public profile shows only the visible ones', async ({ provision }) => {
+    const shop = await provision();
+    const wide = await uploadImage(shop.api, shop.store.id, PNG, { purpose: 'banner' });
+    const phone = await uploadImage(shop.api, shop.store.id, solidPng(8, 8, [0, 120, 200]), { purpose: 'banner' });
+    const hour = 60 * 60 * 1000;
+    const iso = (offsetMs: number) => new Date(Date.now() + offsetMs).toISOString();
+
+    const saved = await shop.api.patch<{ banners: { id: string; imageUrl: string }[] }>(`/stores/${shop.store.id}`, {
+      banners: [
+        { imageUrl: wide.publicUrl, mobileImageUrl: phone.publicUrl, alt: 'Coleção', title: 'Nova coleção', ctaLabel: 'Ver', link: '/perfumes' },
+        { imageUrl: wide.publicUrl, alt: 'Atacado', link: 'https://wa.me/5545999990000' },
+        { imageUrl: wide.publicUrl, alt: 'Ainda não', startsAt: iso(hour) },
+        { imageUrl: wide.publicUrl, alt: 'Já passou', endsAt: iso(-hour) },
+        { imageUrl: wide.publicUrl, alt: 'Desligado', active: false },
+      ],
+    });
+    expect(saved.banners).toHaveLength(5);
+
+    const profile = await new ApiClient(shop.api.baseUrl).get<{ banners: Record<string, unknown>[] }>(`/public/stores/${shop.slug}`, { anonymous: true });
+    expect(profile.banners.map((banner) => banner.alt)).toEqual(['Coleção', 'Atacado']);
+    expect(profile.banners[0]).toMatchObject({ imageUrl: wide.publicUrl, mobileImageUrl: phone.publicUrl, title: 'Nova coleção', ctaLabel: 'Ver', link: '/perfumes', tone: 'dark', position: 'right' });
+    expect(profile.banners[1]).toMatchObject({ mobileImageUrl: null, title: null, link: 'https://wa.me/5545999990000' });
+    expect(profile.banners[0]).not.toHaveProperty('startsAt');
+    expect(profile.banners[0]).not.toHaveProperty('active');
+
+    // The owner still reads all of them, with the schedule; an empty list removes every banner
+    const owner = await shop.api.get<{ banners: unknown[] }>(`/stores/${shop.store.id}`);
+    expect(owner.banners).toHaveLength(5);
+    await shop.api.patch(`/stores/${shop.store.id}`, { banners: [] });
+    expect((await new ApiClient(shop.api.baseUrl).get<{ banners: unknown[] }>(`/public/stores/${shop.slug}`, { anonymous: true })).banners).toEqual([]);
+  });
+
+  test('refuses banners with an unsafe link, a button without a link, a picture that was never uploaded or too many', async ({ provision }) => {
+    const shop = await provision();
+    const picture = 'https://cdn.example.com/a.jpg';
+    const save = (banners: unknown[]) => shop.api.patch(`/stores/${shop.store.id}`, { banners });
+    await expect(save([{ imageUrl: picture, alt: 'x', link: 'javascript:alert(1)' }])).rejects.toMatchObject({ status: 400 });
+    await expect(save([{ imageUrl: picture, alt: 'x', link: '//evil.example.com' }])).rejects.toMatchObject({ status: 400 });
+    await expect(save([{ imageUrl: picture, alt: 'x', ctaLabel: 'Ver' }])).rejects.toMatchObject({ status: 400 });
+    await expect(save([{ imageUrl: picture, alt: 'x', startsAt: '2026-12-26T00:00:00Z', endsAt: '2026-12-25T00:00:00Z' }])).rejects.toMatchObject({ status: 400 });
+    await expect(save(Array.from({ length: 7 }, () => ({ imageUrl: picture, alt: 'x' })))).rejects.toMatchObject({ status: 400 });
+    const ticket = await requestUploadTicket(shop.api, shop.store.id, { contentType: 'image/png', sizeBytes: PNG.length, purpose: 'banner' });
+    await expect(save([{ imageUrl: ticket.publicUrl, alt: 'x' }])).rejects.toMatchObject({ status: 400 });
+  });
+
   test('refuses types outside the allowlist, oversized files and unknown purposes', async ({ provision }) => {
     const shop = await provision();
     for (const contentType of ['image/svg+xml', 'image/gif', 'text/html', 'application/pdf']) {

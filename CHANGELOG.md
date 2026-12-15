@@ -3,6 +3,30 @@
 All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [SemVer](https://semver.org/).
 
+## [0.7.0] - 2026-12-14
+
+Deploy: one additive migration runs before this version starts (automatically through `deploy.yml`): `0014_order_reviews.sql` (the `order_reviews` table with row level security, two `stores` switches and the notification ledger's new kinds, events and outcomes). Existing stores keep working: the e-mail request is on by default, the WhatsApp one is off. Dashboard 0.6.0 has the reviews page and the switches; storefront 0.4.0 and Casa del Raro 0.11.0 have the rating page.
+
+### Added
+
+- **Order reviews.** After delivery the buyer rates the order from 1 to 5 stars with an optional comment (up to 1000 characters) and can change it later. An order can be rated once it has a delivered shipment or is completed, never when it is cancelled (`422` before that). Public: `GET`/`POST /v1/public/orders/{token}/review` (from the tracking page) and `GET`/`POST /v1/public/reviews/{code}` (from the link in the request message; the code is a signed, per-order value that only allows rating that order). Admin: `GET /v1/reviews` (filters `storeId`, `orderId`, `rating`; paginated) and `GET /v1/reviews/summary` (average and count per star). Reviews are private to the store: there is no public list.
+- **Review requests.** A job (`REVIEW_REQUEST_INTERVAL_SECONDS`, default 900) asks for the review a day after delivery and reminds once about 4 days after delivery (at least 2 days after the request), up to 14 days after delivery and 20 sends per run. Two store switches: `notifyBuyersReviewEmail` (default on) and `notifyBuyersReviewWhatsapp` (default off, needs a connected channel and a usable phone). It never asks about test, cancelled or erased orders or orders already rated, and sends once per order, event and channel through the notification ledger (kinds `review_request` and `review_request_whatsapp`, events `review_request` and `review_reminder`, new outcomes `skipped_no_link` and `skipped_reviewed`), safe with several replicas. The link points to the store's external front-end, its active custom domain, or `https://<PLATFORM_DOMAIN>/<slug>`, in that order.
+- **LGPD.** The customer data export includes the review; erasing a customer removes the comment and keeps the stars. Deleting a company removes its reviews.
+
+### Changed
+
+- **Changing plan during a trial ends the trial.** The trial belongs to the plan it started on. When the billing portal moves a `trialing` subscription to another price, the webhook ends the trial at once (`BillingGateway.endTrial`: Stripe `trial_end: now`, no proration), so the new price is charged from that moment and a trial of a cheap plan cannot run a bigger one for free.
+
+## [0.6.0] - 2026-12-14
+
+Deploy: one additive migration runs before this version starts (automatically through `deploy.yml`): `0013_store_banners.sql` (a `banners` column on `stores`, default `[]`). Nothing else changes for existing stores. Dashboard 0.5.0 has the editor; storefront 0.3.0 and the public MCP 0.5.0 read the new field.
+
+### Added
+
+- **Home banners per store.** A store keeps an ordered list of at most 6 banners for its home page: `banners` on the store (`GET`/`PATCH /v1/stores/{id}`; send the complete list to change it, `[]` removes them all). Each banner has a wide picture (`imageUrl`) and an optional phone picture (`mobileImageUrl`), a required description (`alt`), optional `title`, `text` and button label (`ctaLabel`), an optional `link`, a `tone` (`dark`/`light`) and a text `position` (`left`/`right`), an `active` switch and an optional schedule (`startsAt`, inclusive, and `endsAt`, exclusive). The link is optional and is either an https address or an **internal page of the store** (a path such as `/perfumes`); `javascript:`, `//host`, `http:` and credentials are refused, and a button label needs a link. Pictures are https URLs or images uploaded with the existing `banner` purpose (tenant ownership and the upload are checked, like the logo). There is no per-plan limit.
+- **The public profile shows the visible ones.** `GET /v1/public/stores/{slug}` has `banners`: only the banners that are switched on and inside their schedule right now, in the owner's order, without the switch and the schedule. The profile is cached for a short time, so a schedule change shows up within that time.
+- The storage sweep keeps pictures that banners use. The audit log records that `banners` changed (the content is redacted, like other non-scalar fields). The MCP tool `update_store_settings` takes `banners`, and `get_store` returns them.
+
 ## [0.5.1] - 2026-12-14
 
 ### Fixed

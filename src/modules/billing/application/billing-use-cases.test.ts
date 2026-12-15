@@ -52,6 +52,7 @@ class World {
   invoiceItems: Parameters<BillingGateway['addInvoiceItem']>[0][] = [];
   settlements: Parameters<BillingGateway['createSettlementInvoice']>[0][] = [];
   cancelled: string[] = [];
+  trialsEnded: string[] = [];
   customersCreated = 0;
   checkouts: Parameters<BillingGateway['createCheckoutSession']>[0][] = [];
   invoicesFinalized = new Set<string>();
@@ -83,6 +84,12 @@ class World {
       if (!view) throw new Error(`unknown subscription ${id}`);
       this.cancelled.push(id);
       this.stripe.set(id, { ...view, status: 'canceled', endedAt: this.now, cancelAtPeriodEnd: false });
+    },
+    endTrial: async (id) => {
+      const view = this.stripe.get(id);
+      if (!view) throw new Error(`unknown subscription ${id}`);
+      this.trialsEnded.push(id);
+      this.stripe.set(id, { ...view, status: 'active' });
     },
     addInvoiceItem: async (input) => {
       if (this.invoicesFinalized.has(input.invoiceId)) throw new InvoiceNotEditableError();
@@ -518,6 +525,29 @@ describe('subscription sync', () => {
       [linked.stripeSubscriptionId, linked.planKey, linked.stripePriceId, linked.status, linked.startedAt?.toISOString()],
       ['sub_1', 'pro', 'price_pro', 'trialing', '2026-05-15T12:00:00.000Z'],
     );
+  });
+
+  it('ends the trial when the tenant switches plan, so a cheap trial cannot run a bigger plan for free', async () => {
+    const view = world.subscribeToPro({ status: 'trialing' });
+    world.stripe.set('sub_1', { ...view, priceId: 'price_scale' });
+
+    assert.deepEqual(await world.send(subscriptionEvent('customer.subscription.updated')), { handled: true });
+    assert.deepEqual(world.trialsEnded, ['sub_1']);
+    assert.deepEqual([world.subscription!.planKey, world.subscription!.stripePriceId, world.subscription!.status], ['scale', 'price_scale', 'active']);
+    assert.ok(world.logs.some((message) => /trial of sub_1 ended early/.test(message)));
+  });
+
+  it('leaves a trial alone while the plan is the same, and never touches a subscription that already pays', async () => {
+    world.subscribeToPro({ status: 'trialing' });
+    await world.send(subscriptionEvent('customer.subscription.updated'));
+    assert.deepEqual(world.trialsEnded, []);
+
+    const paying = new World();
+    const active = paying.subscribeToPro();
+    paying.stripe.set('sub_1', { ...active, priceId: 'price_scale' });
+    await paying.send(subscriptionEvent('customer.subscription.updated'));
+    assert.deepEqual(paying.trialsEnded, []);
+    assert.equal(paying.subscription!.planKey, 'scale');
   });
 
   it('follows a cancellation scheduled for the end of the period', async () => {

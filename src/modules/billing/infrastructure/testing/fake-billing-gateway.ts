@@ -20,6 +20,7 @@ export class FakeBillingGateway {
       throw new Error('not used');
     },
     cancelSubscription: async () => undefined,
+    endTrial: async () => undefined,
     addInvoiceItem: async () => ({ id: 'ii' }),
     createSettlementInvoice: async () => ({ invoiceId: 'in' }),
     createProduct: async ({ idempotencyKey }) => {

@@ -19,6 +19,7 @@ import { AUDIT_ACTIONS, createdFields, deletedFields, fieldChanges } from '../..
 import type { StoreRepository } from '../../tenancy/application/ports';
 import { normalizeSlug } from '../../tenancy/domain/slug';
 import { tryParseStoreTheme, type StoreTheme } from '../../design/domain/theme';
+import { visibleBanners, type PublicBanner } from '../../tenancy/domain/store-banners';
 import {
   assertHasContact,
   hashOrderAccessToken,
@@ -101,6 +102,8 @@ export interface PublicStoreProfile {
   externalFrontendUrl: string | null;
   /** Custom design chosen by the owner (null: the storefront uses its default look). */
   theme: StoreTheme | null;
+  /** Banners of the home page, in order: only the ones switched on and inside their schedule right now (often none). */
+  banners: PublicBanner[];
   /** The store's payment gateway uses a sandbox key: orders are test orders and no real payment happens. Storefronts should say so. */
   testMode: boolean;
   /**
@@ -115,6 +118,7 @@ export class GetPublicStore {
   constructor(
     private readonly runner: TenantTransactionRunner,
     private readonly directory: StorefrontDirectory,
+    private readonly now: () => Date = () => new Date(),
   ) {}
 
   async execute(slugInput: unknown): Promise<PublicStoreProfile> {
@@ -139,6 +143,7 @@ export class GetPublicStore {
       redirectToSlug: store.matchedSlug === store.slug ? null : store.slug,
       externalFrontendUrl: store.settings.externalFrontendUrl,
       theme: tryParseStoreTheme(store.theme),
+      banners: visibleBanners(store.settings.banners, this.now()),
       testMode: store.paymentsMode === 'test',
       onlinePayments: store.paymentsMode === 'test' || store.paymentsMode === 'live',
     };

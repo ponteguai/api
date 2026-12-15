@@ -325,3 +325,33 @@ export function renderRefundSucceeded(input: RefundEmailInput): RenderedEmail {
           text: [input.test ? TEST_ORDER_NOTICE : '', greeting, intro, timing, store.text, outro].filter(Boolean).join('\n'),
   };
 }
+
+export interface ReviewRequestEmailInput {
+  storeName: string;
+  reference: string;
+  buyerName: string | null;
+  /** The page where the buyer rates the order. */
+  reviewUrl: string;
+  /** The second message: a short nudge for a buyer who has not answered the first. */
+  reminder: boolean;
+  contactEmail: string | null;
+  /** Test order: `[TESTE] ` subject prefix and a notice at the top of the body. */
+  test?: boolean;
+}
+
+/** Buyer e-mail asking how the delivery went, with one button to the rating page. Every dynamic value is escaped. */
+export function renderReviewRequest(input: ReviewRequestEmailInput): RenderedEmail {
+  const greeting = input.buyerName ? `Olá, ${input.buyerName}!` : 'Olá!';
+  const intro = input.reminder
+    ? `Ainda dá tempo de contar como foi o seu pedido ${input.reference} na ${input.storeName}. Leva menos de um minuto.`
+    : `Seu pedido ${input.reference} na ${input.storeName} foi entregue. Como foi a sua experiência? Leva menos de um minuto.`;
+  const url = safeUrl(input.reviewUrl);
+  const label = 'Avaliar o pedido';
+  const outro = input.contactEmail ? `Se algo não saiu como esperado, responda este e-mail ou escreva para ${input.contactEmail}.` : 'Se algo não saiu como esperado, responda este e-mail.';
+  const title = `Como foi o seu pedido ${input.reference}?`;
+  return {
+    subject: subjectFor(input.reminder ? `Lembrete: avalie o pedido ${input.reference} - ${input.storeName}` : `Como foi o seu pedido ${input.reference}? - ${input.storeName}`, input.test),
+    html: layout(title, `<p>${escapeHtml(greeting)}</p><p>${escapeHtml(intro)}</p>${url ? button(url, label) : ''}<p style="color:#52606d;font-size:14px">${escapeHtml(outro)}</p>`, input.test),
+    text: [input.test ? TEST_ORDER_NOTICE : '', greeting, intro, url ? `${label}: ${url}` : '', outro].filter(Boolean).join('\n'),
+  };
+}

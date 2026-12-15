@@ -165,6 +165,11 @@ export class StripeBillingGateway implements BillingGateway {
     await call(() => this.stripe.subscriptions.cancel(id, { invoice_now: false, prorate: false }, { idempotencyKey: `cancel:${id}` }));
   }
 
+  async endTrial(id: string): Promise<void> {
+    // No idempotency key: a later trial-less change must not replay this answer, and a repeat finds the trial already over
+    await call(() => this.stripe.subscriptions.update(id, { trial_end: 'now', proration_behavior: 'none' }));
+  }
+
   async addInvoiceItem(input: {
     tenantId: string;
     customerId: string;

@@ -9,6 +9,7 @@ import { PublicThemePreviewController } from '../../design/infrastructure/design
 import { PostalCodesController } from '../../postal-codes/infrastructure/postal-codes.controller';
 import { buildPublicOpenApi } from './public-openapi';
 import { PublicStorefrontApiController } from './storefront.controllers';
+import { PublicReviewsController } from '../../reviews/infrastructure/reviews.controllers';
 
 type Spec = {
   paths: Record<string, Record<string, { parameters?: { name: string; in: string; $ref?: string }[] }>>;
@@ -36,6 +37,7 @@ describe('public OpenAPI document', () => {
   it('documents every public route, and nothing that does not exist', () => {
     const implemented = [
       ...routesOf(PublicStorefrontApiController),
+      ...routesOf(PublicReviewsController),
       ...routesOf(PublicStorefrontController),
       ...routesOf(PublicThemePreviewController),
       ...routesOf(PostalCodesController),

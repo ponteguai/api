@@ -1,7 +1,8 @@
 // Typed mirror of the SQL migrations (the migrations are the source of truth for constraints, RLS and FKs).
-import { bigint, boolean, date, integer, jsonb, numeric, pgTable, text, timestamp, uuid } from 'drizzle-orm/pg-core';
+import { bigint, boolean, date, integer, jsonb, numeric, pgTable, smallint, text, timestamp, uuid } from 'drizzle-orm/pg-core';
 import type { PlanLimits } from '../../../modules/billing/domain/plans';
 import type { ShippingAddress } from '../../../modules/orders/domain/shipping-address';
+import type { StoreBanner } from '../../../modules/tenancy/domain/store-banners';
 
 const cents = (name: string) => bigint(name, { mode: 'number' });
 const createdAt = () => timestamp('created_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow();
@@ -41,6 +42,9 @@ export const stores = pgTable('stores', {
   notifyBuyersWhatsappOnRefund: boolean('notify_buyers_whatsapp_on_refund').notNull().default(false),
   notifyBuyersWhatsappOnUnpaid: boolean('notify_buyers_whatsapp_on_unpaid').notNull().default(false),
   handoffAlertPhone: text('handoff_alert_phone'),
+  notifyBuyersReviewEmail: boolean('notify_buyers_review_email').notNull().default(true),
+  notifyBuyersReviewWhatsapp: boolean('notify_buyers_review_whatsapp').notNull().default(false),
+  banners: jsonb('banners').$type<StoreBanner[]>().notNull().default([]),
   theme: jsonb('theme').$type<unknown>(),
   createdAt: createdAt(),
 });
@@ -451,6 +455,18 @@ export const notificationLedger = pgTable('notification_ledger', {
   subjectId: uuid('subject_id').notNull(),
   event: text('event').notNull(),
   outcome: text('outcome').notNull().default('pending'),
+  createdAt: createdAt(),
+  updatedAt: updatedAt(),
+});
+
+// What a buyer said about a delivered order: one per order. Constraints and RLS live in the migration.
+export const orderReviews = pgTable('order_reviews', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull(),
+  storeId: uuid('store_id').notNull(),
+  orderId: uuid('order_id').notNull(),
+  rating: smallint('rating').notNull(),
+  comment: text('comment'),
   createdAt: createdAt(),
   updatedAt: updatedAt(),
 });

@@ -134,6 +134,9 @@ const schema = z
     // WhatsApp reminders to buyers of unpaid orders (only for stores that turned them on, and only when WhatsApp is configured):
     // the job looks for due reminders every PAYMENT_REMINDER_INTERVAL_SECONDS. It always runs; each store opts in with notifyBuyersWhatsappOnUnpaid.
     PAYMENT_REMINDER_INTERVAL_SECONDS: z.coerce.number().int().min(60).max(3_600).default(600),
+    // Review requests to buyers after delivery (by e-mail and WhatsApp, only for stores that turned them on): the job looks for
+    // due requests every REVIEW_REQUEST_INTERVAL_SECONDS. It always runs; each store opts in per channel.
+    REVIEW_REQUEST_INTERVAL_SECONDS: z.coerce.number().int().min(60).max(3_600).default(900),
     // Transactional e-mail. Providers are tried in EMAIL_PROVIDERS order (default: brevo, mailjet, resend, sendpulse, smtp);
     // those without credentials are skipped.
     EMAIL_FROM: z.string().email().optional(),

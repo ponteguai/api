@@ -424,10 +424,17 @@ export class HandleStripeWebhook {
   }
 
   private async sync(stored: Subscription, subscriptionId: string, now: Date): Promise<SyncResult> {
-    const view = await this.gateway.getSubscription(subscriptionId);
+    let view = await this.gateway.getSubscription(subscriptionId);
     if (view.customerId !== stored.stripeCustomerId) return { reason: 'customer_mismatch' };
 
     const adopting = stored.stripeSubscriptionId !== view.id;
+    // The trial belongs to the plan it was started on: switching plans (billing portal) ends it, so a trial of a cheap plan
+    // cannot be used to run a bigger one for free. Stripe then charges the new price now and sends the updated subscription again.
+    if (!adopting && view.status === 'trialing' && stored.stripePriceId && view.priceId && stored.stripePriceId !== view.priceId) {
+      await this.gateway.endTrial(view.id);
+      this.log(`Billing: the trial of ${view.id} ended early because the plan changed (${stored.stripePriceId} -> ${view.priceId})`);
+      view = await this.gateway.getSubscription(subscriptionId);
+    }
     const ended = view.status === 'canceled' || view.status === 'incomplete_expired';
     // A late event about an older, ended subscription must not overwrite the current one
     if (adopting && stored.stripeSubscriptionId && ended) return { reason: 'stale_subscription' };

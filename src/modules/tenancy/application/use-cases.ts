@@ -8,6 +8,7 @@ import { AUDIT_ACTIONS, changedFields, fieldChanges } from '../../audit/domain/a
 import { NO_AUDIT, type AuditLogger } from '../../audit/application/audit';
 import { normalizeSlug } from '../domain/slug';
 import { applyStoreSettings, type StoreSettingsInput } from '../domain/store-settings';
+import { bannerImageUrls } from '../domain/store-banners';
 import { newStore, type Store } from '../domain/tenancy';
 import type { PaymentsMode } from '../../payments/domain/gateway-credentials';
 import type { StoreRepository } from './ports';
@@ -15,7 +16,7 @@ import type { StoreRepository } from './ports';
 /** A store as the dashboard sees it: its settings plus the mode of its payment gateway credentials. */
 export type StoreView = Store & { paymentsMode: PaymentsMode };
 
-const STORE_FIELDS = ['name', 'slug', 'status', 'description', 'logoUrl', 'primaryColor', 'contactEmail', 'contactPhone', 'externalFrontendUrl', 'allowedOrigins', 'notifyBuyersOnShipment', 'notifyBuyersOnRefund', 'notifyBuyersWhatsappOnOrder', 'notifyBuyersWhatsappOnShipment', 'notifyBuyersWhatsappOnRefund', 'notifyBuyersWhatsappOnUnpaid', 'handoffAlertPhone'] as const;
+const STORE_FIELDS = ['name', 'slug', 'status', 'description', 'logoUrl', 'primaryColor', 'contactEmail', 'contactPhone', 'externalFrontendUrl', 'allowedOrigins', 'notifyBuyersOnShipment', 'notifyBuyersOnRefund', 'notifyBuyersWhatsappOnOrder', 'notifyBuyersWhatsappOnShipment', 'notifyBuyersWhatsappOnRefund', 'notifyBuyersWhatsappOnUnpaid', 'notifyBuyersReviewEmail', 'notifyBuyersReviewWhatsapp', 'handoffAlertPhone', 'banners'] as const;
 
 export class CreateStore {
   constructor(
@@ -64,12 +65,14 @@ export class UpdateStore {
     }
     const options = { isOwnUrl: (url: string) => this.images.owns(url) };
 
-    if (typeof input.logoUrl === 'string' && input.logoUrl.trim() !== '') {
-      // A logo in our own storage must be this tenant's and really uploaded; checked before the transaction (network call)
+    if ((typeof input.logoUrl === 'string' && input.logoUrl.trim() !== '') || input.banners !== undefined) {
+      // Pictures in our own storage must be this tenant's and really uploaded; checked before the transaction (network call)
       const current = await this.runner.run(tenantId, () => this.stores.findById(storeId));
       if (!current) throw new NotFoundError('Store', storeId);
-      const logoUrl = applyStoreSettings(current, { logoUrl: input.logoUrl }, options).logoUrl;
-      if (logoUrl !== null && logoUrl !== current.logoUrl) await this.images.assertUsable(tenantId, [logoUrl]);
+      const candidate = applyStoreSettings(current, { logoUrl: input.logoUrl, banners: input.banners }, options);
+      const known = new Set([...(current.logoUrl === null ? [] : [current.logoUrl]), ...bannerImageUrls(current.banners)]);
+      const added = [...(candidate.logoUrl === null ? [] : [candidate.logoUrl]), ...bannerImageUrls(candidate.banners)].filter((url) => !known.has(url));
+      if (added.length > 0) await this.images.assertUsable(tenantId, [...new Set(added)]);
     }
 
     return this.runner.run(tenantId, async () => {

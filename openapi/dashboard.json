@@ -6818,6 +6818,143 @@
         "x-permission-granted-to": "any member of the tenant"
       }
     },
+    "/v1/reviews": {
+      "get": {
+        "operationId": "listReviews",
+        "tags": [
+          "Orders"
+        ],
+        "summary": "What buyers said about their delivered orders, newest first",
+        "description": "One review per order: 1 to 5 stars and an optional comment, left through the review link the store sends after delivery or on the tracking page. Filters: `storeId`, `orderId` (use it to read the review of one order), `rating` (1-5). A buyer whose personal data was erased shows no name and no comment, but the stars stay. `X-Total-Count` follows the filter.",
+        "parameters": [
+          {
+            "name": "storeId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "orderId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "rating",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "headers": {
+              "X-Total-Count": {
+                "$ref": "#/components/headers/XTotalCount"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/OrderReview"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidInput"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        },
+        "security": [
+          {
+            "clerkBearer": [],
+            "tenantHeader": []
+          }
+        ],
+        "x-required-permission": "read",
+        "x-permission-granted-to": "any member of the tenant"
+      }
+    },
+    "/v1/reviews/summary": {
+      "get": {
+        "operationId": "getReviewSummary",
+        "tags": [
+          "Orders"
+        ],
+        "summary": "Average rating and the count per star, for one store or all of them",
+        "parameters": [
+          {
+            "name": "storeId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewSummary"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidInput"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        },
+        "security": [
+          {
+            "clerkBearer": [],
+            "tenantHeader": []
+          }
+        ],
+        "x-required-permission": "read",
+        "x-permission-granted-to": "any member of the tenant"
+      }
+    },
     "/v1/stores": {
       "get": {
         "operationId": "listStores",
@@ -7023,6 +7160,83 @@
                       "null"
                     ]
                   },
+                  "banners": {
+                    "maxItems": 6,
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "imageUrl": {
+                          "type": "string"
+                        },
+                        "mobileImageUrl": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "alt": {
+                          "type": "string"
+                        },
+                        "title": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "text": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "ctaLabel": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "link": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "tone": {
+                          "type": "string"
+                        },
+                        "position": {
+                          "type": "string"
+                        },
+                        "active": {
+                          "type": "boolean"
+                        },
+                        "startsAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "endsAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "imageUrl",
+                        "alt"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
                   "primaryColor": {
                     "type": [
                       "string",
@@ -7069,6 +7283,12 @@
                     "type": "boolean"
                   },
                   "notifyBuyersWhatsappOnUnpaid": {
+                    "type": "boolean"
+                  },
+                  "notifyBuyersReviewEmail": {
+                    "type": "boolean"
+                  },
+                  "notifyBuyersReviewWhatsapp": {
                     "type": "boolean"
                   },
                   "handoffAlertPhone": {
@@ -8880,6 +9100,102 @@
           }
         }
       },
+      "StoreBanner": {
+        "type": "object",
+        "required": [
+          "id",
+          "imageUrl",
+          "mobileImageUrl",
+          "alt",
+          "title",
+          "text",
+          "ctaLabel",
+          "link",
+          "tone",
+          "position",
+          "active",
+          "startsAt",
+          "endsAt"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "imageUrl": {
+            "type": "string",
+            "format": "uri"
+          },
+          "mobileImageUrl": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uri"
+          },
+          "alt": {
+            "type": "string"
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "text": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ctaLabel": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "link": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "An https address, or an internal page of the store (a path such as `/perfumes`); null: not clickable"
+          },
+          "tone": {
+            "type": "string",
+            "enum": [
+              "dark",
+              "light"
+            ]
+          },
+          "position": {
+            "type": "string",
+            "enum": [
+              "left",
+              "right"
+            ]
+          },
+          "active": {
+            "type": "boolean",
+            "description": "The owner's switch: an inactive banner is kept but never shown"
+          },
+          "startsAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "Shown from this instant (inclusive); null: right away"
+          },
+          "endsAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "Hidden from this instant (exclusive); null: never"
+          }
+        }
+      },
       "Store": {
         "type": "object",
         "required": [
@@ -8890,6 +9206,7 @@
           "status",
           "description",
           "logoUrl",
+          "banners",
           "primaryColor",
           "contactEmail",
           "contactPhone",
@@ -8902,6 +9219,8 @@
           "notifyBuyersWhatsappOnRefund",
           "notifyBuyersWhatsappOnUnpaid",
           "handoffAlertPhone",
+          "notifyBuyersReviewEmail",
+          "notifyBuyersReviewWhatsapp",
           "paymentsMode",
           "theme",
           "createdAt"
@@ -8940,6 +9259,13 @@
               "null"
             ],
             "format": "uri"
+          },
+          "banners": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StoreBanner"
+            },
+            "description": "Banners of the home page in display order (at most 6), with their schedule. Send the complete list to change it. The public profile shows only the active ones inside their schedule"
           },
           "primaryColor": {
             "type": [
@@ -9005,6 +9331,14 @@
               "null"
             ],
             "description": "A staff number that gets a WhatsApp message, from the store's connected channel, when the agent hands a conversation over to a person. Private: never shown to buyers"
+          },
+          "notifyBuyersReviewEmail": {
+            "type": "boolean",
+            "description": "E-mail the buyer a request to rate the order a day after it was delivered, and a reminder a few days later if they have not (default true). Only for orders with a buyer e-mail"
+          },
+          "notifyBuyersReviewWhatsapp": {
+            "type": "boolean",
+            "description": "WhatsApp the buyer the same request and reminder (default false). Needs a phone on the order and a connected channel of the store"
           },
           "paymentsMode": {
             "type": "string",
@@ -10050,6 +10384,117 @@
           "updatedAt": {
             "type": "string",
             "format": "date-time"
+          }
+        }
+      },
+      "OrderReview": {
+        "type": "object",
+        "required": [
+          "id",
+          "storeId",
+          "storeName",
+          "orderId",
+          "reference",
+          "buyerName",
+          "rating",
+          "comment",
+          "createdAt",
+          "updatedAt"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "storeId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "storeName": {
+            "type": "string"
+          },
+          "orderId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "reference": {
+            "type": "string",
+            "description": "Short order reference shown to the buyer"
+          },
+          "buyerName": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Null when the buyer's personal data was erased"
+          },
+          "rating": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 5
+          },
+          "comment": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Null when the buyer wrote nothing, or when their data was erased"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the buyer last changed the review"
+          }
+        }
+      },
+      "ReviewSummary": {
+        "type": "object",
+        "required": [
+          "count",
+          "average",
+          "distribution"
+        ],
+        "properties": {
+          "count": {
+            "type": "integer"
+          },
+          "average": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "description": "Mean rating with one decimal; null when there are no reviews"
+          },
+          "distribution": {
+            "type": "object",
+            "required": [
+              "1",
+              "2",
+              "3",
+              "4",
+              "5"
+            ],
+            "properties": {
+              "1": {
+                "type": "integer"
+              },
+              "2": {
+                "type": "integer"
+              },
+              "3": {
+                "type": "integer"
+              },
+              "4": {
+                "type": "integer"
+              },
+              "5": {
+                "type": "integer"
+              }
+            }
           }
         }
       },

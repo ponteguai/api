@@ -27,6 +27,8 @@ describe('storage references against a migrated database', { skip: url ? false :
     const own = (tenantId: string, storeId: string, purpose: string) => `${tenantId}/${storeId}/${purpose}/${randomUUID()}.png`;
     const productKey = own(a.tenant.id, a.store.id, 'product');
     const logoKey = own(b.tenant.id, b.store.id, 'logo');
+    const bannerKey = own(b.tenant.id, b.store.id, 'banner');
+    const mobileBannerKey = own(b.tenant.id, b.store.id, 'banner');
     const images = { owns: (u: string) => u.startsWith(base), assertUsable: () => Promise.resolve() };
     await new CreateProduct(kit.db, new DrizzleProductRepository(kit.db), undefined, undefined, images).execute(a.tenant.id, {
       sku: 'X-1',
@@ -34,10 +36,14 @@ describe('storage references against a migrated database', { skip: url ? false :
       retailPriceCents: 100,
       imageUrls: [`${base}/${productKey}`, 'https://cdn.example.com/other.png'],
     });
-    await new UpdateStore(kit.db, new DrizzleStoreRepository(kit.db), images).execute(b.tenant.id, b.store.id, { logoUrl: `${base}/${logoKey}` });
+    await new UpdateStore(kit.db, new DrizzleStoreRepository(kit.db), images).execute(b.tenant.id, b.store.id, {
+      logoUrl: `${base}/${logoKey}`,
+      banners: [{ imageUrl: `${base}/${bannerKey}`, mobileImageUrl: `${base}/${mobileBannerKey}`, alt: 'Banner', link: '/perfumes' }],
+    });
 
     const keys = await new DrizzleReferencedImageReader(kit.db).keys(storage);
     assert.ok(keys.has(productKey) && keys.has(logoKey), 'system scope sees every tenant');
+    assert.ok(keys.has(bannerKey) && keys.has(mobileBannerKey), 'store banners are referenced too, so the sweep keeps them');
     assert.ok(![...keys].some((k) => k.includes('cdn.example.com')), 'URLs that are not ours are not keys');
     // without the system flag the runtime role still cannot read another tenant's products
     const asA = await kit.db.run(a.tenant.id, async () => (await kit.db.tx.select().from(schema.products)).length);

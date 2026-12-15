@@ -604,6 +604,14 @@ A fourth opt-in switch, `notifyBuyersWhatsappOnUnpaid` (`false` by default), mak
 - **Settings**: `PAYMENT_REMINDER_INTERVAL_SECONDS` (default 600, 60-3600). The job always runs (each store opts in with `notifyBuyersWhatsappOnUnpaid`) but does nothing without `EVOLUTION_API_URL` and `EVOLUTION_API_KEY`. It reads orders and stores across tenants in the system scope, then handles each order inside its own tenant's transaction.
 - **Abandoned carts are deliberately not reminded about**: a cart lives in the buyer's browser and nothing about it reaches the server, so there is nobody to write to until an order exists.
 
+### Order reviews
+
+After delivery the buyer rates the order (1 to 5 stars, optional comment up to 1000 characters; one review per order, rating again replaces it). Only the store owner reads reviews (`GET /v1/reviews`, `GET /v1/reviews/summary`); there is no public list. An order can be rated once a shipment is delivered or the order is completed, never when cancelled.
+
+- **Two ways in**: the tracking token (`/v1/public/orders/{token}/review`) and a signed code (`/v1/public/reviews/{code}`). The order access token is stored only as a hash, so the notifications cannot rebuild the tracking link; the code is `<orderId>.<signature>` (HMAC of the order id with a key derived from `MASTER_KEY`) and only allows rating that one order.
+- **Requests** (`RequestOrderReviews`, `reviews` module): a job every `REVIEW_REQUEST_INTERVAL_SECONDS` (default 900, 60-3600) asks 24 hours after delivery and reminds once at about 4 days (at least 2 days after the request), up to 14 days after delivery, at most 20 sends per run. Store switches: `notifyBuyersReviewEmail` (default on), `notifyBuyersReviewWhatsapp` (default off; needs a connected channel and a phone). Test, cancelled, erased and already rated orders are skipped. Once per order, event and channel through the ledger (`review_request`, `review_request_whatsapp`; events `review_request`, `review_reminder`; extra outcomes `skipped_no_link`, `skipped_reviewed`). The link uses the store's external front-end, else its active custom domain, else `https://<PLATFORM_DOMAIN>/<slug>`, followed by `/avaliar/<code>`.
+- **LGPD**: the customer export includes the review; erasing a customer removes the comment and keeps the stars; deleting a company deletes its reviews. Migration `0014_order_reviews.sql`.
+
 ### WhatsApp agents
 
 Channels run on an Evolution API deployment (Baileys or the official Cloud API); the API creates the instance and

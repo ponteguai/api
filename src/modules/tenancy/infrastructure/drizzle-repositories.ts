@@ -101,6 +101,9 @@ export class DrizzleStoreRepository implements StoreRepository {
           notifyBuyersWhatsappOnRefund: store.notifyBuyersWhatsappOnRefund,
           notifyBuyersWhatsappOnUnpaid: store.notifyBuyersWhatsappOnUnpaid,
           handoffAlertPhone: store.handoffAlertPhone,
+          notifyBuyersReviewEmail: store.notifyBuyersReviewEmail,
+          notifyBuyersReviewWhatsapp: store.notifyBuyersReviewWhatsapp,
+          banners: store.banners,
         })
         .where(eq(schema.stores.id, store.id));
 
