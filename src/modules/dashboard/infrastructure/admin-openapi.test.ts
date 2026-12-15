@@ -21,6 +21,7 @@ import { CarrierWebhookController } from '../../orders/infrastructure/carrier-we
 import { LocalUploadsController } from '../../storage/infrastructure/storage.controllers';
 import { McpController } from '../../mcp/infrastructure/mcp.controller';
 import { PublicStorefrontApiController } from '../../storefront/infrastructure/storefront.controllers';
+import { PublicReviewsController } from '../../reviews/infrastructure/reviews.controllers';
 import { PostalCodesController } from '../../postal-codes/infrastructure/postal-codes.controller';
 import { HealthController } from '../../../shared/infrastructure/observability/observability.controllers';
 
@@ -38,6 +39,7 @@ const spec = buildAdminOpenApi(null) as unknown as Spec;
 /** Controllers that are deliberately not part of the authenticated dashboard API, and why. */
 const NOT_DASHBOARD: Record<string, ControllerClass> = {
   'public storefront API (documented in the public OpenAPI)': PublicStorefrontApiController,
+  'public order reviews (documented in the public OpenAPI)': PublicReviewsController,
   'public CEP lookup (public OpenAPI)': PostalCodesController,
   'public host resolution (public OpenAPI)': PublicStorefrontController,
   'public theme preview (public OpenAPI)': PublicThemePreviewController,
@@ -182,6 +184,7 @@ describe('dashboard OpenAPI document', () => {
       'GET /v1/order-requests',
       'GET /v1/orders',
       'GET /v1/products',
+      'GET /v1/reviews',
     ]);
     for (const key of Object.keys(ADMIN_OPERATIONS)) {
       const route = implemented.find((candidate) => candidate.key === key)!;

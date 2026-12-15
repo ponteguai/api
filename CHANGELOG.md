@@ -3,6 +3,16 @@
 All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [SemVer](https://semver.org/).
 
+## [0.7.0] - 2026-12-14
+
+Deploy: one additive migration runs before this version starts (automatically through `deploy.yml`): `0014_order_reviews.sql` (the `order_reviews` table with row level security, two `stores` switches and the notification ledger's new kinds, events and outcomes). Existing stores keep working: the e-mail request is on by default, the WhatsApp one is off. Dashboard 0.6.0 has the reviews page and the switches; storefront 0.4.0 and Casa del Raro 0.11.0 have the rating page.
+
+### Added
+
+- **Order reviews.** After delivery the buyer rates the order from 1 to 5 stars with an optional comment (up to 1000 characters) and can change it later. An order can be rated once it has a delivered shipment or is completed, never when it is cancelled (`422` before that). Public: `GET`/`POST /v1/public/orders/{token}/review` (from the tracking page) and `GET`/`POST /v1/public/reviews/{code}` (from the link in the request message; the code is a signed, per-order value that only allows rating that order). Admin: `GET /v1/reviews` (filters `storeId`, `orderId`, `rating`; paginated) and `GET /v1/reviews/summary` (average and count per star). Reviews are private to the store: there is no public list.
+- **Review requests.** A job (`REVIEW_REQUEST_INTERVAL_SECONDS`, default 900) asks for the review a day after delivery and reminds once about 4 days after delivery (at least 2 days after the request), up to 14 days after delivery and 20 sends per run. Two store switches: `notifyBuyersReviewEmail` (default on) and `notifyBuyersReviewWhatsapp` (default off, needs a connected channel and a usable phone). It never asks about test, cancelled or erased orders or orders already rated, and sends once per order, event and channel through the notification ledger (kinds `review_request` and `review_request_whatsapp`, events `review_request` and `review_reminder`, new outcomes `skipped_no_link` and `skipped_reviewed`), safe with several replicas. The link points to the store's external front-end, its active custom domain, or `https://<PLATFORM_DOMAIN>/<slug>`, in that order.
+- **LGPD.** The customer data export includes the review; erasing a customer removes the comment and keeps the stars. Deleting a company removes its reviews.
+
 ## [0.6.0] - 2026-12-14
 
 Deploy: one additive migration runs before this version starts (automatically through `deploy.yml`): `0013_store_banners.sql` (a `banners` column on `stores`, default `[]`). Nothing else changes for existing stores. Dashboard 0.5.0 has the editor; storefront 0.3.0 and the public MCP 0.5.0 read the new field.

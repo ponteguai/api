@@ -26,6 +26,8 @@ export interface CustomerDataExport {
     }[];
     payments: { provider: string; status: string; amountCents: number; createdAt: Date }[];
     refunds: { status: string; amountCents: number; reason: string; createdAt: Date }[];
+    /** What the customer said about the order after delivery, when they did. */
+    review: { rating: number; comment: string | null; createdAt: Date } | null;
   }[];
   /** Custom (off-catalog) requests made from the customer's WhatsApp number. */
   orderRequests: { createdAt: Date; status: string; contactName: string | null; items: unknown; notes: string | null }[];

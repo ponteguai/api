@@ -43,6 +43,7 @@ export function buildPublicOpenApi(serverUrl: string | null): Json {
       { name: 'Catalog', description: 'Published products and prices' },
       { name: 'Cart and checkout', description: 'Quote a cart and place an order' },
       { name: 'Orders', description: 'Follow an order with the token returned at checkout' },
+      { name: 'Reviews', description: 'The buyer rates an order after it was delivered' },
     ],
     paths: {
       '/v1/public/resolve': {
@@ -214,9 +215,60 @@ export function buildPublicOpenApi(serverUrl: string | null): Json {
           },
         },
       },
+      '/v1/public/orders/{token}/review': {
+        get: {
+          operationId: 'getOrderReview',
+          tags: ['Reviews'],
+          summary: 'The review page of an order, from its tracking token',
+          description: 'Who the buyer rates, whether the order can be rated yet (`canReview`: something was delivered) and what they already said. Use it on the tracking page. Never cached.',
+          parameters: [tokenParameter],
+          responses: { '200': { description: 'The review form', content: json(ref('ReviewForm')) }, '404': errorResponse('Unknown token'), '429': errorResponse('Too many requests') },
+        },
+        post: {
+          operationId: 'rateOrder',
+          tags: ['Reviews'],
+          summary: 'Rate an order, from its tracking token',
+          description: 'One review per order: rating again replaces what the buyer said. Only after the order was delivered. Returns the updated form.',
+          parameters: [tokenParameter],
+          requestBody: { required: true, content: json(ref('ReviewRequest')) },
+          responses: {
+            '200': { description: 'Saved', content: json(ref('ReviewForm')) },
+            '400': errorResponse('The rating is not a whole number from 1 to 5, or the comment is too long'),
+            '404': errorResponse('Unknown token'),
+            '422': errorResponse('The order has not been delivered yet'),
+            '429': errorResponse('Too many requests'),
+          },
+        },
+      },
+      '/v1/public/reviews/{code}': {
+        get: {
+          operationId: 'getReviewByCode',
+          tags: ['Reviews'],
+          summary: 'The review page behind a review link',
+          description: 'The store sends buyers a link to `<store address>/avaliar/<code>` by e-mail and WhatsApp after delivery. Build that page: it needs no order token. Never cached.',
+          parameters: [{ $ref: '#/components/parameters/reviewCode' }],
+          responses: { '200': { description: 'The review form', content: json(ref('ReviewForm')) }, '404': errorResponse('Unknown or tampered code'), '429': errorResponse('Too many requests') },
+        },
+        post: {
+          operationId: 'rateByCode',
+          tags: ['Reviews'],
+          summary: 'Rate an order from a review link',
+          description: 'Same as `rateOrder`, for the code of a review link.',
+          parameters: [{ $ref: '#/components/parameters/reviewCode' }],
+          requestBody: { required: true, content: json(ref('ReviewRequest')) },
+          responses: {
+            '200': { description: 'Saved', content: json(ref('ReviewForm')) },
+            '400': errorResponse('The rating is not a whole number from 1 to 5, or the comment is too long'),
+            '404': errorResponse('Unknown or tampered code'),
+            '422': errorResponse('The order has not been delivered yet'),
+            '429': errorResponse('Too many requests'),
+          },
+        },
+      },
     },
     components: {
       parameters: {
+        reviewCode: { name: 'code', in: 'path', required: true, description: 'The code of a review link: the order id, a dot and a signature', schema: { type: 'string', maxLength: 80 } },
         slug: { name: 'slug', in: 'path', required: true, description: 'The store slug', schema: { type: 'string', pattern: '^[a-z0-9][a-z0-9-]{1,38}[a-z0-9]$' } },
         token: { name: 'token', in: 'path', required: true, description: 'Order access token returned by checkout (43 URL-safe characters)', schema: { type: 'string', minLength: 43, maxLength: 43 } },
       },
@@ -451,6 +503,35 @@ export function buildPublicOpenApi(serverUrl: string | null): Json {
           properties: {
             acceptedMethods: { type: 'array', items: { type: 'string', enum: ['credit_card', 'pix', 'boleto'] } },
             maxInstallments: { type: 'integer', minimum: 1, maximum: 12 },
+          },
+        },
+        ReviewRequest: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['rating'],
+          properties: {
+            rating: { type: 'integer', minimum: 1, maximum: 5, description: 'Stars, 1 (poor) to 5 (excellent)' },
+            comment: { type: ['string', 'null'], maxLength: 1000, description: 'Optional, plain text; blank means no comment' },
+          },
+        },
+        ReviewForm: {
+          type: 'object',
+          required: ['store', 'reference', 'canReview', 'review'],
+          description: 'What the buyer sees on the review page. Render `canReview: false` as "you can rate after the delivery"; with `review` set, show what they said and offer to change it.',
+          properties: {
+            store: { type: 'object', required: ['name', 'slug'], properties: { name: { type: 'string' }, slug: { type: 'string' } } },
+            reference: { type: 'string', description: 'Short order reference shown to the buyer' },
+            canReview: { type: 'boolean', description: 'False until something was delivered (and always for cancelled orders)' },
+            review: {
+              oneOf: [
+                {
+                  type: 'object',
+                  required: ['rating', 'comment', 'updatedAt'],
+                  properties: { rating: { type: 'integer', minimum: 1, maximum: 5 }, comment: { type: ['string', 'null'] }, updatedAt: { type: 'string', format: 'date-time' } },
+                },
+                { type: 'null' },
+              ],
+            },
           },
         },
         PublicOrder: {

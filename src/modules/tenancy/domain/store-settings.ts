@@ -31,6 +31,10 @@ export interface StoreSettings {
   notifyBuyersWhatsappOnUnpaid: boolean;
   /** A staff number that gets a WhatsApp message (from the store's channel) when the agent hands a conversation over to a person. Private. */
   handoffAlertPhone: string | null;
+  /** E-mail the buyer a request to rate the order a day after it was delivered, and a reminder a few days later (only when the order has a buyer e-mail). */
+  notifyBuyersReviewEmail: boolean;
+  /** WhatsApp the buyer the same request and reminder (only when the order has a phone and the store has a connected channel). */
+  notifyBuyersReviewWhatsapp: boolean;
   /** Banners of the home page, in display order (at most 6). The public profile shows only the visible ones. */
   banners: StoreBanner[];
 }
@@ -51,6 +55,8 @@ export const EMPTY_STORE_SETTINGS: StoreSettings = {
   notifyBuyersWhatsappOnRefund: false,
   notifyBuyersWhatsappOnUnpaid: false,
   handoffAlertPhone: null,
+  notifyBuyersReviewEmail: true,
+  notifyBuyersReviewWhatsapp: false,
   banners: [],
 };
 
@@ -150,7 +156,7 @@ export function applyStoreSettings(current: StoreSettings, input: StoreSettingsI
     if (typeof input.notifyBuyersOnRefund !== 'boolean') throw new ValidationError('notifyBuyersOnRefund must be true or false');
     next.notifyBuyersOnRefund = input.notifyBuyersOnRefund;
   }
-  for (const key of ['notifyBuyersWhatsappOnOrder', 'notifyBuyersWhatsappOnShipment', 'notifyBuyersWhatsappOnRefund', 'notifyBuyersWhatsappOnUnpaid'] as const) {
+  for (const key of ['notifyBuyersWhatsappOnOrder', 'notifyBuyersWhatsappOnShipment', 'notifyBuyersWhatsappOnRefund', 'notifyBuyersWhatsappOnUnpaid', 'notifyBuyersReviewEmail', 'notifyBuyersReviewWhatsapp'] as const) {
     if (input[key] === undefined) continue;
     if (typeof input[key] !== 'boolean') throw new ValidationError(`${key} must be true or false`);
     next[key] = input[key];

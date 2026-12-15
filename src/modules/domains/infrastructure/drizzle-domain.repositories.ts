@@ -152,6 +152,8 @@ export class DrizzleStorefrontDirectory implements StorefrontDirectory {
         notifyBuyersWhatsappOnRefund: store.notifyBuyersWhatsappOnRefund,
         notifyBuyersWhatsappOnUnpaid: store.notifyBuyersWhatsappOnUnpaid,
         handoffAlertPhone: store.handoffAlertPhone,
+        notifyBuyersReviewEmail: store.notifyBuyersReviewEmail,
+        notifyBuyersReviewWhatsapp: store.notifyBuyersReviewWhatsapp,
         banners: store.banners,
       },
     };

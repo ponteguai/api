@@ -36,6 +36,8 @@ import { AccountController, TeamController } from '../../identity/infrastructure
 import * as identityHttp from '../../identity/infrastructure/identity.controllers';
 import { CarriersController, OrdersController } from '../../orders/infrastructure/orders.controller';
 import * as ordersHttp from '../../orders/infrastructure/orders.controller';
+import { ReviewsController } from '../../reviews/infrastructure/reviews.controllers';
+import * as reviewsHttp from '../../reviews/infrastructure/reviews.controllers';
 import { PaymentCredentialsController } from '../../payments/infrastructure/payment-credentials.controller';
 import * as credentialsHttp from '../../payments/infrastructure/payment-credentials.controller';
 import { OrderPaymentsController } from '../../payments/infrastructure/payments.controllers';
@@ -65,6 +67,7 @@ export const ADMIN_CONTROLLERS: readonly ControllerClass[] = [
   CatalogController,
   CustomersController,
   OrdersController,
+  ReviewsController,
   CarriersController,
   OrderPaymentsController,
   OrderRefundsController,
@@ -238,6 +241,8 @@ function schemas(): Record<string, Json> {
       notifyBuyersWhatsappOnRefund: { ...bool, description: 'WhatsApp the buyer when a refund of their order succeeded (default false)' },
       notifyBuyersWhatsappOnUnpaid: { ...bool, description: 'WhatsApp the buyer a reminder (after about 2 hours and again after a day) while an order with a valid payment link stays unpaid (default false). Needs a phone on the order and a connected channel of the store' },
       handoffAlertPhone: { ...nullable(text), description: 'A staff number that gets a WhatsApp message, from the store\'s connected channel, when the agent hands a conversation over to a person. Private: never shown to buyers' },
+      notifyBuyersReviewEmail: { ...bool, description: 'E-mail the buyer a request to rate the order a day after it was delivered, and a reminder a few days later if they have not (default true). Only for orders with a buyer e-mail' },
+      notifyBuyersReviewWhatsapp: { ...bool, description: 'WhatsApp the buyer the same request and reminder (default false). Needs a phone on the order and a connected channel of the store' },
       paymentsMode: { ...enumOf('test', 'live', 'none'), description: 'Mode of the store\'s payment gateway credentials: `test` = a sandbox key (`sk_test_...`), so new orders are test orders (not revenue, not in the platform fee) and the public store says so; `live` = any other key; `none` = no gateway credentials' },
       theme: { description: 'The saved design (see `StoreTheme`), null for the default look' },
       createdAt: dateTime,
@@ -370,6 +375,23 @@ function schemas(): Record<string, Json> {
       isTest: { ...bool, description: 'Test order: placed while the store\'s gateway key was a sandbox key (decided at creation, never changes). Excluded from revenue, GMV and the platform fee base. Orders created by staff or from order requests are always `false`.' },
       createdAt: dateTime,
       updatedAt: dateTime,
+    }),
+    OrderReview: object({
+      id: uuid,
+      storeId: uuid,
+      storeName: text,
+      orderId: uuid,
+      reference: { ...text, description: 'Short order reference shown to the buyer' },
+      buyerName: { ...nullable(text), description: 'Null when the buyer\'s personal data was erased' },
+      rating: { type: 'integer', minimum: 1, maximum: 5 },
+      comment: { ...nullable(text), description: 'Null when the buyer wrote nothing, or when their data was erased' },
+      createdAt: dateTime,
+      updatedAt: { ...dateTime, description: 'When the buyer last changed the review' },
+    }),
+    ReviewSummary: object({
+      count: int,
+      average: { ...nullable({ type: 'number' }), description: 'Mean rating with one decimal; null when there are no reviews' },
+      distribution: object({ '1': int, '2': int, '3': int, '4': int, '5': int }),
     }),
     OrderSummary: object({
       id: uuid,
@@ -1001,6 +1023,17 @@ export const ADMIN_OPERATIONS: Record<string, Doc> = {
   'POST /v1/orders': { id: 'createOrder', tag: 'Orders', summary: 'Create an order', body: ordersHttp.createOrderBody, status: 201, response: ref('Order') },
   'GET /v1/orders': { id: 'listOrders', tag: 'Orders', summary: 'List orders, newest first', description: 'Query `test` filters test orders: `all` (default, nothing disappears), `exclude` or `only`; `X-Total-Count` follows the filter.', query: ordersHttp.listQuery, response: list('OrderSummary'), paginated: true },
   'GET /v1/orders/{orderId}': { id: 'getOrder', tag: 'Orders', summary: 'One order with its customer and store', response: ref('OrderDetail') },
+  'GET /v1/reviews': {
+    id: 'listReviews',
+    tag: 'Orders',
+    summary: 'What buyers said about their delivered orders, newest first',
+    description:
+      'One review per order: 1 to 5 stars and an optional comment, left through the review link the store sends after delivery or on the tracking page. Filters: `storeId`, `orderId` (use it to read the review of one order), `rating` (1-5). A buyer whose personal data was erased shows no name and no comment, but the stars stay. `X-Total-Count` follows the filter.',
+    query: reviewsHttp.reviewListQuery,
+    response: list('OrderReview'),
+    paginated: true,
+  },
+  'GET /v1/reviews/summary': { id: 'getReviewSummary', tag: 'Orders', summary: 'Average rating and the count per star, for one store or all of them', query: reviewsHttp.reviewSummaryQuery, response: ref('ReviewSummary') },
   'PATCH /v1/orders/{orderId}': { id: 'updateOrder', tag: 'Orders', summary: 'Correct the address or notes of an open order', body: ordersHttp.updateOrderBody, response: ref('Order') },
   'POST /v1/orders/{orderId}/mark-paid': { id: 'markOrderPaid', tag: 'Orders', summary: 'Mark an order as paid manually', response: ref('Order') },
   'POST /v1/orders/{orderId}/cancel': { id: 'cancelOrder', tag: 'Orders', summary: 'Cancel an order', response: ref('Order') },

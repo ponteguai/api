@@ -62,6 +62,7 @@ export class DrizzleCustomerPrivacyRepository implements CustomerPrivacyReposito
       : [];
     const payments = orderIds.length ? await tx.select().from(schema.payments).where(inArray(schema.payments.orderId, orderIds)).orderBy(schema.payments.createdAt) : [];
     const refunds = orderIds.length ? await tx.select().from(schema.refunds).where(inArray(schema.refunds.orderId, orderIds)).orderBy(schema.refunds.createdAt) : [];
+    const reviews = orderIds.length ? await tx.select().from(schema.orderReviews).where(inArray(schema.orderReviews.orderId, orderIds)) : [];
 
     const key = phoneKey(customer.phone);
     const requestRows = key
@@ -106,6 +107,7 @@ export class DrizzleCustomerPrivacyRepository implements CustomerPrivacyReposito
         })),
         payments: byOrder(payments, order.id).map((payment) => ({ provider: payment.provider, status: payment.status, amountCents: payment.amountCents, createdAt: payment.createdAt })),
         refunds: byOrder(refunds, order.id).map((refund) => ({ status: refund.status, amountCents: refund.amountCents, reason: refund.reason, createdAt: refund.createdAt })),
+        review: byOrder(reviews, order.id).map((review) => ({ rating: review.rating, comment: review.comment, createdAt: review.createdAt }))[0] ?? null,
       })),
       orderRequests: requestRows.map((request) => ({ createdAt: request.createdAt, status: request.status, contactName: request.contactName, items: request.items, notes: request.notes })),
       conversations: conversationRows.map((conversation) => ({
@@ -138,6 +140,8 @@ export class DrizzleCustomerPrivacyRepository implements CustomerPrivacyReposito
       }
       // No delivery address, no notes and no way back into the order page: the tracking token and its sealed copy go
       await tx.update(schema.orders).set({ shippingAddress: null, notes: null, publicTokenHash: null }).where(inArray(schema.orders.id, orderIds));
+      // The rating stays (it says nothing about the person); what they wrote may, so it goes
+      await tx.update(schema.orderReviews).set({ comment: null }).where(inArray(schema.orderReviews.orderId, orderIds));
       await tx.delete(schema.checkoutRequests).where(inArray(schema.checkoutRequests.orderId, orderIds));
     }
 

@@ -62,6 +62,8 @@ export function storeTools(uc: McpUseCases, config: McpToolsConfig): ToolDefinit
         notifyBuyersWhatsappOnShipment: z.boolean().optional().describe('WhatsApp the buyer when a shipment ships, is delivered or has a problem.'),
         notifyBuyersWhatsappOnRefund: z.boolean().optional().describe('WhatsApp the buyer when a refund of their order succeeds.'),
         notifyBuyersWhatsappOnUnpaid: z.boolean().optional().describe('WhatsApp the buyer a reminder while an order with a valid payment link stays unpaid.'),
+        notifyBuyersReviewEmail: z.boolean().optional().describe('E-mail the buyer a request to rate the order a day after delivery, and a reminder a few days later.'),
+        notifyBuyersReviewWhatsapp: z.boolean().optional().describe('WhatsApp the buyer the same review request and reminder (needs a phone on the order and a connected channel of the store).'),
         handoffAlertPhone: z.string().max(30).nullable().optional().describe('Staff number that gets a WhatsApp message when the agent hands a conversation over to a person, or null to clear it.'),
         externalFrontendUrl: z.string().max(200).nullable().optional().describe('Address of the store\'s own frontend (https origin, e.g. https://shop.example.com), or null to let the platform serve the store. A store with one cannot have custom domains (it is refused while domains exist). It may call the public API from a browser, and buyer e-mails link to it.'),
         allowedOrigins: z.array(z.string().max(200)).max(3).optional().describe('The complete list (replaces the old one, max 3) of extra https origins that are also allowed to call the public API. Needs an `externalFrontendUrl`. localhost is always allowed.'),

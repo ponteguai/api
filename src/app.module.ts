@@ -19,6 +19,7 @@ import { AdminModule } from './modules/admin/admin.module';
 import { AuditModule } from './modules/audit/audit.module';
 import { BillingModule, EntitlementsModule } from './modules/billing/billing.module';
 import { StorefrontModule } from './modules/storefront/storefront.module';
+import { ReviewsModule } from './modules/reviews/reviews.module';
 import { PostalCodesModule } from './modules/postal-codes/postal-codes.module';
 import { StorageModule } from './modules/storage/storage.module';
 import { McpModule } from './modules/mcp/mcp.module';
@@ -43,6 +44,7 @@ import { TenancyModule } from './modules/tenancy/tenancy.module';
     PaymentsModule,
     DomainsModule,
     StorefrontModule,
+    ReviewsModule,
     PostalCodesModule,
     AssistantModule,
     BillingModule,

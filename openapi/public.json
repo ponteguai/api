@@ -21,6 +21,10 @@
     {
       "name": "Orders",
       "description": "Follow an order with the token returned at checkout"
+    },
+    {
+      "name": "Reviews",
+      "description": "The buyer rates an order after it was delivered"
     }
   ],
   "paths": {
@@ -780,10 +784,264 @@
           }
         }
       }
+    },
+    "/v1/public/orders/{token}/review": {
+      "get": {
+        "operationId": "getOrderReview",
+        "tags": [
+          "Reviews"
+        ],
+        "summary": "The review page of an order, from its tracking token",
+        "description": "Who the buyer rates, whether the order can be rated yet (`canReview`: something was delivered) and what they already said. Use it on the tracking page. Never cached.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/token"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The review form",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewForm"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "rateOrder",
+        "tags": [
+          "Reviews"
+        ],
+        "summary": "Rate an order, from its tracking token",
+        "description": "One review per order: rating again replaces what the buyer said. Only after the order was delivered. Returns the updated form.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/token"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReviewRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Saved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewForm"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The rating is not a whole number from 1 to 5, or the comment is too long",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The order has not been delivered yet",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/public/reviews/{code}": {
+      "get": {
+        "operationId": "getReviewByCode",
+        "tags": [
+          "Reviews"
+        ],
+        "summary": "The review page behind a review link",
+        "description": "The store sends buyers a link to `<store address>/avaliar/<code>` by e-mail and WhatsApp after delivery. Build that page: it needs no order token. Never cached.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/reviewCode"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The review form",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewForm"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown or tampered code",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "rateByCode",
+        "tags": [
+          "Reviews"
+        ],
+        "summary": "Rate an order from a review link",
+        "description": "Same as `rateOrder`, for the code of a review link.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/reviewCode"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReviewRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Saved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewForm"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The rating is not a whole number from 1 to 5, or the comment is too long",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown or tampered code",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The order has not been delivered yet",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
     "parameters": {
+      "reviewCode": {
+        "name": "code",
+        "in": "path",
+        "required": true,
+        "description": "The code of a review link: the order id, a dot and a signature",
+        "schema": {
+          "type": "string",
+          "maxLength": 80
+        }
+      },
       "slug": {
         "name": "slug",
         "in": "path",
@@ -1735,6 +1993,96 @@
             "type": "integer",
             "minimum": 1,
             "maximum": 12
+          }
+        }
+      },
+      "ReviewRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "rating"
+        ],
+        "properties": {
+          "rating": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 5,
+            "description": "Stars, 1 (poor) to 5 (excellent)"
+          },
+          "comment": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 1000,
+            "description": "Optional, plain text; blank means no comment"
+          }
+        }
+      },
+      "ReviewForm": {
+        "type": "object",
+        "required": [
+          "store",
+          "reference",
+          "canReview",
+          "review"
+        ],
+        "description": "What the buyer sees on the review page. Render `canReview: false` as \"you can rate after the delivery\"; with `review` set, show what they said and offer to change it.",
+        "properties": {
+          "store": {
+            "type": "object",
+            "required": [
+              "name",
+              "slug"
+            ],
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "slug": {
+                "type": "string"
+              }
+            }
+          },
+          "reference": {
+            "type": "string",
+            "description": "Short order reference shown to the buyer"
+          },
+          "canReview": {
+            "type": "boolean",
+            "description": "False until something was delivered (and always for cancelled orders)"
+          },
+          "review": {
+            "oneOf": [
+              {
+                "type": "object",
+                "required": [
+                  "rating",
+                  "comment",
+                  "updatedAt"
+                ],
+                "properties": {
+                  "rating": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 5
+                  },
+                  "comment": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "updatedAt": {
+                    "type": "string",
+                    "format": "date-time"
+                  }
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },
