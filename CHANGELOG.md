@@ -13,6 +13,10 @@ Deploy: one additive migration runs before this version starts (automatically th
 - **Review requests.** A job (`REVIEW_REQUEST_INTERVAL_SECONDS`, default 900) asks for the review a day after delivery and reminds once about 4 days after delivery (at least 2 days after the request), up to 14 days after delivery and 20 sends per run. Two store switches: `notifyBuyersReviewEmail` (default on) and `notifyBuyersReviewWhatsapp` (default off, needs a connected channel and a usable phone). It never asks about test, cancelled or erased orders or orders already rated, and sends once per order, event and channel through the notification ledger (kinds `review_request` and `review_request_whatsapp`, events `review_request` and `review_reminder`, new outcomes `skipped_no_link` and `skipped_reviewed`), safe with several replicas. The link points to the store's external front-end, its active custom domain, or `https://<PLATFORM_DOMAIN>/<slug>`, in that order.
 - **LGPD.** The customer data export includes the review; erasing a customer removes the comment and keeps the stars. Deleting a company removes its reviews.
 
+### Changed
+
+- **Changing plan during a trial ends the trial.** The trial belongs to the plan it started on. When the billing portal moves a `trialing` subscription to another price, the webhook ends the trial at once (`BillingGateway.endTrial`: Stripe `trial_end: now`, no proration), so the new price is charged from that moment and a trial of a cheap plan cannot run a bigger one for free.
+
 ## [0.6.0] - 2026-12-14
 
 Deploy: one additive migration runs before this version starts (automatically through `deploy.yml`): `0013_store_banners.sql` (a `banners` column on `stores`, default `[]`). Nothing else changes for existing stores. Dashboard 0.5.0 has the editor; storefront 0.3.0 and the public MCP 0.5.0 read the new field.

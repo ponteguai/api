@@ -2343,6 +2343,10 @@ describe('database: RLS and repositories', { skip: url ? false : 'TEST_DATABASE_
           const view = this.subs.get(id);
           if (view) this.subs.set(id, { ...view, status: 'canceled', endedAt: new Date() });
         },
+        endTrial: async (id) => {
+          const view = this.subs.get(id);
+          if (view) this.subs.set(id, { ...view, status: 'active' });
+        },
         addInvoiceItem: async (input) => {
           if (this.failing) throw new Error('stripe is down');
           this.items.push(input);

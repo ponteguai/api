@@ -203,6 +203,14 @@ describe('StripeBillingGateway (against a local fake Stripe)', () => {
     const params = last().form.size > 0 ? last().form : last().query;
     assert.deepEqual([params.get('prorate'), params.get('invoice_now')], ['false', 'false']);
   });
+
+  it('ends a trial now without proration', async () => {
+    respond({ id: 'sub_1', object: 'subscription', status: 'active' });
+    await gateway().endTrial('sub_1');
+
+    assert.deepEqual([last().method, last().path], ['POST', '/v1/subscriptions/sub_1']);
+    assert.deepEqual([last().form.get('trial_end'), last().form.get('proration_behavior')], ['now', 'none']);
+  });
 });
 
 describe('StripeWebhookVerifier', () => {

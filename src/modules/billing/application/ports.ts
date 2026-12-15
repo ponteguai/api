@@ -40,6 +40,8 @@ export interface BillingGateway {
   getSubscription(id: string): Promise<StripeSubscriptionView>;
   /** Ends the subscription now, without proration credit and without an extra invoice (platform deletion of the tenant). */
   cancelSubscription(id: string): Promise<void>;
+  /** Ends the trial of a subscription now, so the price it has at this moment is charged from now on (no proration). */
+  endTrial(id: string): Promise<void>;
   /** Adds a line to a draft invoice. Throws InvoiceNotEditableError when it is already finalized. */
   addInvoiceItem(input: {
     tenantId: string;
